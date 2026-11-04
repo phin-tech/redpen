@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use redpen_core::{Account, Checks, Pull, Review, Reviewer, Verdict};
+use redpen_core::{Account, Checks, Comment as Said, CommentKind, Pull, Review, Reviewer, Verdict};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -32,12 +32,73 @@ impl Api<'_> {
     }
 }
 
-pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
-    let api = Api {
+fn api<'a>(account: &Account, token: &'a str) -> Api<'a> {
+    Api {
         base: format!("https://{}/api/v1", account.host),
         token,
         agent: agent(),
-    };
+    }
+}
+
+/// Replies, then each review and its comments on lines: a call for the replies, one for the reviews, and one for each
+/// review's comments.
+pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Result<Vec<Said>> {
+    let api = api(account, token);
+    let (repo, number) = (&pull.repo, pull.number);
+    let replies: Vec<Comment> = api.get(&format!("/repos/{repo}/issues/{number}/comments"))?;
+    let mut said: Vec<Said> = replies
+        .into_iter()
+        .map(|reply| Said {
+            author: reply.user.login,
+            at: reply.created_at,
+            body: reply.body,
+            kind: CommentKind::Reply,
+        })
+        .collect();
+    let reviews: Vec<ReviewItem> = api.get(&format!("/repos/{repo}/pulls/{number}/reviews"))?;
+    for review in reviews {
+        let verdict = match review.state.as_str() {
+            "APPROVED" => Verdict::Approved,
+            "REQUEST_CHANGES" => Verdict::ChangesRequested,
+            "COMMENT" => Verdict::Commented,
+            _ => continue,
+        };
+        let (Some(user), Some(at)) = (review.user, review.submitted_at) else {
+            continue;
+        };
+        if !(verdict == Verdict::Commented && review.body.trim().is_empty()) {
+            said.push(Said {
+                author: user.login.clone(),
+                at,
+                body: review.body.clone(),
+                kind: CommentKind::Review(verdict),
+            });
+        }
+        if review.comments_count > 0 {
+            let lines: Vec<LineComment> = api.get(&format!(
+                "/repos/{repo}/pulls/{number}/reviews/{}/comments",
+                review.id
+            ))?;
+            said.extend(lines.into_iter().map(|line| {
+                Said {
+                    author: line
+                        .user
+                        .map_or_else(|| user.login.clone(), |user| user.login),
+                    at: line.created_at,
+                    body: line.body,
+                    kind: CommentKind::Inline {
+                        path: line.path,
+                        line: line.position.filter(|line| *line > 0),
+                    },
+                }
+            }));
+        }
+    }
+    Ok(said)
+}
+
+pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
+    let api = api(account, token);
     let viewer: User = api.get("/user")?;
     // By `owner/name#number`, so a pull request two searches find is asked about once.
     let mut found = BTreeMap::new();
@@ -176,6 +237,8 @@ fn into_pull(
         repo: repo.to_string(),
         number: detail.number,
         title: detail.title,
+        body: detail.body.unwrap_or_default(),
+        branch: detail.head.r#ref,
         url: detail.html_url,
         author: detail.user.login,
         draft: detail.draft,
@@ -212,6 +275,7 @@ struct IssueRepository {
 struct Detail {
     number: u64,
     title: String,
+    body: Option<String>,
     html_url: String,
     user: User,
     #[serde(default)]
@@ -227,6 +291,7 @@ struct Detail {
 #[derive(Deserialize)]
 struct Head {
     sha: String,
+    r#ref: String,
 }
 
 #[derive(Deserialize)]
@@ -242,6 +307,12 @@ struct Organization {
 
 #[derive(Deserialize)]
 struct ReviewItem {
+    #[serde(default)]
+    id: u64,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    comments_count: u64,
     user: Option<User>,
     state: String,
     submitted_at: Option<Timestamp>,
@@ -261,7 +332,20 @@ struct Status {
 #[derive(Deserialize)]
 struct Comment {
     user: User,
+    #[serde(default)]
+    body: String,
     created_at: Timestamp,
+}
+
+#[derive(Deserialize)]
+struct LineComment {
+    user: Option<User>,
+    #[serde(default)]
+    body: String,
+    created_at: Timestamp,
+    #[serde(default)]
+    path: String,
+    position: Option<u32>,
 }
 
 #[cfg(test)]
@@ -275,7 +359,7 @@ mod tests {
         let detail: Detail = serde_json::from_str(
             r#"{
                 "number": 4, "title": "Add Forgejo", "html_url": "https://git.phin.tech/sam/redpen/pulls/4",
-                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def"},
+                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def", "ref": "forgejo"}, "body": "Adds Forgejo.",
                 "created_at": "2026-11-03T09:00:00Z", "updated_at": "2026-11-04T12:00:00Z",
                 "requested_reviewers": [{"login": "me"}],
                 "requested_reviewers_teams": [{"name": "platform", "organization": {"name": "phin-tech"}}]
@@ -313,6 +397,10 @@ mod tests {
         assert_eq!(pull.reviews[0].verdict, Verdict::Approved);
         assert_eq!(pull.checks, Checks::Failing);
         assert!(pull.conflicts);
+        assert_eq!(
+            (pull.body.as_str(), pull.branch.as_str()),
+            ("Adds Forgejo.", "forgejo")
+        );
         assert_eq!(pull.activity.to_string(), "2026-11-04T12:00:00Z");
     }
 

@@ -1,5 +1,5 @@
 //! The app's database (`redpen_core::database`), opened once at launch: `data.sqlite` beside the settings,
-//! or in memory for captures and tests, so they never touch anyone's data.
+//! or in memory for captures, made-up data and tests, so they never touch anyone's data.
 
 use std::collections::HashMap;
 
@@ -7,15 +7,14 @@ use gpui_kit::*;
 use redpen_core::database::{Database, DatabaseError};
 use redpen_core::{Account, Forge, Hold, TokenSource};
 
-use crate::settings;
+use crate::{queue, settings};
 
 struct Data(Option<Database>);
 
 impl Global for Data {}
 
 pub fn init(cx: &mut App) {
-    let path =
-        settings::file("data.sqlite").filter(|_| !cfg!(feature = "screenshot") && !cfg!(test));
+    let path = settings::file("data.sqlite").filter(|_| !queue::showing_sample() && !cfg!(test));
     let opened = match path {
         Some(path) => Database::open(&path),
         None => Database::in_memory(),

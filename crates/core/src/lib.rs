@@ -14,7 +14,10 @@ pub use files::write_atomically;
 pub use links::{link_target, path_from_file_url};
 pub use lists::{Hold, Item, Lists, Section, SnoozeFor};
 pub use locale::best_locale;
-pub use pull::{Account, Checks, Forge, Pull, Review, Reviewer, TokenSource, Verdict};
+pub use pull::{
+    Account, Checks, Comment, CommentKind, Forge, Pull, Review, Reviewer, TokenSource, Verdict,
+    conversation,
+};
 pub use settings::{Appearance, Settings, TEXT_SCALES, step_text_scale};
 pub use state::{Frame, Screen, State};
 

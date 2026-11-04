@@ -53,6 +53,9 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("s t", "queue.snooze-tomorrow", Some(CONTEXT)),
     ("s m", "queue.snooze-monday", Some(CONTEXT)),
     ("d", "queue.dismiss", Some(CONTEXT)),
+    ("space", "queue.preview", Some(CONTEXT)),
+    ("ctrl-d", "queue.preview-down", Some(CONTEXT)),
+    ("ctrl-u", "queue.preview-up", Some(CONTEXT)),
     ("u", "queue.undo", Some(CONTEXT)),
     ("r", "queue.refresh", Some(CONTEXT)),
     // Away until the shortcut or the menu bar brings it back.

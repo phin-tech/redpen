@@ -7,7 +7,7 @@ pub mod token;
 
 use std::time::Duration;
 
-use redpen_core::{Account, Forge, Pull};
+use redpen_core::{Account, Comment, Forge, Pull};
 
 pub use github::viewer as github_viewer;
 
@@ -19,6 +19,16 @@ pub fn fetch(account: &Account) -> anyhow::Result<Vec<Pull>> {
         Forge::GitHub => github::fetch(account, &token),
         Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token),
     }
+}
+
+/// Everything said on `pull`, oldest first: replies, reviews and comments on lines.
+pub fn conversation(account: &Account, pull: &Pull) -> anyhow::Result<Vec<Comment>> {
+    let token = token::get(account)?;
+    let comments = match account.forge {
+        Forge::GitHub => github::conversation(account, &token, pull)?,
+        Forge::Forgejo | Forge::Gitea => gitea::conversation(account, &token, pull)?,
+    };
+    Ok(redpen_core::conversation(comments))
 }
 
 /// An agent that gives up rather than hang the refresh.

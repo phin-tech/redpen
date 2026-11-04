@@ -1,13 +1,15 @@
 //! The window: the Review Queue and Your Pulls, a section at a time, driven from the keyboard.
 
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
-use redpen_core::{Item, Lists, Section, SnoozeFor};
+use redpen_core::{Checks, CommentKind, Item, Lists, Reviewer, Section, SnoozeFor, Verdict};
 use rust_i18n::t;
 
 use crate::commands::{self, COMMANDS};
+use crate::queue::Talk;
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{queue, restore, theme};
 
@@ -57,6 +59,9 @@ pub struct MainView {
     /// The selected pull request, by `Pull::key`, so it stays selected when a refresh reorders the lists.
     selected: Option<String>,
     scroll: ScrollHandle,
+    /// Whether the preview pane shows beside the lists, with the selected pull request in it.
+    pub preview: bool,
+    preview_scroll: ScrollHandle,
     _appearance: Subscription,
     _bounds: Subscription,
     _queue: Option<Subscription>,
@@ -69,13 +74,20 @@ impl MainView {
             cx.observe_window_appearance(window, |_, window, cx| theme::pick_mode(window, cx));
         let bounds =
             cx.observe_window_bounds(window, |_, window, cx| restore::remember(window, cx));
-        let queue = queue::get(cx).map(|queue| cx.observe(&queue, |_, _, cx| cx.notify()));
+        let queue = queue::get(cx).map(|queue| {
+            cx.observe(&queue, |this: &mut MainView, _, cx| {
+                this.want_talk(cx);
+                cx.notify();
+            })
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
             focus,
             selected: None,
             scroll: ScrollHandle::new(),
+            preview: false,
+            preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
             _bounds: bounds,
             _queue: queue,
@@ -128,6 +140,8 @@ impl MainView {
             .filter(|(start, rows)| *rows > 0 && *start <= to)
             .count();
         self.scroll.scroll_to_item(to + headings);
+        // Each pull request's description starts at its top.
+        self.preview_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -172,6 +186,15 @@ impl MainView {
             "queue.snooze-tomorrow" => self.hold(Some(SnoozeFor::Tomorrow), cx),
             "queue.snooze-monday" => self.hold(Some(SnoozeFor::Monday), cx),
             "queue.dismiss" => self.hold(None, cx),
+            "queue.preview" => {
+                self.preview = !self.preview;
+                if self.preview && self.selected.is_none() {
+                    self.select(0, cx);
+                }
+                cx.notify();
+            }
+            "queue.preview-down" => self.scroll_preview(PREVIEW_STEP, cx),
+            "queue.preview-up" => self.scroll_preview(-PREVIEW_STEP, cx),
             "queue.undo" => {
                 if let Some(queue) = queue::get(cx) {
                     queue.update(cx, |queue, cx| queue.undo(cx));
@@ -182,12 +205,239 @@ impl MainView {
                 debug_assert!(ran || !COMMANDS.contains(&name), "{name} has no case here");
             }
         }
+        self.want_talk(cx);
+    }
+
+    /// With the preview showing, asks for what's been said on the selected pull request.
+    fn want_talk(&self, cx: &mut Context<Self>) {
+        if !self.preview {
+            return;
+        }
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+            queue.update(cx, |queue, cx| queue.want_talk(&item.pull, cx));
+        }
+    }
+
+    /// What's been said on `item`, a comment at a time.
+    fn conversation(&self, item: &Item, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let talk = queue::get(cx).and_then(|queue| queue.read(cx).talk(&item.pull).cloned());
+        let comments = match talk {
+            None | Some(Talk::Loading) => {
+                return div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("Loading the conversation…").into_owned())
+                    .into_any_element();
+            }
+            Some(Talk::Failed(error)) => {
+                return div()
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(error)
+                    .into_any_element();
+            }
+            Some(Talk::Loaded(comments)) => comments,
+        };
+        let key = item.pull.key();
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(if comments.is_empty() {
+                        t!("No comments yet").into_owned()
+                    } else {
+                        format!("{} · {}", t!("Conversation"), comments.len())
+                    }),
+            )
+            .children(comments.into_iter().enumerate().map(|(index, comment)| {
+                let said = match &comment.kind {
+                    CommentKind::Reply => String::new(),
+                    CommentKind::Review(Verdict::Approved) => t!("approved").into_owned(),
+                    CommentKind::Review(Verdict::ChangesRequested) => {
+                        t!("requested changes").into_owned()
+                    }
+                    CommentKind::Review(Verdict::Commented) => t!("reviewed").into_owned(),
+                    CommentKind::Inline { path, line } => match line {
+                        Some(line) => format!("{} {path}:{line}", t!("on")),
+                        None => format!("{} {path}", t!("on")),
+                    },
+                };
+                let accent = match comment.kind {
+                    CommentKind::Review(Verdict::Approved) => theme.success,
+                    CommentKind::Review(Verdict::ChangesRequested) => theme.danger,
+                    _ => theme.border,
+                };
+                let body = comment.body.trim().to_string();
+                v_flex()
+                    .gap_1()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(accent)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(div().font_semibold().child(comment.author.clone()))
+                            .when(!said.is_empty(), |header| {
+                                header.child(div().text_color(theme.muted_foreground).child(said))
+                            })
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(age(comment.at)),
+                            ),
+                    )
+                    .when(!body.is_empty(), |comment| {
+                        comment.child(
+                            TextView::markdown(
+                                SharedString::from(format!("{key} comment {index}")),
+                                body,
+                            )
+                            .selectable(true),
+                        )
+                    })
+            }))
+            .into_any_element()
+    }
+
+    /// Scrolls the preview by `by` points, down for more, keeping within the description.
+    fn scroll_preview(&mut self, by: f32, cx: &mut Context<Self>) {
+        if !self.preview {
+            return;
+        }
+        let offset = self.preview_scroll.offset();
+        let bottom = -self.preview_scroll.max_offset().y;
+        let mut y = offset.y - px(by);
+        if y < bottom {
+            y = bottom;
+        }
+        if y > px(0.) {
+            y = px(0.);
+        }
+        self.preview_scroll.set_offset(point(offset.x, y));
+        cx.notify();
+    }
+
+    /// The selected pull request in full: who's said what, its checks, and its description.
+    fn preview_pane(&self, item: &Item, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let pull = &item.pull;
+        let fact = |label: String, value: String| {
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .w(px(84.))
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().child(value))
+        };
+        let reviews = if pull.reviews.is_empty() {
+            t!("none yet").into_owned()
+        } else {
+            pull.reviews
+                .iter()
+                .map(|review| {
+                    let verdict = match review.verdict {
+                        Verdict::Approved => t!("approved"),
+                        Verdict::ChangesRequested => t!("requested changes"),
+                        Verdict::Commented => t!("commented"),
+                    };
+                    format!("{} {verdict}", review.author)
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let asked: Vec<String> = pull
+            .requested
+            .iter()
+            .map(|reviewer| match reviewer {
+                Reviewer::User(user) | Reviewer::Team(user) => user.clone(),
+            })
+            .collect();
+        let checks = match pull.checks {
+            Checks::Failing => t!("failing"),
+            Checks::Pending => t!("running"),
+            Checks::Passing => t!("passing"),
+            Checks::None => t!("none"),
+        };
+        let body = pull.body.trim();
+        v_flex()
+            .id("preview")
+            .debug_selector(|| "preview".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .border_l_1()
+            .border_color(theme.border)
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .p_4()
+            .gap_3()
+            .child(div().text_lg().font_semibold().child(pull.title.clone()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{}#{} · {} · {}",
+                        pull.repo,
+                        pull.number,
+                        pull.branch,
+                        item.status()
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(fact(t!("Author").into_owned(), pull.author.clone()))
+                    .child(fact(
+                        t!("Opened").into_owned(),
+                        t!("%{age} ago", age = age(pull.opened)).into_owned(),
+                    ))
+                    .child(fact(t!("Checks").into_owned(), checks.into_owned()))
+                    .child(fact(t!("Reviews").into_owned(), reviews))
+                    .when(!asked.is_empty(), |facts| {
+                        facts.child(fact(t!("Asked").into_owned(), asked.join(", ")))
+                    }),
+            )
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(if body.is_empty() {
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("No description.").into_owned())
+                    .into_any_element()
+            } else {
+                TextView::markdown(
+                    SharedString::from(format!("{} body", pull.key())),
+                    body.to_string(),
+                )
+                .selectable(true)
+                .into_any_element()
+            })
+            .child(div().h(px(1.)).bg(theme.border))
+            .child(self.conversation(item, cx))
+            .into_any_element()
     }
 
     fn row(&self, item: &Item, selected: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
         let url = pull.url.clone();
+        // The checks on its head commit, as a line down the left: red failing, amber running, green passing.
+        let checks = match pull.checks {
+            Checks::Failing => theme.danger,
+            Checks::Pending => theme.warning,
+            Checks::Passing => theme.success,
+            Checks::None => gpui_kit::transparent_black(),
+        };
         h_flex()
             .id(SharedString::from(pull.key()))
             .debug_selector({
@@ -195,39 +445,51 @@ impl MainView {
                 move || key
             })
             .w_full()
+            .items_start()
             .gap_3()
             .px_3()
             .py_1p5()
             .rounded_md()
+            // Reserve the selection border so moving through the list never moves its rows.
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
             .when(selected, |row| {
                 row.bg(theme.list_active)
-                    .border_1()
                     .border_color(theme.list_active_border)
             })
             .hover(|row| row.bg(theme.list_hover))
             .on_click(move |_, _, cx| cx.open_url(&url))
             .child(
                 div()
-                    .w(px(220.))
+                    .debug_selector({
+                        let key = pull.key();
+                        move || format!("{key} checks")
+                    })
+                    .w(px(3.))
                     .flex_none()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(format!("{}#{}", pull.repo, pull.number)),
+                    .self_stretch()
+                    .rounded_full()
+                    .bg(checks),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(pull.title.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(item.status()),
+                    .gap_1()
+                    .child(div().truncate().font_medium().child(pull.title.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{}#{}", pull.repo, pull.number)),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(item.status())),
+                    ),
             )
             .child(
                 div()
@@ -283,6 +545,9 @@ impl MainView {
     }
 }
 
+/// How far `ctrl-d` and `ctrl-u` scroll the preview, in points.
+const PREVIEW_STEP: f32 = 240.;
+
 /// How long ago `at` was, shortly: `5m`, `3h`, `2d`.
 fn age(at: Timestamp) -> String {
     let seconds = Timestamp::now().as_second() - at.as_second();
@@ -330,6 +595,11 @@ impl Render for MainView {
         } else {
             None
         };
+        let preview = self
+            .preview
+            .then(|| self.selected_item(cx))
+            .flatten()
+            .map(|item| self.preview_pane(&item, cx));
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -349,14 +619,26 @@ impl Render for MainView {
                     .text_color(theme.muted_foreground)
                     .child(empty)
                     .into_any_element(),
-                None => v_flex()
-                    .id("rows")
+                None => h_flex()
                     .flex_1()
-                    .px_2()
-                    .pb_2()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(children)
+                    .min_h_0()
+                    .items_start()
+                    .child(
+                        v_flex()
+                            .id("rows")
+                            .h_full()
+                            .when_else(
+                                preview.is_some(),
+                                |rows| rows.w(relative(0.45)).flex_none(),
+                                |rows| rows.flex_1(),
+                            )
+                            .px_2()
+                            .pb_2()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(children),
+                    )
+                    .children(preview)
                     .into_any_element(),
             })
             .child(self.footer(cx))
@@ -401,6 +683,8 @@ mod tests {
             repo: "phin-tech/redpen".to_string(),
             number,
             title: format!("Pull {number}"),
+            body: format!("Why pull {number} matters."),
+            branch: format!("branch-{number}"),
             url: format!("https://github.com/phin-tech/redpen/pull/{number}"),
             author: "ana".to_string(),
             draft: false,
@@ -433,6 +717,73 @@ mod tests {
         view.read_with(cx, |view, cx| {
             view.selected_item(cx).map(|item| item.pull.number)
         })
+    }
+
+    #[gpui_kit::test]
+    fn pull_rows_leave_room_for_a_title_and_metadata_at_narrow_and_standard_widths(
+        cx: &mut TestAppContext,
+    ) {
+        let (_view, cx) = showing_three(cx);
+        for width in [480., 900.] {
+            cx.simulate_window_resize(
+                cx.windows()[0],
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(640.)),
+            );
+            let row = cx.debug_bounds("1:phin-tech/redpen#3").unwrap();
+            assert!(
+                row.size.height >= gpui_kit::px(48.),
+                "rows need room for a title and metadata at {width} points: {row:?}"
+            );
+            assert!(row.left() >= gpui_kit::px(0.));
+            assert!(row.right() <= gpui_kit::px(width));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_line_down_the_left_runs_the_height_of_the_row(cx: &mut TestAppContext) {
+        let (_view, cx) = showing_three(cx);
+        let row = cx.debug_bounds("1:phin-tech/redpen#1").unwrap();
+        let line = cx.debug_bounds("1:phin-tech/redpen#1 checks").unwrap();
+        assert!(
+            line.size.height >= row.size.height - gpui_kit::px(16.),
+            "{line:?} in {row:?}"
+        );
+        assert!(
+            line.left() - row.left() < gpui_kit::px(20.),
+            "{line:?} in {row:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn space_shows_the_selected_pull_beside_the_lists(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        assert!(cx.debug_bounds("preview").is_none());
+        cx.simulate_keystrokes("space");
+        let preview = cx.debug_bounds("preview").expect("the preview is drawn");
+        let row = cx.debug_bounds("1:phin-tech/redpen#1").unwrap();
+        assert!(preview.left() >= row.right(), "{preview:?} beside {row:?}");
+        assert_eq!(
+            selected(&view, cx),
+            Some(1),
+            "opening it selects the first row"
+        );
+        cx.simulate_keystrokes("j ctrl-d ctrl-u space");
+        assert_eq!(selected(&view, cx), Some(2));
+        assert!(cx.debug_bounds("preview").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn selecting_a_pull_keeps_every_row_in_place(cx: &mut TestAppContext) {
+        let (_view, cx) = showing_three(cx);
+        let rows = [
+            "1:phin-tech/redpen#3",
+            "1:phin-tech/redpen#2",
+            "1:phin-tech/redpen#1",
+        ];
+        let before = rows.map(|row| cx.debug_bounds(row).unwrap());
+        cx.simulate_keystrokes("j");
+        let after = rows.map(|row| cx.debug_bounds(row).unwrap());
+        assert_eq!(after, before, "selection should not shift or resize rows");
     }
 
     #[gpui_kit::test]

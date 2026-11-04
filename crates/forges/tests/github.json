@@ -4,7 +4,7 @@
     "nodes": [
       {
         "number": 12, "title": "Speed up the scheduler", "url": "https://github.com/PrefectHQ/prefect/pull/12",
-        "isDraft": false, "createdAt": "2026-11-03T09:00:00Z", "headRefOid": "def", "mergeable": "CONFLICTING",
+        "isDraft": false, "body": "Faster.", "headRefName": "faster", "createdAt": "2026-11-03T09:00:00Z", "headRefOid": "def", "mergeable": "CONFLICTING",
         "repository": { "nameWithOwner": "PrefectHQ/prefect" },
         "author": { "login": "ana" },
         "reviewRequests": { "nodes": [
@@ -25,7 +25,7 @@
     "nodes": [
       {
         "number": 3, "title": "Red Pen", "url": "https://github.com/phin-tech/redpen/pull/3",
-        "isDraft": true, "createdAt": "2026-11-02T09:00:00Z", "headRefOid": "abc", "mergeable": "MERGEABLE",
+        "isDraft": true, "headRefName": "red-pen", "createdAt": "2026-11-02T09:00:00Z", "headRefOid": "abc", "mergeable": "MERGEABLE",
         "repository": { "nameWithOwner": "phin-tech/redpen" },
         "author": { "login": "me" },
         "reviewRequests": { "nodes": [] },

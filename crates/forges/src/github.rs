@@ -3,7 +3,7 @@
 
 use anyhow::{Context as _, bail};
 use jiff::Timestamp;
-use redpen_core::{Account, Checks, Pull, Review, Reviewer, Verdict};
+use redpen_core::{Account, Checks, Comment as Said, CommentKind, Pull, Review, Reviewer, Verdict};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -17,7 +17,7 @@ query($requested: String!, $reviewed: String!, $mine: String!) {
   mine: search(query: $mine, type: ISSUE, first: 50) { nodes { ...pull } }
 }
 fragment pull on PullRequest {
-  number title url isDraft createdAt headRefOid mergeable
+  number title body url isDraft createdAt headRefName headRefOid mergeable
   repository { nameWithOwner }
   author { login }
   reviewRequests(first: 20) {
@@ -84,6 +84,134 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
     Ok(data.pulls(account.id))
 }
 
+const CONVERSATION: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      comments(last: 50) { nodes { author { login } body createdAt } }
+      reviews(last: 50) {
+        nodes {
+          author { login } state body submittedAt
+          comments(first: 30) { nodes { author { login } body createdAt path line originalLine } }
+        }
+      }
+    }
+  }
+}
+"#;
+
+pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Result<Vec<Said>> {
+    let (owner, name) = pull
+        .repo
+        .split_once('/')
+        .context("a repository is owner/name")?;
+    let data: ConversationData = ask(
+        &account.host,
+        token,
+        CONVERSATION,
+        json!({ "owner": owner, "name": name, "number": pull.number }),
+    )?;
+    Ok(data.comments())
+}
+
+#[derive(Deserialize)]
+struct ConversationData {
+    repository: Option<ConversationRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationRepository {
+    pull_request: Option<ConversationPull>,
+}
+
+#[derive(Deserialize)]
+struct ConversationPull {
+    comments: Nodes<ReplyNode>,
+    reviews: Nodes<ReviewWithComments>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyNode {
+    author: Option<Login>,
+    body: String,
+    created_at: Timestamp,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewWithComments {
+    author: Option<Login>,
+    state: String,
+    body: String,
+    submitted_at: Option<Timestamp>,
+    comments: Nodes<LineComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LineComment {
+    author: Option<Login>,
+    body: String,
+    created_at: Timestamp,
+    path: String,
+    line: Option<u32>,
+    original_line: Option<u32>,
+}
+
+impl ConversationData {
+    fn comments(self) -> Vec<Said> {
+        let Some(pull) = self
+            .repository
+            .and_then(|repository| repository.pull_request)
+        else {
+            return vec![];
+        };
+        let mut comments: Vec<Said> = pull
+            .comments
+            .nodes
+            .into_iter()
+            .map(|comment| Said {
+                author: ghost(comment.author),
+                at: comment.created_at,
+                body: comment.body,
+                kind: CommentKind::Reply,
+            })
+            .collect();
+        for review in pull.reviews.nodes {
+            let verdict = match review.state.as_str() {
+                "APPROVED" => Some(Verdict::Approved),
+                "CHANGES_REQUESTED" => Some(Verdict::ChangesRequested),
+                "COMMENTED" => Some(Verdict::Commented),
+                _ => None,
+            };
+            let (Some(verdict), Some(at)) = (verdict, review.submitted_at) else {
+                continue;
+            };
+            // A review that's only its comments on lines says nothing of its own.
+            if !(verdict == Verdict::Commented && review.body.trim().is_empty()) {
+                comments.push(Said {
+                    author: ghost(review.author),
+                    at,
+                    body: review.body,
+                    kind: CommentKind::Review(verdict),
+                });
+            }
+            comments.extend(review.comments.nodes.into_iter().map(|comment| Said {
+                author: ghost(comment.author),
+                at: comment.created_at,
+                body: comment.body,
+                kind: CommentKind::Inline {
+                    path: comment.path,
+                    line: comment.line.or(comment.original_line),
+                },
+            }));
+        }
+        comments
+    }
+}
+
 #[derive(Deserialize)]
 struct Answer<T> {
     data: Option<T>,
@@ -147,8 +275,11 @@ struct Nodes<T> {
 struct Node {
     number: u64,
     title: String,
+    #[serde(default)]
+    body: String,
     url: String,
     is_draft: bool,
+    head_ref_name: String,
     created_at: Timestamp,
     head_ref_oid: String,
     mergeable: String,
@@ -313,6 +444,8 @@ impl Node {
             repo: self.repository.name_with_owner,
             number: self.number,
             title: self.title,
+            body: self.body,
+            branch: self.head_ref_name,
             url: self.url,
             author: ghost(self.author),
             draft: self.is_draft,
@@ -331,9 +464,42 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use redpen_core::{Checks, Reviewer, Verdict};
+    use redpen_core::{Checks, CommentKind, Reviewer, Verdict};
 
     use super::Data;
+
+    #[test]
+    fn a_conversation_takes_in_replies_reviews_and_lines() {
+        let data: super::ConversationData = serde_json::from_str(
+            r#"{"repository": {"pullRequest": {
+                "comments": {"nodes": [{"author": {"login": "ana"}, "body": "Ping?", "createdAt": "2026-11-04T12:00:00Z"}]},
+                "reviews": {"nodes": [
+                    {"author": {"login": "bo"}, "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-11-04T10:00:00Z",
+                     "comments": {"nodes": [{"author": {"login": "bo"}, "body": "Off by one", "createdAt": "2026-11-04T10:00:00Z",
+                                             "path": "src/lib.rs", "line": null, "originalLine": 42}]}},
+                    {"author": {"login": "cy"}, "state": "COMMENTED", "body": "", "submittedAt": "2026-11-04T11:00:00Z",
+                     "comments": {"nodes": []}}
+                ]}
+            }}}"#,
+        )
+        .unwrap();
+        let comments = redpen_core::conversation(data.comments());
+        let kinds: Vec<_> = comments
+            .iter()
+            .map(|comment| comment.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                CommentKind::Review(Verdict::ChangesRequested),
+                CommentKind::Inline {
+                    path: "src/lib.rs".to_string(),
+                    line: Some(42)
+                },
+                CommentKind::Reply,
+            ]
+        );
+    }
 
     #[test]
     fn an_answer_becomes_pull_requests() {
@@ -344,6 +510,10 @@ mod tests {
         assert_eq!(asked.account, 7);
         assert_eq!(asked.viewer, "me");
         assert_eq!(asked.repo, "PrefectHQ/prefect");
+        assert_eq!(
+            (asked.body.as_str(), asked.branch.as_str()),
+            ("Faster.", "faster")
+        );
         assert_eq!(
             asked.requested,
             [

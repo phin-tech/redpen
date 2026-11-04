@@ -103,6 +103,10 @@ pub struct Pull {
     pub repo: String,
     pub number: u64,
     pub title: String,
+    /// The description, as Markdown.
+    pub body: String,
+    /// The branch it would merge.
+    pub branch: String,
     pub url: String,
     pub author: String,
     pub draft: bool,
@@ -267,6 +271,35 @@ impl Move {
     }
 }
 
+/// One thing said on a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub author: String,
+    pub at: Timestamp,
+    /// Markdown; empty for a review that only gave its verdict.
+    pub body: String,
+    pub kind: CommentKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentKind {
+    /// A reply in the conversation.
+    Reply,
+    /// A review, with its verdict.
+    Review(Verdict),
+    /// A comment on a line of a file, as part of a review.
+    Inline { path: String, line: Option<u32> },
+}
+
+/// Everything said on a pull request, oldest first.
+pub fn conversation(mut comments: Vec<Comment>) -> Vec<Comment> {
+    comments.retain(|comment| {
+        !(comment.body.trim().is_empty() && matches!(comment.kind, CommentKind::Reply))
+    });
+    comments.sort_by_key(|comment| comment.at);
+    comments
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -283,6 +316,8 @@ pub(crate) mod tests {
             repo: "phin-tech/redpen".to_string(),
             number,
             title: format!("Pull {number}"),
+            body: String::new(),
+            branch: format!("branch-{number}"),
             url: format!("https://github.com/phin-tech/redpen/pull/{number}"),
             author: "ana".to_string(),
             draft: false,

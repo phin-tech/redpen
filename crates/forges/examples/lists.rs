@@ -34,5 +34,20 @@ fn main() -> anyhow::Result<()> {
             );
         }
     }
+    // And what's been said on the first one, to try the conversation.
+    let wanted = std::env::var("REDPEN_PR").unwrap_or_default();
+    if let Some(item) = lists
+        .rows()
+        .find(|item| wanted.is_empty() || item.pull.key().ends_with(&wanted))
+    {
+        println!("\nConversation on {}#{}:", item.pull.repo, item.pull.number);
+        for comment in redpen_forges::conversation(&account, &item.pull)? {
+            let first = comment.body.lines().next().unwrap_or("");
+            println!(
+                "  {} {:?} {}: {first}",
+                comment.at, comment.kind, comment.author
+            );
+        }
+    }
     Ok(())
 }

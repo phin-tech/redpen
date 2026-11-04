@@ -36,6 +36,10 @@ shot name="app" appearance="light":
     REDPEN_APPEARANCE={{appearance}} REDPEN_SHOT="$(cd "${CARGO_TARGET_DIR:-target}/shots" && pwd)/{{name}}.png" \
         cargo run -p redpen --features screenshot
 
+# Run with made-up pull requests and a database in memory, never fetching or touching your own
+sample:
+    REDPEN_SAMPLE=1 cargo run -p redpen
+
 # Build Red Pen.app and put it in /Applications, signed only for this Mac
 install-local:
     scripts/install-local.sh

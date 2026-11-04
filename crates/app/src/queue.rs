@@ -1,11 +1,12 @@
 //! Every Account's pull requests, fetched now and then off the main thread, and the lists made from them. One
 //! [`Queue`] serves every window and the menu bar's count.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::*;
 use jiff::Timestamp;
-use redpen_core::{Account, Forge, Hold, Item, Lists, Pull, TokenSource};
+use redpen_core::{Account, Comment, Forge, Hold, Item, Lists, Pull, TokenSource};
 
 use crate::{database, menu_bar};
 
@@ -23,6 +24,16 @@ pub struct Queue {
     pub refreshing: bool,
     /// Pull requests held, latest last, for Undo.
     undo: Vec<String>,
+    /// What's been said on each pull request previewed, by `Pull::key`, as of its `activity` then.
+    conversations: HashMap<String, (Timestamp, Talk)>,
+}
+
+/// A pull request's conversation, as far as it's been fetched.
+#[derive(Clone)]
+pub enum Talk {
+    Loading,
+    Loaded(Vec<Comment>),
+    Failed(String),
 }
 
 struct Shared(Entity<Queue>);
@@ -38,12 +49,15 @@ pub fn init(cx: &mut App) {
         refreshed: None,
         refreshing: false,
         undo: vec![],
+        conversations: HashMap::new(),
     });
     cx.set_global(Shared(queue.clone()));
     // Captures show made-up pull requests, and tests what they're given: never anyone's own.
-    #[cfg(feature = "screenshot")]
-    queue.update(cx, |queue, cx| queue.show(sample::pulls(), cx));
-    if cfg!(feature = "screenshot") || cfg!(test) {
+    if showing_sample() {
+        queue.update(cx, |queue, cx| queue.show(sample::pulls(), cx));
+        return;
+    }
+    if cfg!(test) {
         return;
     }
     queue.update(cx, |queue, cx| queue.refresh(cx));
@@ -69,7 +83,7 @@ enum Found {
 
 impl Queue {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing {
+        if self.refreshing || showing_sample() {
             return;
         }
         self.refreshing = true;
@@ -143,7 +157,6 @@ impl Queue {
     }
 
     /// Shows `pulls` as though an Account had just given them, for tests and captures.
-    #[cfg(any(test, feature = "screenshot"))]
     pub fn show(&mut self, pulls: Vec<Pull>, cx: &mut Context<Self>) {
         self.pulls = pulls;
         self.refreshed = Some(Timestamp::now());
@@ -170,6 +183,53 @@ impl Queue {
         self.rebuild(cx);
     }
 
+    /// What's been said on `pull`, if it's been asked for since anything new happened on it.
+    pub fn talk(&self, pull: &Pull) -> Option<&Talk> {
+        self.conversations
+            .get(&pull.key())
+            .filter(|(activity, _)| *activity == pull.activity)
+            .map(|(_, talk)| talk)
+    }
+
+    /// Asks for what's been said on `pull`, unless it's been asked for already.
+    pub fn want_talk(&mut self, pull: &Pull, cx: &mut Context<Self>) {
+        if self.talk(pull).is_some() {
+            return;
+        }
+        let key = pull.key();
+        let activity = pull.activity;
+        if showing_sample() {
+            self.conversations
+                .insert(key, (activity, Talk::Loaded(sample::conversation(pull))));
+            cx.notify();
+            return;
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return;
+        };
+        self.conversations
+            .insert(key.clone(), (activity, Talk::Loading));
+        cx.notify();
+        let pull = pull.clone();
+        let task = cx.background_spawn(async move { redpen_forges::conversation(&account, &pull) });
+        cx.spawn(async move |this, cx| {
+            let talk = match task.await {
+                Ok(comments) => Talk::Loaded(comments),
+                Err(error) => Talk::Failed(format!("{error:#}")),
+            };
+            let _ = this.update(cx, |queue, cx| {
+                queue.conversations.insert(key, (activity, talk));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Takes off the latest hold. False if there's none to take off.
     pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(key) = self.undo.pop() else {
@@ -189,10 +249,45 @@ impl Found {
 }
 
 /// Made-up pull requests, one or two in each list, for captures.
-#[cfg(feature = "screenshot")]
+/// Whether the app shows made-up pull requests instead of anyone's own: in captures, and with `REDPEN_SAMPLE` set
+/// (`just sample`), for working on how it looks.
+pub fn showing_sample() -> bool {
+    cfg!(feature = "screenshot") || std::env::var_os("REDPEN_SAMPLE").is_some()
+}
+
 mod sample {
     use jiff::{Timestamp, ToSpan as _};
-    use redpen_core::{Checks, Pull, Review, Reviewer, Verdict};
+    use redpen_core::{Checks, Comment, CommentKind, Pull, Review, Reviewer, Verdict};
+
+    /// A made-up conversation: a review, a comment on a line, and a reply.
+    pub fn conversation(pull: &Pull) -> Vec<Comment> {
+        let ago = |hours: i64| Timestamp::now() - hours.hours();
+        let other = if pull.author == "ana" { "bo" } else { "ana" };
+        vec![
+            Comment {
+                author: other.to_string(),
+                at: ago(6),
+                body: "Mostly good. One thing about the retry ceiling.".to_string(),
+                kind: CommentKind::Review(Verdict::ChangesRequested),
+            },
+            Comment {
+                author: other.to_string(),
+                at: ago(6),
+                body: "Should this cap at `max_backoff`? Otherwise a long outage waits **hours**."
+                    .to_string(),
+                kind: CommentKind::Inline {
+                    path: "src/lease.rs".to_string(),
+                    line: Some(88),
+                },
+            },
+            Comment {
+                author: pull.author.clone(),
+                at: ago(2),
+                body: "Good catch, capped it at five minutes.".to_string(),
+                kind: CommentKind::Reply,
+            },
+        ]
+    }
 
     fn pull(number: u64, repo: &str, title: &str, author: &str, hours_ago: i64) -> Pull {
         let at = Timestamp::now() - hours_ago.hours();
@@ -202,6 +297,12 @@ mod sample {
             repo: repo.to_string(),
             number,
             title: title.to_string(),
+            body: format!(
+                "## Why\n\n{title}, because the old way kept paging someone at 3am.\n\n## What\n\n- The change itself\n- A test that \
+                 fails without it\n- `docs/` updated\n\n```rust\nlet lease = queue.lease(Duration::from_secs(30))?;\n```\n\n\
+                 - [x] Ran it against staging\n- [ ] Load test"
+            ),
+            branch: title.to_lowercase().replace([' ', ',', ':', '\''], "-"),
             url: format!("https://github.com/{repo}/pull/{number}"),
             author: author.to_string(),
             draft: false,
@@ -241,6 +342,7 @@ mod sample {
             },
             Pull {
                 requested: me(),
+                checks: Checks::Pending,
                 ..pull(377, "acme/api", "Paginate the audit log endpoint", "bo", 5)
             },
             Pull {

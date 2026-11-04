@@ -86,6 +86,7 @@ pub fn menus() -> Vec<Menu> {
             vec![
                 run(t!("Open in Browser"), "queue.open"),
                 run(t!("Copy Link"), "queue.copy"),
+                run(t!("Show or Hide Preview"), "queue.preview"),
                 MenuItem::separator(),
                 run(t!("Snooze for 3 Hours"), "queue.snooze-later"),
                 run(t!("Snooze until Tomorrow"), "queue.snooze-tomorrow"),
