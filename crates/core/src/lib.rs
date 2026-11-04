@@ -18,8 +18,8 @@ pub use lists::{
 };
 pub use locale::best_locale;
 pub use pull::{
-    Account, Checks, Comment, CommentKind, Forge, Label, Pull, Review, Reviewer, TokenSource,
-    Verdict, conversation, looks_like_bot,
+    Account, Checks, Comment, CommentKind, Forge, GithubStack, Label, Pull, Review, Reviewer,
+    TokenSource, Verdict, conversation, looks_like_bot,
 };
 pub use seen::{Change, Seen, changes};
 pub use settings::{Appearance, Settings, TEXT_SCALES, step_text_scale};

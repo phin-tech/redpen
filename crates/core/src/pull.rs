@@ -141,6 +141,19 @@ pub struct Pull {
     /// Opened by a bot, not a person.
     #[serde(default)]
     pub bot: bool,
+    /// The stack GitHub keeps it in, made with `gh stack`, when there is one.
+    #[serde(default)]
+    pub github_stack: Option<GithubStack>,
+}
+
+/// A stack as GitHub keeps it: its number in the repository, its page, and its pull requests from the bottom up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubStack {
+    pub number: u64,
+    pub url: String,
+    pub numbers: Vec<u64>,
+    /// Those already merged.
+    pub merged: Vec<u64>,
 }
 
 /// Whether a login looks like a bot's, for a Forge that doesn't say: `renovate[bot]`, `ci-bot`.
@@ -402,6 +415,7 @@ pub(crate) mod tests {
             topics: vec![],
             comments: 0,
             bot: false,
+            github_stack: None,
         }
     }
 

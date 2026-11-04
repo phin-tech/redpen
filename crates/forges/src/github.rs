@@ -4,8 +4,8 @@
 use anyhow::{Context as _, bail};
 use jiff::Timestamp;
 use redpen_core::{
-    Account, Checks, Comment as Said, CommentKind, Label, Pull, Review, Reviewer, Verdict,
-    looks_like_bot,
+    Account, Checks, Comment as Said, CommentKind, GithubStack, Label, Pull, Review, Reviewer,
+    Verdict, looks_like_bot,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -121,6 +121,7 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
             Err(error) => tracing::warn!("followed repositories: {error:#}"),
         }
     }
+    attach_stacks(&account.host, token, &mut pulls);
     Ok(pulls)
 }
 
@@ -252,6 +253,78 @@ impl ConversationData {
             }));
         }
         comments
+    }
+}
+
+/// Gives each pull request in a stack GitHub keeps (made with `gh stack`) that stack: one call for each repository
+/// with a pull request here. A repository without stacked pull requests answers 404, which is no stacks.
+fn attach_stacks(host: &str, token: &str, pulls: &mut [Pull]) {
+    let api = if host == "github.com" {
+        "https://api.github.com".to_string()
+    } else {
+        format!("https://{host}/api/v3")
+    };
+    let agent = agent();
+    let mut repos: Vec<String> = pulls.iter().map(|pull| pull.repo.clone()).collect();
+    repos.sort();
+    repos.dedup();
+    for repo in repos {
+        let answer = agent
+            .get(&format!("{api}/repos/{repo}/stacks?per_page=100"))
+            .header("Authorization", &format!("bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+            .call();
+        let stacks: Vec<StackWire> = match answer {
+            Ok(mut answer) => match answer.body_mut().read_json() {
+                Ok(stacks) => stacks,
+                Err(error) => {
+                    tracing::debug!("{repo}'s stacks: {error}");
+                    continue;
+                }
+            },
+            Err(error) => {
+                tracing::debug!("{repo} has no stacks: {error}");
+                continue;
+            }
+        };
+        for stack in stacks {
+            let github = stack.into_github(host, &repo);
+            for pull in pulls.iter_mut() {
+                if pull.repo == repo && github.numbers.contains(&pull.number) {
+                    pull.github_stack = Some(github.clone());
+                }
+            }
+        }
+    }
+}
+
+/// A stack as GitHub's Stacks API gives it.
+#[derive(Deserialize)]
+struct StackWire {
+    number: u64,
+    #[serde(default)]
+    pull_requests: Vec<StackPull>,
+}
+
+#[derive(Deserialize)]
+struct StackPull {
+    number: u64,
+    merged_at: Option<String>,
+}
+
+impl StackWire {
+    fn into_github(self, host: &str, repo: &str) -> GithubStack {
+        GithubStack {
+            number: self.number,
+            url: format!("https://{host}/{repo}/stack/{}", self.number),
+            numbers: self.pull_requests.iter().map(|pull| pull.number).collect(),
+            merged: self
+                .pull_requests
+                .iter()
+                .filter(|pull| pull.merged_at.as_deref().is_some_and(|at| !at.is_empty()))
+                .map(|pull| pull.number)
+                .collect(),
+        }
     }
 }
 
@@ -561,6 +634,7 @@ impl Node {
             url: self.url,
             comments: self.comments.total + self.reviews.total,
             bot: is_bot(&self.author),
+            github_stack: None,
             author: ghost(self.author),
             draft: self.is_draft,
             opened: self.created_at,
@@ -627,6 +701,26 @@ mod tests {
                 CommentKind::Reply,
             ]
         );
+    }
+
+    #[test]
+    fn a_stack_from_the_stacks_api_keeps_its_order_and_what_merged() {
+        let stacks: Vec<super::StackWire> = serde_json::from_str(
+            r#"[{"id": 1, "number": 7, "open": true, "pull_requests": [
+                {"number": 10, "state": "closed", "merged_at": "2026-11-03T10:00:00Z", "head": {"ref": "a"}},
+                {"number": 12, "state": "open", "merged_at": null, "head": {"ref": "b"}},
+                {"number": 14, "state": "open", "head": {"ref": "c"}}
+            ]}]"#,
+        )
+        .unwrap();
+        let github = stacks
+            .into_iter()
+            .next()
+            .unwrap()
+            .into_github("github.com", "phin-tech/redpen");
+        assert_eq!(github.url, "https://github.com/phin-tech/redpen/stack/7");
+        assert_eq!(github.numbers, [10, 12, 14]);
+        assert_eq!(github.merged, [10]);
     }
 
     #[test]

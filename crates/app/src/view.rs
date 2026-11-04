@@ -15,7 +15,8 @@ use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
 use crate::commands::{self, COMMANDS};
 use crate::queue::Talk;
 use crate::shortcuts::{CONTEXT, RunAction};
-use crate::{queue, restore, theme};
+use crate::{leader, queue, restore, theme};
+use typecase::leader::{Leader, Placement, Press, which_key_for};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
 pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
@@ -74,6 +75,10 @@ pub struct MainView {
     looking: Option<String>,
     /// Bots' comments shown in the conversation, not folded away.
     show_bots: bool,
+    /// The leader menu behind `,`, and where its keys have got to.
+    leader: Leader,
+    /// A word on what the last Command did, in the footer, such as a command copied.
+    said: Option<String>,
     preview_scroll: ScrollHandle,
     filter: Entity<FilterBar>,
     /// What the filter bar narrows the lists to.
@@ -131,6 +136,8 @@ impl MainView {
             full: false,
             looking: None,
             show_bots: false,
+            leader: Leader::new(leader::tree()),
+            said: None,
             preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
             _bounds: bounds,
@@ -269,6 +276,19 @@ impl MainView {
             "queue.mark-blocked" => self.mark(Some("blocked"), cx),
             "queue.mark-testing" => self.mark(Some("needs-testing"), cx),
             "queue.unmark" => self.mark(None, cx),
+            "app.leader" => {
+                self.leader.open();
+                cx.notify();
+            }
+            "stack.open" => {
+                if let Some((_, url)) = self.selected_item(cx).and_then(|item| item.stack?.github) {
+                    cx.open_url(&url);
+                } else {
+                    self.say(t!("GitHub keeps no stack for this one.").into_owned(), cx);
+                }
+            }
+            "stack.link" => self.copy_stack_command(false, cx),
+            "stack.merge" => self.copy_stack_command(true, cx),
             "queue.bots" => {
                 self.show_bots = !self.show_bots;
                 cx.notify();
@@ -323,6 +343,88 @@ impl MainView {
             queue.update(cx, |queue, cx| queue.look(&left, cx));
         }
         self.looking = reading;
+    }
+
+    fn say(&mut self, said: String, cx: &mut Context<Self>) {
+        self.said = Some(said);
+        cx.notify();
+    }
+
+    /// A key while the leader menu is open: on through its groups, back with Backspace, away with Escape.
+    fn leader_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.leader.is_open() {
+            return;
+        }
+        cx.stop_propagation();
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" => self.leader.close(),
+            "backspace" => {
+                if !self.leader.back() {
+                    self.leader.close();
+                }
+            }
+            _ => {
+                let typed = keystroke
+                    .key_char
+                    .clone()
+                    .unwrap_or_else(|| keystroke.key.clone());
+                let mut chars = typed.chars();
+                if let (Some(key), None) = (chars.next(), chars.next())
+                    && let Press::Run(name) = self.leader.press(key)
+                {
+                    // A Command is a static name; the leader's are all in COMMANDS.
+                    if let Some(name) = COMMANDS.iter().find(|command| **command == name) {
+                        self.run(name, window, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Copies the `gh stack` command for the selected pull request's stack: `link` to make GitHub keep a stack the
+    /// branches make, or `merge` to merge GitHub's stack up to here. Copied, not run: it wants a clone to run in.
+    fn copy_stack_command(&mut self, merge: bool, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item(cx) else {
+            return;
+        };
+        let Some(stack) = item.stack.clone() else {
+            return self.say(t!("This one isn't in a stack.").into_owned(), cx);
+        };
+        let pull = &item.pull;
+        let command = if merge {
+            if stack.github.is_none() {
+                return self.say(
+                    t!("GitHub keeps no stack for this one: copy gh stack link first (, s l).")
+                        .into_owned(),
+                    cx,
+                );
+            }
+            format!("gh stack merge {}", pull.number)
+        } else {
+            let base = pull
+                .url
+                .rsplit_once("/pull/")
+                .map_or(pull.url.as_str(), |(base, _)| base);
+            let urls: Vec<String> = stack
+                .numbers
+                .iter()
+                .filter(|number| !stack.merged.contains(number))
+                .map(|number| format!("{base}/pull/{number}"))
+                .collect();
+            format!("gh stack link {}", urls.join(" "))
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+        self.say(
+            t!(
+                "Copied `%{command}`: run it in a clone of %{repo}.",
+                command = command,
+                repo = pull.repo
+            )
+            .into_owned(),
+            cx,
+        );
     }
 
     /// Puts your mark on the selected pull request, or with none, takes it off.
@@ -599,12 +701,21 @@ impl MainView {
                             .map(|number| {
                                 if *number == pull.number {
                                     format!("#{number} (this)")
+                                } else if stack.merged.contains(number) {
+                                    format!("#{number} (merged)")
                                 } else {
                                     format!("#{number}")
                                 }
                             })
                             .collect();
-                        facts.child(fact(t!("Stack").into_owned(), order.join(" → ")))
+                        let which = match &stack.github {
+                            Some((number, _)) => format!("{} {number}: ", t!("GitHub's stack")),
+                            None => String::new(),
+                        };
+                        facts.child(fact(
+                            t!("Stack").into_owned(),
+                            format!("{which}{}", order.join(" → ")),
+                        ))
                     })
                     .when(!pull.labels.is_empty(), |facts| {
                         facts.child(
@@ -765,7 +876,7 @@ impl MainView {
             }
             None => (false, None, vec![], 0),
         };
-        let mut said = vec![];
+        let mut said: Vec<String> = self.said.iter().cloned().collect();
         if refreshing {
             said.push(t!("Refreshing…").into_owned());
         } else if let Some(at) = refreshed {
@@ -963,8 +1074,18 @@ impl Render for MainView {
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .key_context(CONTEXT)
+            // With the leader menu open, the list's keys are off, so none waits for a second key of its own.
+            .key_context(if self.leader.is_open() {
+                "Leader"
+            } else {
+                CONTEXT
+            })
+            // Before the bindings see a key, so the open leader menu has every one.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.leader_key(event, window, cx);
+            }))
             .on_action(cx.listener(|this, action: &RunAction, window, cx| {
+                this.said = None;
                 this.run(action.name, window, cx);
             }))
             .bg(theme.background)
@@ -1003,6 +1124,11 @@ impl Render for MainView {
                     .children(sheet)
                     .into_any_element(),
             })
+            .children(
+                self.leader
+                    .menu()
+                    .map(|menu| which_key_for(leader::KEY, &menu, Placement::Bottom, cx)),
+            )
             .child(self.footer(cx))
     }
 }
@@ -1065,6 +1191,7 @@ mod tests {
             topics: vec![],
             comments: 0,
             bot: false,
+            github_stack: None,
         }
     }
 
@@ -1287,6 +1414,25 @@ mod tests {
         assert_eq!(mark(cx).as_deref(), Some("blocked"));
         cx.simulate_keystrokes("m x");
         assert_eq!(mark(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_leader_runs_a_command_and_escape_closes_it(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j , p m w");
+        let mark = view.read_with(cx, |view, cx| {
+            view.selected_item(cx).and_then(|item| item.mark)
+        });
+        assert_eq!(mark.as_deref(), Some("waiting-for-author"));
+        cx.simulate_keystrokes(", g");
+        assert!(
+            view.read_with(cx, |view, _| view.leader.menu().is_some()),
+            "a group stays open"
+        );
+        cx.simulate_keystrokes("backspace escape");
+        assert!(view.read_with(cx, |view, _| view.leader.menu().is_none()));
+        cx.simulate_keystrokes("j");
+        assert_eq!(selected(&view, cx), Some(2), "keys are the list's again");
     }
 
     #[gpui_kit::test]

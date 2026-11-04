@@ -1,0 +1,118 @@
+//! The leader menu: every Command behind `,`, in groups, with a which-key panel saying what each next key does, as
+//! Microfiche's has. Space is the preview's, so the leader is vim's own comma.
+
+use typecase::leader::Binding;
+
+/// What the panel calls the leader key.
+pub const KEY: &str = ",";
+
+pub fn tree() -> Binding {
+    let action = Binding::action;
+    let group = Binding::group;
+    group(
+        "leader",
+        vec![
+            (
+                'p',
+                group(
+                    "pull request",
+                    vec![
+                        ('o', action("open in browser", "queue.open")),
+                        ('y', action("copy link", "queue.copy")),
+                        ('f', action("whole window", "queue.full")),
+                        ('d', action("dismiss", "queue.dismiss")),
+                        ('u', action("undo", "queue.undo")),
+                        (
+                            's',
+                            group(
+                                "snooze",
+                                vec![
+                                    ('l', action("3 hours", "queue.snooze-later")),
+                                    ('t', action("tomorrow", "queue.snooze-tomorrow")),
+                                    ('m', action("Monday", "queue.snooze-monday")),
+                                ],
+                            ),
+                        ),
+                        (
+                            'm',
+                            group(
+                                "mark",
+                                vec![
+                                    ('w', action("waiting for author", "queue.mark-waiting")),
+                                    ('b', action("blocked", "queue.mark-blocked")),
+                                    ('t', action("needs testing", "queue.mark-testing")),
+                                    ('x', action("take it off", "queue.unmark")),
+                                ],
+                            ),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                's',
+                group(
+                    "stack",
+                    vec![
+                        ('o', action("open on GitHub", "stack.open")),
+                        ('l', action("copy gh stack link", "stack.link")),
+                        ('m', action("copy gh stack merge to here", "stack.merge")),
+                    ],
+                ),
+            ),
+            (
+                'v',
+                group(
+                    "view",
+                    vec![
+                        ('p', action("preview", "queue.preview")),
+                        ('i', action("into the preview", "queue.switch-pane")),
+                        ('b', action("bots' comments", "queue.bots")),
+                        ('d', action("dark mode", "view.dark")),
+                        ('+', action("bigger text", "view.bigger-text")),
+                        ('-', action("smaller text", "view.smaller-text")),
+                    ],
+                ),
+            ),
+            (
+                'g',
+                group(
+                    "go",
+                    vec![
+                        ('g', action("top", "queue.top")),
+                        ('e', action("bottom", "queue.bottom")),
+                        ('n', action("next", "queue.next")),
+                        ('p', action("previous", "queue.previous")),
+                    ],
+                ),
+            ),
+            ('/', action("filter", "queue.filter")),
+            ('r', action("refresh", "queue.refresh")),
+            (':', action("command palette", "app.palette")),
+            (
+                'a',
+                group(
+                    "app",
+                    vec![
+                        ('s', action("settings", "app.settings")),
+                        ('k', action("keys", "app.keys")),
+                        ('l', action("logs", "app.logs")),
+                        ('h', action("hide", "app.hide")),
+                        ('q', action("quit", "app.quit")),
+                    ],
+                ),
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::commands::COMMANDS;
+
+    #[test]
+    fn every_leader_action_is_a_command() {
+        for name in super::tree().action_names() {
+            assert!(COMMANDS.contains(&name.as_str()), "{name}");
+        }
+    }
+}

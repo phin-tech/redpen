@@ -336,6 +336,7 @@ fn into_pull(
         url: detail.html_url,
         comments: detail.comments + detail.review_comments,
         bot: looks_like_bot(&detail.user.login),
+        github_stack: None,
         author: detail.user.login,
         draft: detail.draft,
         opened: detail.created_at,
@@ -563,6 +564,7 @@ mod tests {
             topics: vec![],
             comments: 0,
             bot: false,
+            github_stack: None,
         };
         assert!(super::unchanged(&before, &issue));
         before.activity = "2026-11-04T11:00:00Z".parse().unwrap();

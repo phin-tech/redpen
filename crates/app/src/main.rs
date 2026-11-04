@@ -5,6 +5,7 @@ mod commands;
 mod crash;
 mod database;
 mod language;
+mod leader;
 mod logging;
 mod login_item;
 mod menu_bar;

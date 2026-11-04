@@ -418,6 +418,7 @@ mod sample {
             topics: vec![],
             comments: 0,
             bot: false,
+            github_stack: None,
         }
     }
 

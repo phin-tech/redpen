@@ -60,6 +60,8 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("tab", "queue.switch-pane", Some(LIST)),
     ("f", "queue.full", Some(LIST)),
     ("b", "queue.bots", Some(LIST)),
+    (",", "app.leader", Some(LIST)),
+    ("g s", "stack.open", Some(LIST)),
     ("m w", "queue.mark-waiting", Some(LIST)),
     ("m b", "queue.mark-blocked", Some(LIST)),
     ("m t", "queue.mark-testing", Some(LIST)),

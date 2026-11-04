@@ -78,6 +78,10 @@ pub struct Stack {
     pub numbers: Vec<u64>,
     /// Where this one is, from 1 at the bottom.
     pub position: usize,
+    /// GitHub's own stack, when it keeps one: its number and page.
+    pub github: Option<(u64, String)>,
+    /// Those already merged, which GitHub's stacks still list.
+    pub merged: Vec<u64>,
 }
 
 impl Stack {
@@ -85,10 +89,20 @@ impl Stack {
         let below = self
             .position
             .checked_sub(2)
-            .map(|at| format!(", on #{}", self.numbers[at]))
+            .map(|at| self.numbers[at])
+            .filter(|number| !self.merged.contains(number))
+            .map(|number| format!(", on #{number}"))
             .unwrap_or_default();
+        let which = match &self.github {
+            Some((number, _)) => format!("stack {number}"),
+            None => "a stack".to_string(),
+        };
+        let merged = match self.merged.len() {
+            0 => String::new(),
+            count => format!(" ({count} merged)"),
+        };
         format!(
-            "{} of {} in a stack{below}",
+            "{} of {} in {which}{below}{merged}",
             self.position,
             self.numbers.len()
         )
@@ -114,6 +128,25 @@ pub fn stacks(pulls: &[Pull]) -> HashMap<String, Stack> {
     };
     let mut found = HashMap::new();
     for pull in pulls {
+        // GitHub's own stack, where it keeps one, says best.
+        if let Some(github) = &pull.github_stack {
+            let position = github
+                .numbers
+                .iter()
+                .position(|number| *number == pull.number);
+            if let Some(position) = position {
+                found.insert(
+                    pull.key(),
+                    Stack {
+                        numbers: github.numbers.clone(),
+                        position: position + 1,
+                        github: Some((github.number, github.url.clone())),
+                        merged: github.merged.clone(),
+                    },
+                );
+                continue;
+            }
+        }
         // Down from it to the bottom, and up from it through the lowest-numbered pull request on each, so one that
         // branches off a stack is in the stack it branched from. The counts stop a loop of bases going round.
         let mut down = vec![pull];
@@ -140,7 +173,15 @@ pub fn stacks(pulls: &[Pull]) -> HashMap<String, Stack> {
             continue;
         }
         let position = down.len();
-        found.insert(pull.key(), Stack { numbers, position });
+        found.insert(
+            pull.key(),
+            Stack {
+                numbers,
+                position,
+                github: None,
+                merged: vec![],
+            },
+        );
     }
     found
 }
@@ -716,6 +757,8 @@ mod tests {
         let three = Stack {
             numbers: vec![1, 2, 3],
             position: 3,
+            github: None,
+            merged: vec![],
         };
         assert_eq!(stack(3), Some(three.clone()));
         assert_eq!(stack(1).map(|s| s.position), Some(1));
@@ -729,6 +772,19 @@ mod tests {
         );
         let looped = stacks(&[on(1, "b2"), on(2, "b1")]);
         assert_eq!(looped.len(), 2, "a loop of bases ends");
+        let mut kept = on(12, "main");
+        kept.github_stack = Some(crate::GithubStack {
+            number: 7,
+            url: "https://github.com/phin-tech/redpen/stack/7".to_string(),
+            numbers: vec![10, 12, 14],
+            merged: vec![10],
+        });
+        let github = &stacks(std::slice::from_ref(&kept))[&kept.key()];
+        assert_eq!(
+            github.describe(),
+            "2 of 3 in stack 7 (1 merged)",
+            "GitHub's says best"
+        );
         assert_eq!(three.describe(), "3 of 3 in a stack, on #2");
         assert_eq!(stack(1).unwrap().describe(), "1 of 3 in a stack");
     }
