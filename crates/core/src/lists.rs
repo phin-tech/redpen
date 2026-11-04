@@ -221,6 +221,9 @@ impl Lists {
 pub struct Narrow {
     pub repos: Vec<String>,
     pub authors: Vec<String>,
+    pub labels: Vec<String>,
+    /// The repository's topics.
+    pub topics: Vec<String>,
     /// [`IS`] values.
     pub is: Vec<String>,
     /// Words to find in the title, repository, author or branch.
@@ -247,6 +250,8 @@ impl Narrow {
     pub fn is_empty(&self) -> bool {
         self.repos.is_empty()
             && self.authors.is_empty()
+            && self.labels.is_empty()
+            && self.topics.is_empty()
             && self.is.is_empty()
             && self.text.trim().is_empty()
     }
@@ -285,6 +290,14 @@ impl Narrow {
             && any(&self.authors, &|author| {
                 author.eq_ignore_ascii_case(&pull.author)
             })
+            && any(&self.labels, &|label| {
+                pull.labels
+                    .iter()
+                    .any(|on| on.name.eq_ignore_ascii_case(label))
+            })
+            && any(&self.topics, &|topic| {
+                pull.topics.iter().any(|on| on.eq_ignore_ascii_case(topic))
+            })
             && any(&self.is, &|what| self.is(item, what))
             && words.split_whitespace().all(|word| haystack.contains(word))
     }
@@ -314,15 +327,24 @@ impl Lists {
         }
     }
 
-    /// Every repository and author in the lists, sorted, for the filter bar to offer.
-    pub fn repos_and_authors(&self) -> (Vec<String>, Vec<String>) {
-        let mut repos: Vec<String> = self.rows().map(|item| item.pull.repo.clone()).collect();
-        let mut authors: Vec<String> = self.rows().map(|item| item.pull.author.clone()).collect();
-        for list in [&mut repos, &mut authors] {
-            list.sort_by_key(|value| value.to_lowercase());
-            list.dedup();
-        }
-        (repos, authors)
+    /// Every value of `key` (`repo`, `author`, `label` or `topic`) in the lists, sorted, for the filter bar to offer.
+    pub fn values(&self, key: &str) -> Vec<String> {
+        let mut values: Vec<String> = self
+            .rows()
+            .flat_map(|item| -> Vec<String> {
+                let pull = &item.pull;
+                match key {
+                    "repo" => vec![pull.repo.clone()],
+                    "author" => vec![pull.author.clone()],
+                    "label" => pull.labels.iter().map(|label| label.name.clone()).collect(),
+                    "topic" => pull.topics.clone(),
+                    _ => vec![],
+                }
+            })
+            .collect();
+        values.sort_by_key(|value| value.to_lowercase());
+        values.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        values
     }
 }
 
@@ -399,7 +421,35 @@ mod tests {
             ..Narrow::default()
         };
         assert_eq!(numbers(&words), [2]);
+        assert_eq!(lists.values("repo"), ["acme/api", "phin-tech/redpen"]);
         assert_eq!(numbers(&Narrow::default()), [1, 2, 3]);
+    }
+
+    #[test]
+    fn narrowing_by_label_and_topic() {
+        use super::Narrow;
+        let mut labelled = asked(1);
+        labelled.labels = vec![crate::Label::new("bug", "d73a4a")];
+        labelled.topics = vec!["workflows".to_string()];
+        let lists = Lists::make(vec![labelled, asked(2)], &HashMap::new(), at("12:00"));
+        let numbers = |narrow: &Narrow| -> Vec<u64> {
+            lists
+                .narrowed(narrow)
+                .rows()
+                .map(|item| item.pull.number)
+                .collect()
+        };
+        let bug = Narrow {
+            labels: vec!["BUG".to_string()],
+            ..Narrow::default()
+        };
+        assert_eq!(numbers(&bug), [1]);
+        let topic = Narrow {
+            topics: vec!["nope".to_string()],
+            ..Narrow::default()
+        };
+        assert_eq!(numbers(&topic), Vec::<u64>::new());
+        assert_eq!(lists.values("label"), ["bug"]);
     }
 
     #[test]

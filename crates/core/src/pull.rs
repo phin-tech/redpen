@@ -127,6 +127,32 @@ pub struct Pull {
     pub conflicts: bool,
     /// In a repository you follow.
     pub followed: bool,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    /// The repository's topics.
+    #[serde(default)]
+    pub topics: Vec<String>,
+}
+
+/// A label on a pull request, and its colour as six hex digits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub name: String,
+    pub color: String,
+}
+
+impl Label {
+    pub fn new(name: impl Into<String>, color: impl Into<String>) -> Label {
+        Label {
+            name: name.into(),
+            color: color.into().trim_start_matches('#').to_lowercase(),
+        }
+    }
+
+    /// The colour as a number, grey if it isn't one.
+    pub fn rgb(&self) -> u32 {
+        u32::from_str_radix(&self.color, 16).unwrap_or(0x888888)
+    }
 }
 
 impl Pull {
@@ -343,6 +369,8 @@ pub(crate) mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            labels: vec![],
+            topics: vec![],
         }
     }
 

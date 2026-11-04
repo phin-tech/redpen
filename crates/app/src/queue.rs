@@ -288,7 +288,7 @@ pub fn showing_sample() -> bool {
 
 mod sample {
     use jiff::{Timestamp, ToSpan as _};
-    use redpen_core::{Checks, Comment, CommentKind, Pull, Review, Reviewer, Verdict};
+    use redpen_core::{Checks, Comment, CommentKind, Label, Pull, Review, Reviewer, Verdict};
 
     /// A made-up conversation: a review, a comment on a line, and a reply.
     pub fn conversation(pull: &Pull) -> Vec<Comment> {
@@ -347,6 +347,8 @@ mod sample {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            labels: vec![],
+            topics: vec![],
         }
     }
 
@@ -364,6 +366,8 @@ mod sample {
         vec![
             Pull {
                 requested: me(),
+                labels: vec![Label::new("bug", "d73a4a"), Label::new("p1", "fbca04")],
+                topics: vec!["workflows".to_string()],
                 ..pull(
                     4812,
                     "acme/scheduler",
@@ -389,6 +393,7 @@ mod sample {
             },
             Pull {
                 requested: vec![Reviewer::Team("acme/platform".to_string())],
+                labels: vec![Label::new("dependencies", "0366d6")],
                 ..pull(
                     90,
                     "acme/infra",
@@ -399,6 +404,7 @@ mod sample {
             },
             Pull {
                 checks: Checks::Failing,
+                labels: vec![Label::new("security", "5319e7")],
                 ..pull(381, "acme/api", "Rate limit by API key, not by IP", "me", 2)
             },
             Pull {

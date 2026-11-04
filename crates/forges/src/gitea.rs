@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use anyhow::Context as _;
 use jiff::Timestamp;
-use redpen_core::{Account, Checks, Comment as Said, CommentKind, Pull, Review, Reviewer, Verdict};
+use redpen_core::{
+    Account, Checks, Comment as Said, CommentKind, Label, Pull, Review, Reviewer, Verdict,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -172,6 +174,18 @@ pub fn fetch(account: &Account, token: &str, known: &[Pull]) -> anyhow::Result<V
             }
         }
     }
+    // A repository's topics, one call for each repository, shared by its pull requests.
+    let mut topics: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for pull in &mut pulls {
+        if !topics.contains_key(&pull.repo) {
+            let found: Vec<String> = api
+                .get::<Topics>(&format!("/repos/{}/topics", pull.repo))
+                .map(|found| found.topics)
+                .unwrap_or_default();
+            topics.insert(pull.repo.clone(), found);
+        }
+        pull.topics = topics[&pull.repo].clone();
+    }
     Ok(pulls)
 }
 
@@ -328,6 +342,14 @@ fn into_pull(
         checks,
         conflicts: detail.mergeable == Some(false),
         followed: false,
+        labels: detail
+            .labels
+            .unwrap_or_default()
+            .into_iter()
+            .map(|label| Label::new(label.name, label.color))
+            .collect(),
+        // Asked for a repository at a time, once all its pull requests are in.
+        topics: vec![],
     }
 }
 
@@ -363,6 +385,20 @@ struct Detail {
     updated_at: Timestamp,
     requested_reviewers: Option<Vec<User>>,
     requested_reviewers_teams: Option<Vec<Team>>,
+    labels: Option<Vec<LabelItem>>,
+}
+
+#[derive(Deserialize)]
+struct LabelItem {
+    name: String,
+    #[serde(default)]
+    color: String,
+}
+
+#[derive(Deserialize)]
+struct Topics {
+    #[serde(default)]
+    topics: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -436,7 +472,7 @@ mod tests {
         let detail: Detail = serde_json::from_str(
             r#"{
                 "number": 4, "title": "Add Forgejo", "html_url": "https://git.phin.tech/sam/redpen/pulls/4",
-                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def", "ref": "forgejo"}, "body": "Adds Forgejo.",
+                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def", "ref": "forgejo"}, "body": "Adds Forgejo.", "labels": [{"name": "feature", "color": "00AABB"}],
                 "created_at": "2026-11-03T09:00:00Z", "updated_at": "2026-11-04T12:00:00Z",
                 "requested_reviewers": [{"login": "me"}],
                 "requested_reviewers_teams": [{"name": "platform", "organization": {"name": "phin-tech"}}]
@@ -478,6 +514,7 @@ mod tests {
             (pull.body.as_str(), pull.branch.as_str()),
             ("Adds Forgejo.", "forgejo")
         );
+        assert_eq!(pull.labels, [redpen_core::Label::new("feature", "00aabb")]);
         assert_eq!(pull.activity.to_string(), "2026-11-04T12:00:00Z");
     }
 
@@ -508,6 +545,8 @@ mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            labels: vec![],
+            topics: vec![],
         };
         assert!(super::unchanged(&before, &issue));
         before.activity = "2026-11-04T11:00:00Z".parse().unwrap();

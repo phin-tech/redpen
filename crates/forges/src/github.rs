@@ -3,7 +3,9 @@
 
 use anyhow::{Context as _, bail};
 use jiff::Timestamp;
-use redpen_core::{Account, Checks, Comment as Said, CommentKind, Pull, Review, Reviewer, Verdict};
+use redpen_core::{
+    Account, Checks, Comment as Said, CommentKind, Label, Pull, Review, Reviewer, Verdict,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -28,7 +30,8 @@ query($followed: String!) {
 const FRAGMENT: &str = r#"
 fragment pull on PullRequest {
   number title body url isDraft createdAt headRefName headRefOid mergeable
-  repository { nameWithOwner }
+  repository { nameWithOwner repositoryTopics(first: 20) { nodes { topic { name } } } }
+  labels(first: 20) { nodes { name color } }
   author { login }
   reviewRequests(first: 20) {
     nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } } }
@@ -335,12 +338,40 @@ struct Node {
     commits: Nodes<CommitNode>,
     comments: Nodes<Comment>,
     timeline_items: Nodes<Event>,
+    #[serde(default = "no_labels")]
+    labels: Nodes<LabelNode>,
+}
+
+fn no_labels() -> Nodes<LabelNode> {
+    Nodes { nodes: vec![] }
+}
+
+fn no_topics() -> Nodes<TopicNode> {
+    Nodes { nodes: vec![] }
+}
+
+#[derive(Deserialize)]
+struct TopicNode {
+    topic: Topic,
+}
+
+#[derive(Deserialize)]
+struct Topic {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct LabelNode {
+    name: String,
+    color: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Repository {
     name_with_owner: String,
+    #[serde(default = "no_topics")]
+    repository_topics: Nodes<TopicNode>,
 }
 
 #[derive(Deserialize)]
@@ -504,6 +535,19 @@ impl Node {
             checks,
             conflicts: self.mergeable == "CONFLICTING",
             followed: false,
+            labels: self
+                .labels
+                .nodes
+                .into_iter()
+                .map(|label| Label::new(label.name, label.color))
+                .collect(),
+            topics: self
+                .repository
+                .repository_topics
+                .nodes
+                .into_iter()
+                .map(|node| node.topic.name)
+                .collect(),
         }
     }
 }
@@ -568,6 +612,9 @@ mod tests {
             ]
         );
         assert_eq!(asked.checks, Checks::Failing);
+        assert_eq!(asked.labels, [redpen_core::Label::new("bug", "d73a4a")]);
+        assert_eq!(asked.topics, ["workflows"]);
+        assert!(pulls[1].labels.is_empty() && pulls[1].topics.is_empty());
         assert!(asked.conflicts);
         assert_eq!(asked.activity.to_string(), "2026-11-04T11:00:00Z");
         let mine = &pulls[1];

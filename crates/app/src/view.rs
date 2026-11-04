@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
 use redpen_core::{
-    Checks, CommentKind, IS, Item, Lists, Narrow, Reviewer, Section, SnoozeFor, Verdict,
+    Checks, CommentKind, IS, Item, Label, Lists, Narrow, Reviewer, Section, SnoozeFor, Verdict,
 };
 use rust_i18n::t;
 use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
@@ -91,7 +91,7 @@ impl MainView {
             FilterBar::new(
                 filter_kinds(),
                 filter_choices,
-                t!("Filter by repo:, author:, is:, or words").into_owned(),
+                t!("Filter by repo:, author:, +label, topic:, is:, or words").into_owned(),
                 window,
                 cx,
             )
@@ -439,6 +439,29 @@ impl MainView {
                     .child(fact(t!("Reviews").into_owned(), reviews))
                     .when(!asked.is_empty(), |facts| {
                         facts.child(fact(t!("Asked").into_owned(), asked.join(", ")))
+                    })
+                    .when(!pull.labels.is_empty(), |facts| {
+                        facts.child(
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .child(
+                                    div()
+                                        .w(px(84.))
+                                        .flex_none()
+                                        .text_color(theme.muted_foreground)
+                                        .child(t!("Labels").into_owned()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(pull.labels.iter().map(label_chip)),
+                                ),
+                        )
+                    })
+                    .when(!pull.topics.is_empty(), |facts| {
+                        facts.child(fact(t!("Topics").into_owned(), pull.topics.join(", ")))
                     }),
             )
             .child(div().h(px(1.)).bg(theme.border))
@@ -521,7 +544,9 @@ impl MainView {
                                     .truncate()
                                     .child(format!("{}#{}", pull.repo, pull.number)),
                             )
-                            .child(div().flex_1().min_w_0().truncate().child(item.status())),
+                            .child(div().min_w_0().truncate().child(item.status()))
+                            .children(pull.labels.iter().take(4).map(label_chip))
+                            .child(div().flex_1()),
                     ),
             )
             .child(
@@ -578,23 +603,42 @@ impl MainView {
     }
 }
 
+/// A label as GitHub draws it: a pill of its colour, with text that reads on it.
+fn label_chip(label: &Label) -> impl IntoElement {
+    let color = label.rgb();
+    let (r, g, b) = ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
+    // Dark text on light colours, light on dark, by perceived brightness.
+    let light = r * 299 + g * 587 + b * 114 > 150_000;
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded_full()
+        .text_xs()
+        .bg(gpui_kit::rgb(color))
+        .text_color(gpui_kit::rgb(if light { 0x1f2328 } else { 0xffffff }))
+        .child(label.name.clone())
+}
+
 /// The filters the bar offers. `author:` takes anyone, not only those in the lists now.
 fn filter_kinds() -> Vec<Kind> {
     vec![
         Kind::new("repo", "Repository").alias("in"),
         Kind::new("author", "Author").alias("from").open(),
+        Kind::new("label", "Label").sigil('+'),
+        Kind::new("topic", "Topic"),
         Kind::new("is", "State"),
     ]
 }
 
 /// What each filter can be: the repositories and authors in the lists, and the states.
 fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
-    let (repos, authors) = queue::get(cx)
-        .map(|queue| queue.read(cx).lists.repos_and_authors())
-        .unwrap_or_default();
     match key {
-        "repo" => repos.into_iter().map(Choice::plain).collect(),
-        "author" => authors.into_iter().map(Choice::plain).collect(),
+        "repo" | "author" | "label" | "topic" => queue::get(cx)
+            .map(|queue| queue.read(cx).lists.values(key))
+            .unwrap_or_default()
+            .into_iter()
+            .map(Choice::plain)
+            .collect(),
         "is" => IS
             .iter()
             .map(|(value, title)| Choice::new(*value, format!("{value} — {title}")))
@@ -608,6 +652,8 @@ fn narrow(filters: &Filters) -> Narrow {
     Narrow {
         repos: values("repo"),
         authors: values("author"),
+        labels: values("label"),
+        topics: values("topic"),
         is: values("is"),
         text: filters.text.clone(),
     }
@@ -769,6 +815,8 @@ mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            labels: vec![],
+            topics: vec![],
         }
     }
 

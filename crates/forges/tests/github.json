@@ -5,7 +5,8 @@
       {
         "number": 12, "title": "Speed up the scheduler", "url": "https://github.com/PrefectHQ/prefect/pull/12",
         "isDraft": false, "body": "Faster.", "headRefName": "faster", "createdAt": "2026-11-03T09:00:00Z", "headRefOid": "def", "mergeable": "CONFLICTING",
-        "repository": { "nameWithOwner": "PrefectHQ/prefect" },
+        "repository": { "nameWithOwner": "PrefectHQ/prefect", "repositoryTopics": { "nodes": [ { "topic": { "name": "workflows" } } ] } },
+        "labels": { "nodes": [ { "name": "bug", "color": "D73A4A" } ] },
         "author": { "login": "ana" },
         "reviewRequests": { "nodes": [
           { "requestedReviewer": { "__typename": "User", "login": "me" } },
