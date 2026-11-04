@@ -1,0 +1,25 @@
+[package]
+name = "redpen-core"
+description = "What Red Pen does, free of UI."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+jiff.workspace = true
+# SQLite compiled in, so the app needs nothing from the system's.
+rusqlite = { version = "0.41", features = ["bundled"] }
+
+[dev-dependencies]
+insta.workspace = true
+
+# The build script reads the build number out of the workspace's Cargo.toml.
+[build-dependencies]
+toml.workspace = true

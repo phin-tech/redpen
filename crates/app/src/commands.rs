@@ -1,0 +1,71 @@
+//! Every Command, by name, and the ones any window runs. A menu item or a shortcut names a Command; the focused
+//! window's view runs what's its own and hands the rest to [`run`].
+
+use gpui_kit::component::{ActiveTheme as _, ThemeMode};
+use gpui_kit::*;
+use redpen_core::Appearance;
+
+use crate::{about, logging, palette, settings, view};
+
+/// Every Command, by name. Menus and shortcuts name these, and a test holds them to this list.
+pub const COMMANDS: &[&str] = &[
+    "app.about",
+    "app.hide",
+    "app.hide-others",
+    "app.keys",
+    "app.logs",
+    "app.palette",
+    "app.quit",
+    "app.settings",
+    "app.show-all",
+    "file.close",
+    "file.new",
+    "tally.add",
+    "tally.clear",
+    "view.actual-text",
+    "view.bigger-text",
+    "view.dark",
+    "view.smaller-text",
+    "window.fullscreen",
+    "window.front",
+    "window.minimize",
+    "window.zoom",
+];
+
+/// Runs a Command that isn't one window's own, in `window`. False if it's not one of these.
+pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
+    match name {
+        "app.about" => about::about(window, cx),
+        "app.keys" => about::keys(window, cx),
+        "app.logs" => logging::reveal(cx),
+        "app.palette" => palette::open(window, cx),
+        "app.settings" => settings::open(cx),
+        "app.hide" => cx.hide(),
+        "app.hide-others" => cx.hide_other_apps(),
+        "app.show-all" => cx.unhide_other_apps(),
+        "app.quit" => cx.quit(),
+        "file.new" => {
+            view::open(false, cx);
+        }
+        "file.close" => window.remove_window(),
+        // A lasting choice, the same one as in Settings.
+        "view.dark" => {
+            let dark = cx.theme().mode == ThemeMode::Dark;
+            let appearance = if dark {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            };
+            settings::set_appearance(appearance, window, cx);
+        }
+        "view.bigger-text" => settings::step_text(1, window, cx),
+        "view.smaller-text" => settings::step_text(-1, window, cx),
+        "view.actual-text" => settings::step_text(0, window, cx),
+        "window.minimize" => window.minimize_window(),
+        "window.zoom" => window.zoom_window(),
+        "window.fullscreen" => window.toggle_fullscreen(),
+        "window.front" => cx.activate(true),
+        _ => return false,
+    }
+    true
+}

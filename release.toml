@@ -1,0 +1,15 @@
+# What app-release (`just ship` and friends) knows about Red Pen. Every key: src/app_release/config.py
+# in https://git.phin.tech/sam/app-release. Top-level keys go before the tables.
+kind = "cargo-app"
+app = "Red Pen"
+slug = "redpen"
+bundle_id = "tech.phin.redpen"
+description = "Pull requests waiting on your review, and yours waiting on others"
+team_id = "J35P7AJDN7"
+op_item = "op://Development/lc6wrq7lltjd47uue26cdxttzu"
+
+[cargo]
+package = "redpen"
+info_plist = "packaging/Info.plist"
+icon = "packaging/AppIcon.icns"
+entitlements = "packaging/app.entitlements"

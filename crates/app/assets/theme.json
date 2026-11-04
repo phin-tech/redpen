@@ -1,0 +1,59 @@
+{
+  "name": "Red Pen",
+  "themes": [
+    {
+      "name": "Red Pen Light",
+      "mode": "light",
+      "font.size": 13,
+      "colors": {
+        "background": "#FAFAF7",
+        "foreground": "#1C1C1A",
+        "border": "#DEDED8",
+        "input.border": "#DEDED8",
+        "ring": "#1F5FBF",
+        "caret": "#1F5FBF",
+        "muted.background": "#EFEFEA",
+        "muted.foreground": "#5E5E58",
+        "secondary.background": "#EFEFEA",
+        "secondary.foreground": "#1C1C1A",
+        "secondary.hover.background": "#E6E6E0",
+        "secondary.active.background": "#DEDED8",
+        "accent.background": "#EFEFEA",
+        "accent.foreground": "#1C1C1A",
+        "primary.background": "#1F5FBF",
+        "primary.foreground": "#FFFFFF",
+        "primary.hover.background": "#2A6BCC",
+        "primary.active.background": "#194F9F",
+        "title_bar.background": "#FAFAF7",
+        "title_bar.border": "#DEDED8"
+      }
+    },
+    {
+      "name": "Red Pen Dark",
+      "mode": "dark",
+      "font.size": 13,
+      "colors": {
+        "background": "#161615",
+        "foreground": "#ECECE6",
+        "border": "#30302D",
+        "input.border": "#30302D",
+        "ring": "#6EA3F0",
+        "caret": "#6EA3F0",
+        "muted.background": "#222220",
+        "muted.foreground": "#A3A39B",
+        "secondary.background": "#222220",
+        "secondary.foreground": "#ECECE6",
+        "secondary.hover.background": "#2B2B28",
+        "secondary.active.background": "#30302D",
+        "accent.background": "#222220",
+        "accent.foreground": "#ECECE6",
+        "primary.background": "#6EA3F0",
+        "primary.foreground": "#10151D",
+        "primary.hover.background": "#82B1F3",
+        "primary.active.background": "#5A90DF",
+        "title_bar.background": "#161615",
+        "title_bar.border": "#30302D"
+      }
+    }
+  ]
+}
