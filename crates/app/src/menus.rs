@@ -33,6 +33,7 @@ pub fn menus() -> Vec<Menu> {
             APP.into(),
             vec![
                 run(t!("About %{app}", app = APP), "app.about"),
+                run(t!("Check for Updates…"), "app.check-updates"),
                 MenuItem::separator(),
                 run(t!("Settings…"), "app.settings"),
                 MenuItem::separator(),

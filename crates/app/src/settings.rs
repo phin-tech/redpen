@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme, Sizable as _, StyledExt as _, TitleBar,
+    ActiveTheme, Disableable as _, Sizable as _, StyledExt as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     radio::RadioGroup,
@@ -19,6 +19,7 @@ use rust_i18n::t;
 
 use crate::login_item;
 use crate::shortcuts::RunAction;
+use crate::update;
 use crate::{commands, database, queue, theme};
 
 /// The Forges an Account can be on, in the order Settings offers them.
@@ -61,6 +62,7 @@ pub fn file(name: &str) -> Option<PathBuf> {
 pub fn init(cx: &mut App) {
     let path = file("settings.toml");
     let settings = path.as_deref().map(Settings::load).unwrap_or_default();
+    update::set_beta(settings.beta_updates);
     cx.set_global(Prefs {
         settings,
         path,
@@ -106,6 +108,11 @@ pub fn set_refresh_minutes(minutes: u32, window: &mut Window, cx: &mut App) {
 pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.appearance = appearance);
 }
+pub fn set_beta_updates(on: bool, window: &mut Window, cx: &mut App) {
+    update::set_beta(on);
+    change(window, cx, |settings| settings.beta_updates = on);
+}
+
 /// Makes text a step bigger (1), smaller (-1), or with 0, its actual size.
 pub fn step_text(steps: isize, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| {
@@ -531,6 +538,7 @@ impl Render for SettingsView {
         let accounts = self.accounts_section(cx);
         let following = self.following_section(cx);
         let theme = cx.theme();
+        let sparkle = update::available();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -602,18 +610,13 @@ impl Render for SettingsView {
                                             div()
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
-                                                .child(
-                                                    t!("macOS asks you to allow it first.")
-                                                        .into_owned(),
-                                                ),
+                                                .child(t!("macOS asks you to allow it first.").into_owned()),
                                         )
                                         .child(
                                             Button::new("login-items")
                                                 .outline()
                                                 .label(t!("Open Login Items").into_owned())
-                                                .on_click(|_, _, _| {
-                                                    login_item::open_system_settings()
-                                                }),
+                                                .on_click(|_, _, _| login_item::open_system_settings()),
                                         ),
                                 )
                             }),
@@ -621,10 +624,7 @@ impl Render for SettingsView {
                     .child(section(
                         t!("Appearance"),
                         RadioGroup::horizontal("appearance")
-                            .children(
-                                Appearance::ALL
-                                    .map(|appearance| t!(appearance.label()).into_owned()),
-                            )
+                            .children(Appearance::ALL.map(|appearance| t!(appearance.label()).into_owned()))
                             .selected_index(chosen)
                             .on_click(|ix, window, cx| {
                                 set_appearance(Appearance::ALL[*ix], window, cx);
@@ -645,7 +645,50 @@ impl Render for SettingsView {
                                     .text_color(theme.muted_foreground)
                                     .child(format!("{:.0}%", settings.text_scale * 100.)),
                             ),
-                    )),
+                    ))
+                    .child(section(
+                        t!("Updates"),
+                        v_flex()
+                            .gap_3()
+                            .child(
+                                Switch::new("automatic")
+                                    .label(t!("Check for updates automatically").into_owned())
+                                    .checked(update::automatic())
+                                    .disabled(!sparkle)
+                                    .on_click(|on, window, _| {
+                                        update::set_automatic(*on);
+                                        window.refresh();
+                                    }),
+                            )
+                            .child(
+                                Switch::new("beta")
+                                    .label(t!("Get beta versions, which come before a release").into_owned())
+                                    .checked(settings.beta_updates)
+                                    .on_click(|on, window, cx| set_beta_updates(*on, window, cx)),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .child(
+                                        Button::new("check")
+                                            .outline()
+                                            .label(t!("Check Now").into_owned())
+                                            .disabled(!sparkle)
+                                            .on_click(|_, _, _| {
+                                                update::check();
+                                            }),
+                                    )
+                                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                                        if sparkle {
+                                            t!("Once a day, %{app} looks for a newer release on apps.phin.tech.", app = "Red Pen")
+                                        } else {
+                                            t!("Updates come with the released app.")
+                                        }
+                                        .into_owned(),
+                                    )),
+                            ),
+                    ))
             )
     }
 }

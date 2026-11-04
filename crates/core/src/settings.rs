@@ -42,6 +42,9 @@ pub struct Settings {
     pub hotkey: String,
     /// How often every Account is asked again, in minutes.
     pub refresh_minutes: u32,
+    /// Whether Sparkle offers betas, which come before a release. A beta starts with them on, so it keeps getting
+    /// them until they're switched off; a tester moves on to the release that follows, since builds only go up.
+    pub beta_updates: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +54,7 @@ impl Default for Settings {
             text_scale: 1.0,
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
+            beta_updates: crate::VERSION.contains("-beta"),
         }
     }
 }
@@ -113,6 +117,7 @@ mod tests {
             text_scale: 1.3,
             hotkey: "ctrl+alt+super+KeyN".to_string(),
             refresh_minutes: 10,
+            beta_updates: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -125,6 +130,7 @@ mod tests {
             text_scale: 1.0,
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
+            beta_updates: false,
         };
         let text = toml::to_string(&settings).unwrap();
         insta::assert_snapshot!(text, @r#"
@@ -132,6 +138,7 @@ mod tests {
         text_scale = 1.0
         hotkey = "ctrl+alt+super+Space"
         refresh_minutes = 3
+        beta_updates = false
         "#);
     }
 

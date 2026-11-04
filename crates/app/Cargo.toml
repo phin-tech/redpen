@@ -30,6 +30,8 @@ tray-icon = "0.26"
 global-hotkey = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 objc2-service-management = "0.3"
+# For loading Sparkle, which the release build carries, at launch.
+objc2 = "0.6"
 objc2-foundation = "0.3"
 
 [dev-dependencies]

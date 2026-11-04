@@ -18,6 +18,7 @@ mod screenshot;
 mod settings;
 mod shortcuts;
 mod theme;
+mod update;
 mod view;
 
 use gpui_kit::assets::AllAssets;
@@ -53,6 +54,10 @@ fn main() {
         // Not while capturing frames, which must leave nothing behind.
         if !cfg!(feature = "screenshot") {
             menu_bar::start(cx);
+        }
+        // Not while capturing frames, which must leave nothing behind and open nothing of their own.
+        if !cfg!(feature = "screenshot") {
+            update::start();
         }
         // What Finder or a link asked for at launch opens instead of an empty window.
         let first = if opened::open_pending(&mut asked, cx) {

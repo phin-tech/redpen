@@ -12,5 +12,7 @@
       <key>CFBundleURLSchemes</key><array><string>redpen</string></array>
     </dict>
   </array>
+  <key>SUPublicEDKey</key><string>2mirghhdXOaz0RtSlgkR5MOzQxF+QkubzK9tgq8eO8U=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
 </dict>
 </plist>

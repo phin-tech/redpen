@@ -19,6 +19,7 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   `~/Library/Logs/tech.phin.redpen/`; `crash.rs` writes a report there on a panic and says so at the next launch.
 - `opened.rs`: `redpen:` links. Each target is something a web page may ask for, since one can.
   `theme.rs` and `assets/theme.json`: the look, which follows the appearance and text size set there.
+- `update.rs`: Sparkle, which only the released app carries; Check for Updates… and Settings ask it.
 - `DEVELOPMENT.md`: building, checking, CI, releasing.
 
 ## Done

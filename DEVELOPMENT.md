@@ -83,5 +83,36 @@ change only through `just bump` or `just ship`, and `crates/core` reads both (`v
 no TestFlight or development builds, and builds only for the Mac it runs on. Releases build with `--locked`, so
 `Cargo.lock` is committed.
 
+### Updates
+
+The release puts Sparkle.framework in the app and points `SUFeedURL` at the appcast beside the zips
+(`https://apps.phin.tech/<key>/appcast.xml`);
+`crates/app/src/update.rs` loads it at launch, so `just run` and `just install-local` have no updates. Each entry is
+signed with `sparkle_private_key` from the 1Password item, and the app trusts only `SUPublicEDKey` in
+`packaging/Info.plist`. A beta (`just ship beta`) goes in the appcast's `beta` channel, which only copies with Get
+beta versions on in Settings take; a beta starts with it on. Sparkle can't sign in, so the app can't have an `allow` list on the download
+page.
+
 app-release is pinned to a tag in `scripts/release/pyproject.toml`. Keep it on the newest one, as the other projects
-are (`uv lock --upgrade-package app-release --project scripts/release` after changing it).
+are (`uv lock --upgrade-package app-release --project scripts/release` after changing it): a release
+redraws the whole download page with the app-release it runs, so an old one puts an old page back for every app.
+
+## The download page
+
+A release puts the zip on [apps.phin.tech](https://apps.phin.tech), with `latest.zip` beside it, and redraws the page.
+`[downloads]` in `release.toml` sets what it says: `description`, `category` (a shelf other than Mac apps), `allow`
+(only these people, after signing in) and `pin` (Staff Pick, first on its shelf). `just release-tool page` redraws the
+page without a release.
+
+The page is drawn as a 1990s software shop, and Red Pen is also on the shelves of the
+[Phin Tech Store](https://github.com/phin-tech/phin-tech-store) app, which reads the same catalog. Both show it as a
+boxed package with a magazine ad; until it has an ad of its own, the box is plain and the ad is its description. To give
+it one, in the phin-tech-store repo, using its key in the page's
+[apps.json](https://apps.phin.tech/apps.json) (the app's name without spaces, the folder its zips are in):
+
+1. Add its copy to `content/ads.json` under that key: a layout (`classic`, `photo`, `columns`, `product`), a box
+   colour, a headline, sections, a tagline and fine print, and a `title` to show a name other than the key.
+2. Add `<key>-box` (3:4) and `<key>-hero` prompts to `art/prompts.json` and run `tools/genart.py <key>-box <key>-hero`,
+   or put your own JPEGs in `content/art/`.
+3. `just publish-content`. The Phin Tech Store shows it the next time it opens; the page at the next release of any
+   app, or now with `just release-tool page`.

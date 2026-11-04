@@ -33,6 +33,11 @@ bump part *args:
 notarize *args:
     {{release_tool}} notarize "$@"
 
+# Publish the newest notarized Red Pen.app
+[positional-arguments]
+release *args:
+    {{release_tool}} release "$@"
+
 # The whole release: bump, commit, push, notarize and publish. Ship from main
 [positional-arguments]
 ship part *args:
