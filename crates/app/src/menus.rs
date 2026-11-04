@@ -70,6 +70,7 @@ pub fn menus() -> Vec<Menu> {
             t!("View"),
             vec![
                 run(t!("Refresh"), "queue.refresh"),
+                run(t!("Filter…"), "queue.filter"),
                 MenuItem::separator(),
                 run(t!("Command Palette…"), "app.palette"),
                 MenuItem::separator(),

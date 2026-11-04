@@ -216,6 +216,116 @@ impl Lists {
     }
 }
 
+/// What the filter bar narrows the lists to. Within each, any value will do; across them, all must.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Narrow {
+    pub repos: Vec<String>,
+    pub authors: Vec<String>,
+    /// [`IS`] values.
+    pub is: Vec<String>,
+    /// Words to find in the title, repository, author or branch.
+    pub text: String,
+}
+
+/// What `is:` can say of a pull request, and what each means.
+pub const IS: [(&str, &str); 12] = [
+    ("direct", "Asked of you by name"),
+    ("return", "New since your review"),
+    ("team", "Asked of a team you're on"),
+    ("mine", "Yours"),
+    ("your-move", "Waiting on you"),
+    ("waiting", "Waiting on others"),
+    ("draft", "A draft"),
+    ("following", "In a repository you follow"),
+    ("failing", "Checks failing"),
+    ("pending", "Checks running"),
+    ("passing", "Checks passing"),
+    ("conflicts", "Conflicts with its base"),
+];
+
+impl Narrow {
+    pub fn is_empty(&self) -> bool {
+        self.repos.is_empty()
+            && self.authors.is_empty()
+            && self.is.is_empty()
+            && self.text.trim().is_empty()
+    }
+
+    fn is(&self, item: &Item, what: &str) -> bool {
+        let pull = &item.pull;
+        match what {
+            "direct" => item.place == Place::Review(Waiting::Direct),
+            "return" => item.place == Place::Review(Waiting::Return),
+            "team" => matches!(item.place, Place::Review(Waiting::Team(_))),
+            "mine" => matches!(item.place, Place::Yours(_)),
+            "your-move" => matches!(item.place, Place::Yours(Yours::YourMove(_))),
+            "waiting" => item.place == Place::Yours(Yours::WaitingOnOthers),
+            "draft" => pull.draft,
+            "following" => item.place == Place::Following,
+            "failing" => pull.checks == crate::Checks::Failing,
+            "pending" => pull.checks == crate::Checks::Pending,
+            "passing" => pull.checks == crate::Checks::Passing,
+            "conflicts" => pull.conflicts,
+            _ => false,
+        }
+    }
+
+    pub fn keeps(&self, item: &Item) -> bool {
+        let pull = &item.pull;
+        let any = |values: &[String], test: &dyn Fn(&str) -> bool| {
+            values.is_empty() || values.iter().any(|value| test(value))
+        };
+        let words = self.text.to_lowercase();
+        let haystack = format!(
+            "{} {} {} {} #{}",
+            pull.title, pull.repo, pull.author, pull.branch, pull.number
+        )
+        .to_lowercase();
+        any(&self.repos, &|repo| repo.eq_ignore_ascii_case(&pull.repo))
+            && any(&self.authors, &|author| {
+                author.eq_ignore_ascii_case(&pull.author)
+            })
+            && any(&self.is, &|what| self.is(item, what))
+            && words.split_whitespace().all(|word| haystack.contains(word))
+    }
+}
+
+impl Lists {
+    /// The lists with only what `narrow` keeps.
+    pub fn narrowed(&self, narrow: &Narrow) -> Lists {
+        if narrow.is_empty() {
+            return self.clone();
+        }
+        let keep = |items: &[Item]| -> Vec<Item> {
+            items
+                .iter()
+                .filter(|item| narrow.keeps(item))
+                .cloned()
+                .collect()
+        };
+        Lists {
+            review: keep(&self.review),
+            team: keep(&self.team),
+            your_move: keep(&self.your_move),
+            waiting: keep(&self.waiting),
+            drafts: keep(&self.drafts),
+            following: keep(&self.following),
+            held: self.held,
+        }
+    }
+
+    /// Every repository and author in the lists, sorted, for the filter bar to offer.
+    pub fn repos_and_authors(&self) -> (Vec<String>, Vec<String>) {
+        let mut repos: Vec<String> = self.rows().map(|item| item.pull.repo.clone()).collect();
+        let mut authors: Vec<String> = self.rows().map(|item| item.pull.author.clone()).collect();
+        for list in [&mut repos, &mut authors] {
+            list.sort_by_key(|value| value.to_lowercase());
+            list.dedup();
+        }
+        (repos, authors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -256,6 +366,40 @@ mod tests {
         assert_eq!(shown(SnoozeFor::Later), "Wed 18:00");
         assert_eq!(shown(SnoozeFor::Tomorrow), "Thu 09:00");
         assert_eq!(shown(SnoozeFor::Monday), "Mon 09:00");
+    }
+
+    #[test]
+    fn narrowing_keeps_any_value_of_a_kind_and_every_kind() {
+        use super::Narrow;
+        let mut other = asked(2);
+        other.repo = "acme/api".to_string();
+        other.title = "Paginate the audit log".to_string();
+        let mut failing = asked(3);
+        failing.checks = crate::Checks::Failing;
+        let lists = Lists::make(vec![asked(1), other, failing], &HashMap::new(), at("12:00"));
+        let numbers = |narrow: &Narrow| -> Vec<u64> {
+            lists
+                .narrowed(narrow)
+                .rows()
+                .map(|item| item.pull.number)
+                .collect()
+        };
+        let repo = Narrow {
+            repos: vec!["phin-tech/redpen".to_string(), "nope/nope".to_string()],
+            ..Narrow::default()
+        };
+        assert_eq!(numbers(&repo), [1, 3]);
+        let failing_here = Narrow {
+            is: vec!["failing".to_string()],
+            ..repo
+        };
+        assert_eq!(numbers(&failing_here), [3]);
+        let words = Narrow {
+            text: "AUDIT acme".to_string(),
+            ..Narrow::default()
+        };
+        assert_eq!(numbers(&words), [2]);
+        assert_eq!(numbers(&Narrow::default()), [1, 2, 3]);
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub const COMMANDS: &[&str] = &[
     "queue.copy",
     "queue.dismiss",
     "queue.down",
+    "queue.filter",
     "queue.open",
     "queue.preview",
     "queue.preview-down",

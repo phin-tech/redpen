@@ -17,8 +17,11 @@ pub struct RunAction {
     pub name: &'static str,
 }
 
-/// The key context of the main view. A shortcut in it doesn't reach a text field inside it.
+/// The key context of the main view.
 pub const CONTEXT: &str = "MainView";
+
+/// The main view's lists, but not a text field in it, such as the filter bar: keys there are typing.
+const LIST: &str = "MainView && !Input";
 
 /// A menu shows the first key bound to its Command, so list the one to show first: `primary-=` before `primary-+`.
 pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
@@ -40,27 +43,29 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-0", "view.actual-text", None),
     ("primary-r", "queue.refresh", None),
     // Vim's keys for the lists, which a text field inside them never sees.
-    ("j", "queue.down", Some(CONTEXT)),
-    ("down", "queue.down", Some(CONTEXT)),
-    ("k", "queue.up", Some(CONTEXT)),
-    ("up", "queue.up", Some(CONTEXT)),
-    ("g g", "queue.top", Some(CONTEXT)),
-    ("shift-g", "queue.bottom", Some(CONTEXT)),
-    ("o", "queue.open", Some(CONTEXT)),
-    ("enter", "queue.open", Some(CONTEXT)),
-    ("y", "queue.copy", Some(CONTEXT)),
-    ("s l", "queue.snooze-later", Some(CONTEXT)),
-    ("s t", "queue.snooze-tomorrow", Some(CONTEXT)),
-    ("s m", "queue.snooze-monday", Some(CONTEXT)),
-    ("d", "queue.dismiss", Some(CONTEXT)),
-    ("space", "queue.preview", Some(CONTEXT)),
-    ("ctrl-d", "queue.preview-down", Some(CONTEXT)),
-    ("ctrl-u", "queue.preview-up", Some(CONTEXT)),
-    ("u", "queue.undo", Some(CONTEXT)),
-    ("r", "queue.refresh", Some(CONTEXT)),
+    ("j", "queue.down", Some(LIST)),
+    ("down", "queue.down", Some(LIST)),
+    ("k", "queue.up", Some(LIST)),
+    ("up", "queue.up", Some(LIST)),
+    ("g g", "queue.top", Some(LIST)),
+    ("shift-g", "queue.bottom", Some(LIST)),
+    ("o", "queue.open", Some(LIST)),
+    ("enter", "queue.open", Some(LIST)),
+    ("y", "queue.copy", Some(LIST)),
+    ("s l", "queue.snooze-later", Some(LIST)),
+    ("s t", "queue.snooze-tomorrow", Some(LIST)),
+    ("s m", "queue.snooze-monday", Some(LIST)),
+    ("d", "queue.dismiss", Some(LIST)),
+    ("space", "queue.preview", Some(LIST)),
+    ("ctrl-d", "queue.preview-down", Some(LIST)),
+    ("ctrl-u", "queue.preview-up", Some(LIST)),
+    ("u", "queue.undo", Some(LIST)),
+    ("r", "queue.refresh", Some(LIST)),
+    ("/", "queue.filter", Some(LIST)),
+    ("primary-f", "queue.filter", None),
     // Away until the shortcut or the menu bar brings it back.
-    ("q", "app.hide", Some(CONTEXT)),
-    ("escape", "app.hide", Some(CONTEXT)),
+    ("q", "app.hide", Some(LIST)),
+    ("escape", "app.hide", Some(LIST)),
 ];
 
 /// A key sequence with this platform's modifier in place of `primary`. Bindings want a static string, and they're only

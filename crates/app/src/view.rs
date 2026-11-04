@@ -5,8 +5,11 @@ use gpui_kit::component::{ActiveTheme, StyledExt as _, TitleBar, h_flex, v_flex}
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
-use redpen_core::{Checks, CommentKind, Item, Lists, Reviewer, Section, SnoozeFor, Verdict};
+use redpen_core::{
+    Checks, CommentKind, IS, Item, Lists, Narrow, Reviewer, Section, SnoozeFor, Verdict,
+};
 use rust_i18n::t;
+use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
 
 use crate::commands::{self, COMMANDS};
 use crate::queue::Talk;
@@ -62,6 +65,10 @@ pub struct MainView {
     /// Whether the preview pane shows beside the lists, with the selected pull request in it.
     pub preview: bool,
     preview_scroll: ScrollHandle,
+    filter: Entity<FilterBar>,
+    /// What the filter bar narrows the lists to.
+    narrow: Narrow,
+    _filter: Subscription,
     _appearance: Subscription,
     _bounds: Subscription,
     _queue: Option<Subscription>,
@@ -80,9 +87,31 @@ impl MainView {
                 cx.notify();
             })
         });
+        let filter = cx.new(|cx| {
+            FilterBar::new(
+                filter_kinds(),
+                filter_choices,
+                t!("Filter by repo:, author:, is:, or words").into_owned(),
+                window,
+                cx,
+            )
+        });
+        let filter_events = cx.subscribe_in(&filter, window, |this, _, event, window, cx| {
+            match event {
+                FilterBarEvent::Changed(filters) => {
+                    this.narrow = narrow(filters);
+                    this.selected = None;
+                }
+                FilterBarEvent::Dismissed => this.focus.focus(window, cx),
+            }
+            cx.notify();
+        });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
+            filter,
+            narrow: Narrow::default(),
+            _filter: filter_events,
             focus,
             selected: None,
             scroll: ScrollHandle::new(),
@@ -96,7 +125,7 @@ impl MainView {
 
     fn lists(&self, cx: &App) -> Lists {
         queue::get(cx)
-            .map(|queue| queue.read(cx).lists.clone())
+            .map(|queue| queue.read(cx).lists.narrowed(&self.narrow))
             .unwrap_or_default()
     }
 
@@ -192,6 +221,10 @@ impl MainView {
                     self.select(0, cx);
                 }
                 cx.notify();
+            }
+            "queue.filter" => {
+                let filter = self.filter.clone();
+                filter.update(cx, |bar, cx| bar.focus(window, cx));
             }
             "queue.preview-down" => self.scroll_preview(PREVIEW_STEP, cx),
             "queue.preview-up" => self.scroll_preview(-PREVIEW_STEP, cx),
@@ -545,6 +578,41 @@ impl MainView {
     }
 }
 
+/// The filters the bar offers. `author:` takes anyone, not only those in the lists now.
+fn filter_kinds() -> Vec<Kind> {
+    vec![
+        Kind::new("repo", "Repository").alias("in"),
+        Kind::new("author", "Author").alias("from").open(),
+        Kind::new("is", "State"),
+    ]
+}
+
+/// What each filter can be: the repositories and authors in the lists, and the states.
+fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
+    let (repos, authors) = queue::get(cx)
+        .map(|queue| queue.read(cx).lists.repos_and_authors())
+        .unwrap_or_default();
+    match key {
+        "repo" => repos.into_iter().map(Choice::plain).collect(),
+        "author" => authors.into_iter().map(Choice::plain).collect(),
+        "is" => IS
+            .iter()
+            .map(|(value, title)| Choice::new(*value, format!("{value} — {title}")))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn narrow(filters: &Filters) -> Narrow {
+    let values = |key| filters.values(key).map(str::to_string).collect();
+    Narrow {
+        repos: values("repo"),
+        authors: values("author"),
+        is: values("is"),
+        text: filters.text.clone(),
+    }
+}
+
 /// How far `ctrl-d` and `ctrl-u` scroll the preview, in points.
 const PREVIEW_STEP: f32 = 240.;
 
@@ -590,6 +658,8 @@ impl Render for MainView {
         }
         let empty = if accounts == 0 && children.is_empty() {
             Some(t!("No accounts yet. Sign in with `gh auth login`, then press r.").into_owned())
+        } else if children.is_empty() && !self.narrow.is_empty() {
+            Some(t!("Nothing matches the filter.").into_owned())
         } else if children.is_empty() {
             Some(t!("Nothing's waiting on you.").into_owned())
         } else {
@@ -611,6 +681,7 @@ impl Render for MainView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(TitleBar::new().child("Red Pen"))
+            .child(div().px_3().pt_2().child(self.filter.clone()))
             .child(match empty {
                 Some(empty) => v_flex()
                     .flex_1()
@@ -771,6 +842,46 @@ mod tests {
         cx.simulate_keystrokes("j ctrl-d ctrl-u space");
         assert_eq!(selected(&view, cx), Some(2));
         assert!(cx.debug_bounds("preview").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn slash_filters_and_keys_in_the_bar_are_typing(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("pull 2 j");
+        let moved = view.read_with(cx, |view, _| view.selected.clone());
+        assert_eq!(moved, None, "j typed, not moved");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.lists(cx)
+                    .rows()
+                    .map(|item| item.pull.number)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(shown(cx), Vec::<u64>::new(), "no title has a j");
+        cx.update(|window, cx| {
+            let filter = view.read(cx).filter.clone();
+            filter.update(cx, |bar, cx| bar.clear(window, cx));
+        });
+        assert_eq!(shown(cx), [1, 2, 3]);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("pull 2");
+        cx.simulate_keystrokes("enter escape");
+        assert_eq!(shown(cx), [2]);
+        cx.simulate_keystrokes("j");
+        assert_eq!(selected(&view, cx), Some(2), "escape went back to the list");
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_bar_suggests_states(cx: &mut TestAppContext) {
+        let (_, cx) = showing_three(cx);
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("is:f");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter-suggestion-0").is_some());
     }
 
     #[gpui_kit::test]
