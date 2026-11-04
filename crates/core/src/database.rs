@@ -1,16 +1,33 @@
 //! The app's data in SQLite: one file in Application Support, opened by the app, brought up to date by [`MIGRATIONS`].
 //! Each migration runs once, in order, recorded in SQLite's `user_version`, so a newer app upgrades an older file and
-//! an older app refuses a newer one rather than damage it. Replace `history` with the app's own tables.
+//! an older app refuses a newer one rather than damage it.
 
 use std::path::Path;
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::{Account, Forge, Hold, TokenSource};
 
 /// The schema, a step at a time. Only ever add to the end: a released step has run on someone's data.
 const MIGRATIONS: &[&str] = &[
-    // 1: what the tally was, and when.
-    "CREATE TABLE history (at TEXT NOT NULL, count INTEGER NOT NULL);",
+    // 1: Accounts, and the Snoozes and Dismisses on pull requests, by `Pull::key`.
+    "CREATE TABLE accounts (
+        id INTEGER PRIMARY KEY,
+        forge TEXT NOT NULL,
+        host TEXT NOT NULL,
+        login TEXT NOT NULL,
+        token TEXT NOT NULL,
+        UNIQUE (host, login)
+    );
+    CREATE TABLE holds (
+        pull TEXT PRIMARY KEY,
+        until TEXT,
+        since TEXT NOT NULL,
+        place TEXT NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -60,41 +77,153 @@ impl Database {
         Ok(Database { connection })
     }
 
-    /// Notes what the tally is now.
-    pub fn record(&self, count: u32, at: Timestamp) -> Result<(), DatabaseError> {
+    pub fn accounts(&self) -> Result<Vec<Account>, DatabaseError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, forge, host, login, token FROM accounts ORDER BY id")?;
+        let rows = statement.query_map([], |row| {
+            let forge: String = row.get(1)?;
+            let token: String = row.get(4)?;
+            Ok(Account {
+                id: row.get(0)?,
+                forge: Forge::from_key(&forge).unwrap_or(Forge::GitHub),
+                host: row.get(2)?,
+                login: row.get(3)?,
+                token: if token == "gh" {
+                    TokenSource::Gh
+                } else {
+                    TokenSource::Keychain
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds an Account, or finds the one already there for the same user on the same host. Gives its id.
+    pub fn add_account(
+        &self,
+        forge: Forge,
+        host: &str,
+        login: &str,
+        token: TokenSource,
+    ) -> Result<i64, DatabaseError> {
+        let token = match token {
+            TokenSource::Gh => "gh",
+            TokenSource::Keychain => "keychain",
+        };
+        let found: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT id FROM accounts WHERE host = ?1 AND login = ?2",
+                params![host, login],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = found {
+            return Ok(id);
+        }
         self.connection.execute(
-            "INSERT INTO history (at, count) VALUES (?1, ?2)",
-            params![at.to_string(), count],
+            "INSERT INTO accounts (forge, host, login, token) VALUES (?1, ?2, ?3, ?4)",
+            params![forge.key(), host, login, token],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn holds(&self) -> Result<HashMap<String, Hold>, DatabaseError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT pull, until, since, place FROM holds")?;
+        let time = |text: String| text.parse().unwrap_or(Timestamp::UNIX_EPOCH);
+        let rows = statement.query_map([], |row| {
+            let until: Option<String> = row.get(1)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                Hold {
+                    until: until.map(time),
+                    since: time(row.get(2)?),
+                    place: row.get(3)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Snoozes or Dismisses the pull request `pull` names, in place of any hold it had.
+    pub fn hold(&self, pull: &str, hold: &Hold) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO holds (pull, until, since, place) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                pull,
+                hold.until.map(|until| until.to_string()),
+                hold.since.to_string(),
+                hold.place
+            ],
         )?;
         Ok(())
     }
 
-    /// The last `limit` counts recorded, newest first.
-    pub fn recent(&self, limit: usize) -> Result<Vec<(Timestamp, u32)>, DatabaseError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT at, count FROM history ORDER BY at DESC LIMIT ?1")?;
-        let rows = statement.query_map(params![limit as i64], |row| {
-            let at: String = row.get(0)?;
-            Ok((at.parse().unwrap_or(Timestamp::UNIX_EPOCH), row.get(1)?))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+    /// Takes a hold off, as Undo does.
+    pub fn release(&self, pull: &str) -> Result<(), DatabaseError> {
+        self.connection
+            .execute("DELETE FROM holds WHERE pull = ?1", params![pull])?;
+        Ok(())
+    }
+
+    /// Forgets the holds on pull requests no longer open, the ones not in `open`.
+    pub fn forget_holds_except(&self, open: &[String]) -> Result<(), DatabaseError> {
+        let holds = self.holds()?;
+        for pull in holds.keys().filter(|pull| !open.contains(pull)) {
+            self.release(pull)?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Database, DatabaseError, MIGRATIONS};
+    use crate::{Forge, Hold, TokenSource};
     use jiff::Timestamp;
 
     #[test]
-    fn what_is_recorded_comes_back_newest_first() {
+    fn an_account_is_added_once() {
         let database = Database::in_memory().unwrap();
-        let earlier: Timestamp = "2026-11-04T10:00:00Z".parse().unwrap();
-        let later: Timestamp = "2026-11-04T10:05:00Z".parse().unwrap();
-        database.record(1, earlier).unwrap();
-        database.record(2, later).unwrap();
-        assert_eq!(database.recent(10).unwrap(), vec![(later, 2), (earlier, 1)]);
+        let first = database
+            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
+            .unwrap();
+        let again = database
+            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
+            .unwrap();
+        assert_eq!(first, again);
+        let accounts = database.accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].token, TokenSource::Gh);
+    }
+
+    #[test]
+    fn a_hold_is_kept_replaced_and_released() {
+        let database = Database::in_memory().unwrap();
+        let since: Timestamp = "2026-11-04T10:00:00Z".parse().unwrap();
+        let snooze = Hold {
+            until: Some("2026-11-05T09:00:00Z".parse().unwrap()),
+            since,
+            place: "direct".to_string(),
+        };
+        database.hold("1:a/b#1", &snooze).unwrap();
+        assert_eq!(database.holds().unwrap()["1:a/b#1"], snooze);
+        let dismiss = Hold {
+            until: None,
+            ..snooze
+        };
+        database.hold("1:a/b#1", &dismiss).unwrap();
+        database.hold("1:a/b#2", &dismiss).unwrap();
+        assert_eq!(database.holds().unwrap()["1:a/b#1"], dismiss);
+        database
+            .forget_holds_except(&["1:a/b#2".to_string()])
+            .unwrap();
+        assert_eq!(database.holds().unwrap().len(), 1);
+        database.release("1:a/b#2").unwrap();
+        assert!(database.holds().unwrap().is_empty());
     }
 
     #[test]
@@ -104,10 +233,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         Database::open(&path)
             .unwrap()
-            .record(3, Timestamp::now())
+            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
             .unwrap();
         // Opening again runs nothing twice and keeps the data.
-        assert_eq!(Database::open(&path).unwrap().recent(1).unwrap()[0].1, 3);
+        assert_eq!(Database::open(&path).unwrap().accounts().unwrap().len(), 1);
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
             .pragma_update(None, "user_version", MIGRATIONS.len() as i64 + 1)

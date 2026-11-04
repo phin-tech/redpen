@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::*;
 use redpen_core::Appearance;
 
-use crate::{about, logging, palette, settings, view};
+use crate::{about, logging, palette, queue, settings, view};
 
 /// Every Command, by name. Menus and shortcuts name these, and a test holds them to this list.
 pub const COMMANDS: &[&str] = &[
@@ -20,8 +20,18 @@ pub const COMMANDS: &[&str] = &[
     "app.show-all",
     "file.close",
     "file.new",
-    "tally.add",
-    "tally.clear",
+    "queue.bottom",
+    "queue.copy",
+    "queue.dismiss",
+    "queue.down",
+    "queue.open",
+    "queue.refresh",
+    "queue.snooze-later",
+    "queue.snooze-monday",
+    "queue.snooze-tomorrow",
+    "queue.top",
+    "queue.undo",
+    "queue.up",
     "view.actual-text",
     "view.bigger-text",
     "view.dark",
@@ -48,6 +58,11 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             view::open(false, cx);
         }
         "file.close" => window.remove_window(),
+        "queue.refresh" => {
+            if let Some(queue) = queue::get(cx) {
+                queue.update(cx, |queue, cx| queue.refresh(cx));
+            }
+        }
         // A lasting choice, the same one as in Settings.
         "view.dark" => {
             let dark = cx.theme().mode == ThemeMode::Dark;

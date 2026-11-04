@@ -1,14 +1,81 @@
 # Red Pen
 
-Pull requests waiting on your review, and yours waiting on others
-
-The words this project uses. Code, messages and docs use these terms; each entry lists the words to avoid.
+A Mac app that keeps a busy engineer on top of pull requests: the ones waiting on their review, and the ones
+they've opened.
 
 ## Language
 
-**Command**: something the app does, by name (`file.new`), which a menu item, a key or the palette runs.
+**Forge**:
+A place pull requests live and are reviewed: GitHub, a Forgejo or a Gitea. Everything below means the same on each.
+_Avoid_: host, provider, GitHub (when any forge is meant)
+
+**Account**:
+You, signed in to one Forge as one user. You can have any number of Accounts, two on the same Forge among them (work
+and personal GitHub, say).
+_Avoid_: login, profile, connection
+
+**Group**:
+A set of repositories you've named in Red Pen, such as "Platform", to narrow the Review Queue to. Groups are yours, not
+the forge's: they don't depend on how the repositories are tagged there, and one Group can hold repositories from
+different Forges.
+_Avoid_: tag, topic, label
+
+**Review Queue**:
+The pull requests waiting on you to review them. It is made of Direct Requests, Returns and Team Requests.
+_Avoid_: inbox, to-do
+
+**Direct Request**:
+A pull request whose author asked you, by name, to review it, and which you haven't reviewed since they asked.
+_Avoid_: review request (ambiguous with Team Request)
+
+**Return**:
+A pull request you've already reviewed that has new commits or replies since your review, so it's waiting on you again.
+_Avoid_: re-request, follow-up
+
+**Team Request**:
+A pull request whose author asked a team you're on, such as `@PrefectHQ/platform`, to review it. It leaves the Review
+Queue once anyone on that team has reviewed it.
+_Avoid_: group request
+
+**Your Pulls**:
+The open pull requests you've authored, grouped by whose move it is, with drafts apart.
+_Avoid_: my PRs, outbox
+
+**Your Move**:
+One of Your Pulls that needs you before it can go further: changes were requested, a check is failing, it conflicts
+with its base, or it's approved and ready to merge.
+
+**Waiting on Others**:
+One of Your Pulls that's ready for review and needs nothing from you: nobody has reviewed it yet, or a review is under
+way.
+
+**Draft**:
+One of Your Pulls marked as a draft on GitHub. Drafts are kept apart, out of Your Move and Waiting on Others.
+
+**Snooze**:
+To hide a pull request from your lists until a time you pick. It comes back then, or sooner if anything new happens on
+it. Kept in Red Pen; the Forge never knows.
+_Avoid_: defer, remind
+
+**Dismiss**:
+To hide a pull request from your lists until something new happens on it: new commits, a new reply, or a new request
+for your review. Kept in Red Pen; the Forge never knows.
+_Avoid_: done, archive, mute, ignore
+
+**Command**:
+Something the app does, by name (`queue.open`), which a menu item, a key or the palette runs.
 _Avoid_: action, which is GPUI's word for the message that carries one
 
-**Settings**: what a person has chosen in the Settings window, kept between runs.
-_Avoid_: preferences, config**Tally**: the starter's example model. Replace this entry with the app's own terms.
-_Avoid_: counter
+**Settings**:
+What you've chosen in the Settings window, kept between runs.
+_Avoid_: preferences, config
+
+## Relationships
+
+- Direct Requests and Returns are the main part of the **Review Queue**; **Team Requests** are shown apart from them.
+- The **Review Queue** and **Your Pulls** each merge every **Account** into one list; each pull request shows which
+  Account it came through.
+- The **Review Queue** can be narrowed to one **Group** at a time; it stays one list, not a section per Group.
+- A **Snoozed** or **Dismissed** pull request can be in either the **Review Queue** or **Your Pulls**. Nothing hides a
+  pull request for good.
+- A pull request where you're only @-mentioned or assigned, with no review asked of you, is not in the **Review Queue**.

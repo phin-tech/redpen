@@ -29,7 +29,7 @@ lint:
     if command -v cargo-deny >/dev/null; then cargo deny check; else echo "cargo-deny isn't installed: brew install cargo-deny"; fi
     if command -v typos >/dev/null; then typos; else echo "typos isn't installed: brew install typos-cli"; fi
 
-# Save a rendered frame to target/shots/<name>.png, without showing a window: `REDPEN_KEYS="space space" just shot`.
+# Save a rendered frame to target/shots/<name>.png, without showing a window: `REDPEN_KEYS="j j d" just shot`.
 # The settings are left alone; `REDPEN_SETTINGS=<file>` tries some, `REDPEN_WIDTH=600` a narrower window
 shot name="app" appearance="light":
     @mkdir -p "${CARGO_TARGET_DIR:-target}/shots"

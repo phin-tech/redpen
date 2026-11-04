@@ -11,6 +11,7 @@ mod menu_bar;
 mod menus;
 mod opened;
 mod palette;
+mod queue;
 mod restore;
 #[cfg(feature = "screenshot")]
 mod screenshot;
@@ -30,12 +31,19 @@ fn main() {
     language::choose();
     let app = gpui_kit::application().with_assets(AllAssets);
     let mut asked = opened::listen(&app);
+    // The Dock icon, clicked with no window open, opens one.
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            view::open(true, cx);
+        }
+    });
     app.run(move |cx| {
         gpui_kit::init(cx);
         theme::init(cx);
         settings::init(cx);
         restore::init(cx);
         database::init(cx);
+        queue::init(cx);
         cx.bind_keys(shortcuts::bindings());
         // The element inspector (⌥⌘I), in `just inspect` builds only.
         #[cfg(feature = "devtools")]
@@ -53,12 +61,7 @@ fn main() {
             view::open(true, cx)
         };
         opened::keep_opening(asked, cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        // Closing the window leaves Red Pen in the menu bar, counting.
         #[cfg(not(feature = "screenshot"))]
         cx.activate(true);
         if let Some(first) = first {

@@ -22,6 +22,7 @@ gpui-devtools = { version = "0.5", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 redpen-core.workspace = true
+redpen-forges.workspace = true
 futures = "0.3"
 # The menu bar extra and its shortcut, and decoding its icon.
 tray-icon = "0.26"

@@ -1,9 +1,11 @@
 //! The app's database (`redpen_core::database`), opened once at launch: `data.sqlite` beside the settings,
-//! or in memory for captures, so a frame never touches anyone's data.
+//! or in memory for captures and tests, so they never touch anyone's data.
+
+use std::collections::HashMap;
 
 use gpui_kit::*;
-use jiff::Timestamp;
-use redpen_core::database::Database;
+use redpen_core::database::{Database, DatabaseError};
+use redpen_core::{Account, Forge, Hold, TokenSource};
 
 use crate::settings;
 
@@ -12,7 +14,9 @@ struct Data(Option<Database>);
 impl Global for Data {}
 
 pub fn init(cx: &mut App) {
-    let opened = match settings::file("data.sqlite") {
+    let path =
+        settings::file("data.sqlite").filter(|_| !cfg!(feature = "screenshot") && !cfg!(test));
+    let opened = match path {
         Some(path) => Database::open(&path),
         None => Database::in_memory(),
     };
@@ -22,12 +26,44 @@ pub fn init(cx: &mut App) {
     cx.set_global(Data(database));
 }
 
-/// Notes what the tally is now.
-pub fn record(count: u32, cx: &App) {
+/// Uses the database, if there is one, saying in the log what went wrong.
+fn with<T: Default>(
+    cx: &App,
+    what: &str,
+    use_it: impl FnOnce(&Database) -> Result<T, DatabaseError>,
+) -> T {
     let Some(Data(Some(database))) = cx.try_global::<Data>() else {
-        return;
+        return T::default();
     };
-    if let Err(error) = database.record(count, Timestamp::now()) {
-        tracing::warn!("not recorded: {error}");
-    }
+    use_it(database)
+        .inspect_err(|error| tracing::warn!("{what}: {error}"))
+        .unwrap_or_default()
+}
+
+pub fn accounts(cx: &App) -> Vec<Account> {
+    with(cx, "no accounts", Database::accounts)
+}
+
+pub fn add_account(forge: Forge, host: &str, login: &str, token: TokenSource, cx: &App) {
+    with(cx, "account not added", |database| {
+        database.add_account(forge, host, login, token).map(|_| ())
+    });
+}
+
+pub fn holds(cx: &App) -> HashMap<String, Hold> {
+    with(cx, "no holds", Database::holds)
+}
+
+pub fn hold(pull: &str, hold: &Hold, cx: &App) {
+    with(cx, "not held", |database| database.hold(pull, hold));
+}
+
+pub fn release(pull: &str, cx: &App) {
+    with(cx, "not released", |database| database.release(pull));
+}
+
+pub fn forget_holds_except(open: &[String], cx: &App) {
+    with(cx, "holds not tidied", |database| {
+        database.forget_holds_except(open)
+    });
 }

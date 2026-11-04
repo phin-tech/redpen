@@ -69,8 +69,7 @@ pub fn menus() -> Vec<Menu> {
         menu(
             t!("View"),
             vec![
-                run(t!("Add One"), "tally.add"),
-                run(t!("Clear"), "tally.clear"),
+                run(t!("Refresh"), "queue.refresh"),
                 MenuItem::separator(),
                 run(t!("Command Palette…"), "app.palette"),
                 MenuItem::separator(),
@@ -80,6 +79,24 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 run(t!("Dark Mode"), "view.dark"),
                 // macOS adds Enter Full Screen here itself; ⌃⌘F stays bound to window.fullscreen for it.
+            ],
+        ),
+        menu(
+            t!("Pull Request"),
+            vec![
+                run(t!("Open in Browser"), "queue.open"),
+                run(t!("Copy Link"), "queue.copy"),
+                MenuItem::separator(),
+                run(t!("Snooze for 3 Hours"), "queue.snooze-later"),
+                run(t!("Snooze until Tomorrow"), "queue.snooze-tomorrow"),
+                run(t!("Snooze until Monday"), "queue.snooze-monday"),
+                run(t!("Dismiss until Something Happens"), "queue.dismiss"),
+                run(t!("Undo Snooze or Dismiss"), "queue.undo"),
+                MenuItem::separator(),
+                run(t!("Move Down"), "queue.down"),
+                run(t!("Move Up"), "queue.up"),
+                run(t!("Jump to Top"), "queue.top"),
+                run(t!("Jump to Bottom"), "queue.bottom"),
             ],
         ),
         // GPUI finds the Window menu by this name to make it the system's, so it stays as it is.

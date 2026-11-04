@@ -1,0 +1,324 @@
+//! Forgejo and Gitea, which share an API. Their search finds the pull requests across every repository, but says
+//! little about each, so each one then takes a few calls of its own: the pull request, its reviews and its checks.
+//! Neither sends ETags, so every refresh asks again in full.
+
+use std::collections::BTreeMap;
+
+use anyhow::Context as _;
+use jiff::Timestamp;
+use redpen_core::{Account, Checks, Pull, Review, Reviewer, Verdict};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::{agent, latest};
+
+struct Api<'a> {
+    base: String,
+    token: &'a str,
+    agent: ureq::Agent,
+}
+
+impl Api<'_> {
+    fn get<T: DeserializeOwned>(&self, path: &str) -> anyhow::Result<T> {
+        let url = format!("{}{path}", self.base);
+        self.agent
+            .get(&url)
+            .header("Authorization", &format!("token {}", self.token))
+            .call()
+            .with_context(|| format!("{} didn't answer", self.base))?
+            .body_mut()
+            .read_json()
+            .with_context(|| format!("{path} answered with something unexpected"))
+    }
+}
+
+pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
+    let api = Api {
+        base: format!("https://{}/api/v1", account.host),
+        token,
+        agent: agent(),
+    };
+    let viewer: User = api.get("/user")?;
+    // By `owner/name#number`, so a pull request two searches find is asked about once.
+    let mut found = BTreeMap::new();
+    // `review_requested` takes in teams you're on. A query (`q`) would send the search to the indexer, which loses
+    // them, so there's none.
+    for filter in ["review_requested=true", "reviewed=true", "created=true"] {
+        let issues: Vec<Issue> = api.get(&format!(
+            "/repos/issues/search?type=pulls&state=open&limit=50&{filter}"
+        ))?;
+        for issue in issues {
+            found.insert(
+                format!("{}#{}", issue.repository.full_name, issue.number),
+                issue,
+            );
+        }
+    }
+    let mut pulls = vec![];
+    for issue in found.into_values() {
+        match pull(&api, account.id, &viewer.login, &issue) {
+            Ok(pull) => pulls.push(pull),
+            Err(error) => {
+                tracing::warn!("{}#{}: {error:#}", issue.repository.full_name, issue.number)
+            }
+        }
+    }
+    Ok(pulls)
+}
+
+fn pull(api: &Api, account: i64, viewer: &str, issue: &Issue) -> anyhow::Result<Pull> {
+    let repo = &issue.repository.full_name;
+    let number = issue.number;
+    let detail: Detail = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
+    let all: Vec<ReviewItem> = api.get(&format!("/repos/{repo}/pulls/{number}/reviews"))?;
+    let status: Status = api.get(&format!("/repos/{repo}/commits/{}/status", detail.head.sha))?;
+    let reviews = latest_reviews(all);
+    // Only a reply after your own review matters, so only then is it asked for.
+    let mine = reviews
+        .iter()
+        .find(|review| review.author.eq_ignore_ascii_case(viewer));
+    let last_reply = match mine {
+        Some(review) => {
+            let comments: Vec<Comment> = api.get(&format!(
+                "/repos/{repo}/issues/{number}/comments?since={}",
+                review.at
+            ))?;
+            comments
+                .into_iter()
+                .last()
+                .map(|comment| (comment.user.login, comment.created_at))
+        }
+        None => None,
+    };
+    Ok(into_pull(
+        account, viewer, repo, detail, reviews, status, last_reply,
+    ))
+}
+
+/// Each reviewer's latest review that says something, oldest reviewer first.
+fn latest_reviews(all: Vec<ReviewItem>) -> Vec<Review> {
+    let mut by_author: Vec<Review> = vec![];
+    for item in all {
+        if item.dismissed {
+            continue;
+        }
+        let verdict = match item.state.as_str() {
+            "APPROVED" => Verdict::Approved,
+            "REQUEST_CHANGES" => Verdict::ChangesRequested,
+            "COMMENT" => Verdict::Commented,
+            // A pending review, or the record of a request.
+            _ => continue,
+        };
+        let (Some(user), Some(at)) = (item.user, item.submitted_at) else {
+            continue;
+        };
+        let review = Review {
+            author: user.login,
+            verdict,
+            at,
+            commit: item.commit_id.filter(|commit| !commit.is_empty()),
+        };
+        match by_author
+            .iter_mut()
+            .find(|earlier| earlier.author == review.author)
+        {
+            Some(earlier) if earlier.at <= review.at => *earlier = review,
+            Some(_) => {}
+            None => by_author.push(review),
+        }
+    }
+    by_author
+}
+
+fn into_pull(
+    account: i64,
+    viewer: &str,
+    repo: &str,
+    detail: Detail,
+    reviews: Vec<Review>,
+    status: Status,
+    last_reply: Option<(String, Timestamp)>,
+) -> Pull {
+    let mut requested: Vec<Reviewer> = detail
+        .requested_reviewers
+        .unwrap_or_default()
+        .into_iter()
+        .map(|user| Reviewer::User(user.login))
+        .collect();
+    requested.extend(
+        detail
+            .requested_reviewers_teams
+            .unwrap_or_default()
+            .into_iter()
+            .map(|team| match team.organization {
+                Some(organization) => {
+                    Reviewer::Team(format!("{}/{}", organization.name, team.name))
+                }
+                None => Reviewer::Team(team.name),
+            }),
+    );
+    let checks = match (status.total_count, status.state.as_str()) {
+        (0, _) => Checks::None,
+        (_, "success") => Checks::Passing,
+        (_, "failure" | "error") => Checks::Failing,
+        _ => Checks::Pending,
+    };
+    let activity = latest(
+        [detail.created_at, detail.updated_at]
+            .into_iter()
+            .chain(last_reply.iter().map(|(_, at)| *at))
+            .chain(reviews.iter().map(|review| review.at)),
+    )
+    .unwrap_or(detail.created_at);
+    Pull {
+        account,
+        viewer: viewer.to_string(),
+        repo: repo.to_string(),
+        number: detail.number,
+        title: detail.title,
+        url: detail.html_url,
+        author: detail.user.login,
+        draft: detail.draft,
+        opened: detail.created_at,
+        activity,
+        head: detail.head.sha,
+        // Reviews carry their commit here, so the head is enough to tell whether there's anything new.
+        last_commit_at: None,
+        last_reply,
+        requested,
+        reviews,
+        checks,
+        conflicts: detail.mergeable == Some(false),
+    }
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Issue {
+    number: u64,
+    repository: IssueRepository,
+}
+
+#[derive(Deserialize)]
+struct IssueRepository {
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    number: u64,
+    title: String,
+    html_url: String,
+    user: User,
+    #[serde(default)]
+    draft: bool,
+    mergeable: Option<bool>,
+    head: Head,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    requested_reviewers: Option<Vec<User>>,
+    requested_reviewers_teams: Option<Vec<Team>>,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct Team {
+    name: String,
+    organization: Option<Organization>,
+}
+
+#[derive(Deserialize)]
+struct Organization {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ReviewItem {
+    user: Option<User>,
+    state: String,
+    submitted_at: Option<Timestamp>,
+    commit_id: Option<String>,
+    #[serde(default)]
+    dismissed: bool,
+}
+
+#[derive(Deserialize)]
+struct Status {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    total_count: u64,
+}
+
+#[derive(Deserialize)]
+struct Comment {
+    user: User,
+    created_at: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use redpen_core::{Checks, Reviewer, Verdict};
+
+    use super::{Detail, ReviewItem, Status, into_pull, latest_reviews};
+
+    #[test]
+    fn a_pull_request_and_its_reviews_become_a_pull() {
+        let detail: Detail = serde_json::from_str(
+            r#"{
+                "number": 4, "title": "Add Forgejo", "html_url": "https://git.phin.tech/sam/redpen/pulls/4",
+                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def"},
+                "created_at": "2026-11-03T09:00:00Z", "updated_at": "2026-11-04T12:00:00Z",
+                "requested_reviewers": [{"login": "me"}],
+                "requested_reviewers_teams": [{"name": "platform", "organization": {"name": "phin-tech"}}]
+            }"#,
+        )
+        .unwrap();
+        let reviews: Vec<ReviewItem> = serde_json::from_str(
+            r#"[
+                {"user": {"login": "bo"}, "state": "REQUEST_CHANGES", "submitted_at": "2026-11-03T10:00:00Z", "commit_id": "abc"},
+                {"user": {"login": "bo"}, "state": "APPROVED", "submitted_at": "2026-11-03T11:00:00Z", "commit_id": "def"},
+                {"user": {"login": "cy"}, "state": "APPROVED", "submitted_at": "2026-11-03T11:00:00Z", "dismissed": true},
+                {"user": {"login": "me"}, "state": "REQUEST_REVIEW", "submitted_at": "2026-11-03T09:00:00Z"}
+            ]"#,
+        )
+        .unwrap();
+        let status: Status =
+            serde_json::from_str(r#"{"state": "failure", "total_count": 2}"#).unwrap();
+        let pull = into_pull(
+            2,
+            "me",
+            "sam/redpen",
+            detail,
+            latest_reviews(reviews),
+            status,
+            None,
+        );
+        assert_eq!(
+            pull.requested,
+            [
+                Reviewer::User("me".to_string()),
+                Reviewer::Team("phin-tech/platform".to_string())
+            ]
+        );
+        assert_eq!(pull.reviews.len(), 1, "{:?}", pull.reviews);
+        assert_eq!(pull.reviews[0].verdict, Verdict::Approved);
+        assert_eq!(pull.checks, Checks::Failing);
+        assert!(pull.conflicts);
+        assert_eq!(pull.activity.to_string(), "2026-11-04T12:00:00Z");
+    }
+
+    #[test]
+    fn a_commit_without_statuses_has_no_checks() {
+        let status: Status = serde_json::from_str(r#"{"state": "", "total_count": 0}"#).unwrap();
+        assert_eq!(status.total_count, 0);
+    }
+}

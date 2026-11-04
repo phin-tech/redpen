@@ -21,6 +21,10 @@ allow = [
     "BSD-3-Clause",
     "BSL-1.0",
     "CC0-1.0",
+    # The Mozilla root certificates ureq trusts, by way of webpki-roots.
+    "CDLA-Permissive-2.0",
+    # rustls, ring and their kin.
+    "ISC",
     "MIT",
     "MPL-2.0",
     "Unicode-3.0",

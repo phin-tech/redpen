@@ -1,0 +1,364 @@
+//! GitHub, through its GraphQL API: one query asks three searches at once, with everything Red Pen needs of each
+//! pull request.
+
+use anyhow::{Context as _, bail};
+use jiff::Timestamp;
+use redpen_core::{Account, Checks, Pull, Review, Reviewer, Verdict};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{agent, latest};
+
+const QUERY: &str = r#"
+query($requested: String!, $reviewed: String!, $mine: String!) {
+  viewer { login }
+  requested: search(query: $requested, type: ISSUE, first: 50) { nodes { ...pull } }
+  reviewed: search(query: $reviewed, type: ISSUE, first: 50) { nodes { ...pull } }
+  mine: search(query: $mine, type: ISSUE, first: 50) { nodes { ...pull } }
+}
+fragment pull on PullRequest {
+  number title url isDraft createdAt headRefOid mergeable
+  repository { nameWithOwner }
+  author { login }
+  reviewRequests(first: 20) {
+    nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } } }
+  }
+  latestReviews(first: 30) { nodes { author { login } state submittedAt commit { oid } } }
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+  comments(last: 1) { nodes { author { login } createdAt } }
+  timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt } } }
+}
+"#;
+
+const OPEN: &str = "is:open is:pr archived:false";
+
+fn endpoint(host: &str) -> String {
+    if host == "github.com" {
+        "https://api.github.com/graphql".to_string()
+    } else {
+        format!("https://{host}/api/graphql")
+    }
+}
+
+fn ask<T: for<'de> Deserialize<'de>>(
+    host: &str,
+    token: &str,
+    query: &str,
+    variables: serde_json::Value,
+) -> anyhow::Result<T> {
+    let answer: Answer<T> = agent()
+        .post(&endpoint(host))
+        .header("Authorization", &format!("bearer {token}"))
+        .send_json(json!({ "query": query, "variables": variables }))
+        .with_context(|| format!("{host} didn't answer"))?
+        .body_mut()
+        .read_json()
+        .with_context(|| format!("{host} answered with something unexpected"))?;
+    if let Some(error) = answer.errors.first() {
+        bail!("{host}: {}", error.message);
+    }
+    answer.data.context("no data in the answer")
+}
+
+/// Who `token` signs in as on `host`.
+pub fn viewer(host: &str, token: &str) -> anyhow::Result<String> {
+    #[derive(Deserialize)]
+    struct Data {
+        viewer: Login,
+    }
+    let data: Data = ask(host, token, "query { viewer { login } }", json!({}))?;
+    Ok(data.viewer.login)
+}
+
+pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
+    let data: Data = ask(
+        &account.host,
+        token,
+        QUERY,
+        json!({
+            "requested": format!("{OPEN} review-requested:@me"),
+            "reviewed": format!("{OPEN} reviewed-by:@me -author:@me"),
+            "mine": format!("{OPEN} author:@me"),
+        }),
+    )?;
+    Ok(data.pulls(account.id))
+}
+
+#[derive(Deserialize)]
+struct Answer<T> {
+    data: Option<T>,
+    #[serde(default)]
+    errors: Vec<Error>,
+}
+
+#[derive(Deserialize)]
+struct Error {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Data {
+    viewer: Login,
+    requested: Search,
+    reviewed: Search,
+    mine: Search,
+}
+
+impl Data {
+    fn pulls(self, account: i64) -> Vec<Pull> {
+        let viewer = self.viewer.login;
+        [self.requested, self.reviewed, self.mine]
+            .into_iter()
+            .flat_map(|search| search.nodes)
+            // A search can turn up an issue, which has none of a pull request's fields.
+            .filter_map(|node| match node {
+                Found::Pull(node) => Some(*node),
+                Found::Other(_) => None,
+            })
+            .map(|node| node.into_pull(account, &viewer))
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct Search {
+    nodes: Vec<Found>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Found {
+    Pull(Box<Node>),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Node {
+    number: u64,
+    title: String,
+    url: String,
+    is_draft: bool,
+    created_at: Timestamp,
+    head_ref_oid: String,
+    mergeable: String,
+    repository: Repository,
+    author: Option<Login>,
+    review_requests: Nodes<Request>,
+    latest_reviews: Nodes<ReviewNode>,
+    commits: Nodes<CommitNode>,
+    comments: Nodes<Comment>,
+    timeline_items: Nodes<Event>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    name_with_owner: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Request {
+    requested_reviewer: Option<RequestedReviewer>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "__typename")]
+enum RequestedReviewer {
+    User {
+        login: String,
+    },
+    Team {
+        slug: String,
+        organization: Login,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewNode {
+    author: Option<Login>,
+    state: String,
+    submitted_at: Option<Timestamp>,
+    commit: Option<Oid>,
+}
+
+#[derive(Deserialize)]
+struct Oid {
+    oid: String,
+}
+
+#[derive(Deserialize)]
+struct CommitNode {
+    commit: Commit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    committed_date: Timestamp,
+    status_check_rollup: Option<Rollup>,
+}
+
+#[derive(Deserialize)]
+struct Rollup {
+    state: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment {
+    author: Option<Login>,
+    created_at: Timestamp,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Event {
+    created_at: Option<Timestamp>,
+}
+
+/// Whoever GitHub has lost track of, such as a deleted account.
+fn ghost(login: Option<Login>) -> String {
+    login.map_or_else(|| "ghost".to_string(), |login| login.login)
+}
+
+impl Node {
+    fn into_pull(self, account: i64, viewer: &str) -> Pull {
+        let requested = self
+            .review_requests
+            .nodes
+            .into_iter()
+            .filter_map(|request| match request.requested_reviewer? {
+                RequestedReviewer::User { login } => Some(Reviewer::User(login)),
+                RequestedReviewer::Team { slug, organization } => {
+                    Some(Reviewer::Team(format!("{}/{slug}", organization.login)))
+                }
+                RequestedReviewer::Other => None,
+            })
+            .collect();
+        let reviews: Vec<Review> = self
+            .latest_reviews
+            .nodes
+            .into_iter()
+            .filter_map(|review| {
+                let verdict = match review.state.as_str() {
+                    "APPROVED" => Verdict::Approved,
+                    "CHANGES_REQUESTED" => Verdict::ChangesRequested,
+                    "COMMENTED" => Verdict::Commented,
+                    // Pending and dismissed reviews say nothing yet.
+                    _ => return None,
+                };
+                Some(Review {
+                    author: ghost(review.author),
+                    verdict,
+                    at: review.submitted_at?,
+                    commit: review.commit.map(|commit| commit.oid),
+                })
+            })
+            .collect();
+        let head = self
+            .commits
+            .nodes
+            .into_iter()
+            .next()
+            .map(|node| node.commit);
+        let checks = match head
+            .as_ref()
+            .and_then(|commit| commit.status_check_rollup.as_ref())
+            .map(|rollup| rollup.state.as_str())
+        {
+            None => Checks::None,
+            Some("SUCCESS") => Checks::Passing,
+            Some("FAILURE" | "ERROR") => Checks::Failing,
+            Some(_) => Checks::Pending,
+        };
+        let last_commit_at = head.map(|commit| commit.committed_date);
+        let last_reply = self
+            .comments
+            .nodes
+            .into_iter()
+            .next()
+            .map(|comment| (ghost(comment.author), comment.created_at));
+        let requested_at = self
+            .timeline_items
+            .nodes
+            .into_iter()
+            .next()
+            .and_then(|event| event.created_at);
+        let activity = latest(
+            [Some(self.created_at), last_commit_at, requested_at]
+                .into_iter()
+                .flatten()
+                .chain(last_reply.iter().map(|(_, at)| *at))
+                .chain(reviews.iter().map(|review| review.at)),
+        )
+        .unwrap_or(self.created_at);
+        Pull {
+            account,
+            viewer: viewer.to_string(),
+            repo: self.repository.name_with_owner,
+            number: self.number,
+            title: self.title,
+            url: self.url,
+            author: ghost(self.author),
+            draft: self.is_draft,
+            opened: self.created_at,
+            activity,
+            head: self.head_ref_oid,
+            last_commit_at,
+            last_reply,
+            requested,
+            reviews,
+            checks,
+            conflicts: self.mergeable == "CONFLICTING",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redpen_core::{Checks, Reviewer, Verdict};
+
+    use super::Data;
+
+    #[test]
+    fn an_answer_becomes_pull_requests() {
+        let data: Data = serde_json::from_str(include_str!("../tests/github.json")).unwrap();
+        let pulls = data.pulls(7);
+        assert_eq!(pulls.len(), 2, "the issue among them is left out");
+        let asked = &pulls[0];
+        assert_eq!(asked.account, 7);
+        assert_eq!(asked.viewer, "me");
+        assert_eq!(asked.repo, "PrefectHQ/prefect");
+        assert_eq!(
+            asked.requested,
+            [
+                Reviewer::User("me".to_string()),
+                Reviewer::Team("PrefectHQ/platform".to_string())
+            ]
+        );
+        assert_eq!(asked.checks, Checks::Failing);
+        assert!(asked.conflicts);
+        assert_eq!(asked.activity.to_string(), "2026-11-04T11:00:00Z");
+        let mine = &pulls[1];
+        assert_eq!(mine.author, "me");
+        assert_eq!(mine.reviews[0].verdict, Verdict::Approved);
+        assert_eq!(mine.reviews[0].commit.as_deref(), Some("abc"));
+        assert_eq!(mine.checks, Checks::None);
+        assert!(mine.draft);
+    }
+}

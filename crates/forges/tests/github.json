@@ -1,0 +1,42 @@
+{
+  "viewer": { "login": "me" },
+  "requested": {
+    "nodes": [
+      {
+        "number": 12, "title": "Speed up the scheduler", "url": "https://github.com/PrefectHQ/prefect/pull/12",
+        "isDraft": false, "createdAt": "2026-11-03T09:00:00Z", "headRefOid": "def", "mergeable": "CONFLICTING",
+        "repository": { "nameWithOwner": "PrefectHQ/prefect" },
+        "author": { "login": "ana" },
+        "reviewRequests": { "nodes": [
+          { "requestedReviewer": { "__typename": "User", "login": "me" } },
+          { "requestedReviewer": { "__typename": "Team", "slug": "platform", "organization": { "login": "PrefectHQ" } } },
+          { "requestedReviewer": { "__typename": "Mannequin" } }
+        ] },
+        "latestReviews": { "nodes": [] },
+        "commits": { "nodes": [ { "commit": { "committedDate": "2026-11-04T10:00:00Z", "statusCheckRollup": { "state": "FAILURE" } } } ] },
+        "comments": { "nodes": [ { "author": null, "createdAt": "2026-11-04T11:00:00Z" } ] },
+        "timelineItems": { "nodes": [ { "createdAt": "2026-11-03T09:05:00Z" } ] }
+      },
+      {}
+    ]
+  },
+  "reviewed": { "nodes": [] },
+  "mine": {
+    "nodes": [
+      {
+        "number": 3, "title": "Red Pen", "url": "https://github.com/phin-tech/redpen/pull/3",
+        "isDraft": true, "createdAt": "2026-11-02T09:00:00Z", "headRefOid": "abc", "mergeable": "MERGEABLE",
+        "repository": { "nameWithOwner": "phin-tech/redpen" },
+        "author": { "login": "me" },
+        "reviewRequests": { "nodes": [] },
+        "latestReviews": { "nodes": [
+          { "author": { "login": "ana" }, "state": "APPROVED", "submittedAt": "2026-11-02T10:00:00Z", "commit": { "oid": "abc" } },
+          { "author": { "login": "bo" }, "state": "PENDING", "submittedAt": null, "commit": null }
+        ] },
+        "commits": { "nodes": [ { "commit": { "committedDate": "2026-11-02T09:00:00Z", "statusCheckRollup": null } } ] },
+        "comments": { "nodes": [] },
+        "timelineItems": { "nodes": [] }
+      }
+    ]
+  }
+}

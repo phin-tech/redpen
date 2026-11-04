@@ -38,8 +38,26 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-+", "view.bigger-text", None),
     ("primary--", "view.smaller-text", None),
     ("primary-0", "view.actual-text", None),
-    ("space", "tally.add", Some(CONTEXT)),
-    ("primary-backspace", "tally.clear", Some(CONTEXT)),
+    ("primary-r", "queue.refresh", None),
+    // Vim's keys for the lists, which a text field inside them never sees.
+    ("j", "queue.down", Some(CONTEXT)),
+    ("down", "queue.down", Some(CONTEXT)),
+    ("k", "queue.up", Some(CONTEXT)),
+    ("up", "queue.up", Some(CONTEXT)),
+    ("g g", "queue.top", Some(CONTEXT)),
+    ("shift-g", "queue.bottom", Some(CONTEXT)),
+    ("o", "queue.open", Some(CONTEXT)),
+    ("enter", "queue.open", Some(CONTEXT)),
+    ("y", "queue.copy", Some(CONTEXT)),
+    ("s l", "queue.snooze-later", Some(CONTEXT)),
+    ("s t", "queue.snooze-tomorrow", Some(CONTEXT)),
+    ("s m", "queue.snooze-monday", Some(CONTEXT)),
+    ("d", "queue.dismiss", Some(CONTEXT)),
+    ("u", "queue.undo", Some(CONTEXT)),
+    ("r", "queue.refresh", Some(CONTEXT)),
+    // Away until the shortcut or the menu bar brings it back.
+    ("q", "app.hide", Some(CONTEXT)),
+    ("escape", "app.hide", Some(CONTEXT)),
 ];
 
 /// A key sequence with this platform's modifier in place of `primary`. Bindings want a static string, and they're only
@@ -93,6 +111,8 @@ pub fn symbols(shortcut: &str) -> String {
         .collect();
     out.push_str(&match rest {
         "space" => "Space".to_string(),
+        // A sequence: `g g` reads as G G, `shift-g` as ⇧G above.
+        key if key.contains(' ') => key.to_uppercase(),
         "backspace" => "⌫".to_string(),
         "delete" => "⌦".to_string(),
         "enter" => "↩".to_string(),

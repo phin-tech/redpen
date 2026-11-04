@@ -16,7 +16,7 @@ use crate::{commands, settings, view};
 
 /// The icon, the menu and the shortcut, kept for as long as the app runs: dropping them takes them away.
 struct Extra {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     _hotkeys: Option<GlobalHotKeyManager>,
 }
 
@@ -40,6 +40,13 @@ fn run(name: &str, cx: &mut App) {
     }
 }
 
+/// Shows how many pull requests are waiting on you beside the icon, or nothing when none are.
+pub fn set_count(count: usize, cx: &App) {
+    if let Some(extra) = cx.try_global::<Extra>() {
+        extra.icon.set_title((count > 0).then(|| count.to_string()));
+    }
+}
+
 pub fn start(cx: &mut App) {
     if let Err(error) = try_start(cx) {
         tracing::warn!("no menu bar extra: {error:#}");
@@ -52,7 +59,7 @@ fn try_start(cx: &mut App) -> anyhow::Result<()> {
             MenuItem::new(t!("Open %{app}", app = "Red Pen"), true, None),
             "window.front",
         ),
-        (MenuItem::new(t!("New Window"), true, None), "file.new"),
+        (MenuItem::new(t!("Refresh"), true, None), "queue.refresh"),
         (MenuItem::new(t!("Settings…"), true, None), "app.settings"),
         (
             MenuItem::new(t!("Quit %{app}", app = "Red Pen"), true, None),
@@ -89,7 +96,7 @@ fn try_start(cx: &mut App) -> anyhow::Result<()> {
         (None, _) => {}
     }
     cx.set_global(Extra {
-        _icon: icon,
+        icon,
         _hotkeys: hotkeys,
     });
 

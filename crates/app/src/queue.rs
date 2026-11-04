@@ -1,0 +1,302 @@
+//! Every Account's pull requests, fetched now and then off the main thread, and the lists made from them. One
+//! [`Queue`] serves every window and the menu bar's count.
+
+use std::time::Duration;
+
+use gpui_kit::*;
+use jiff::Timestamp;
+use redpen_core::{Account, Forge, Hold, Item, Lists, Pull, TokenSource};
+
+use crate::{database, menu_bar};
+
+/// How often every Account is asked again.
+const EVERY: Duration = Duration::from_secs(180);
+
+pub struct Queue {
+    /// The latest from every Account; an Account that couldn't be reached keeps what it had.
+    pulls: Vec<Pull>,
+    pub lists: Lists,
+    pub accounts: Vec<Account>,
+    /// What went wrong on the last refresh, an Account at a time.
+    pub errors: Vec<String>,
+    pub refreshed: Option<Timestamp>,
+    pub refreshing: bool,
+    /// Pull requests held, latest last, for Undo.
+    undo: Vec<String>,
+}
+
+struct Shared(Entity<Queue>);
+
+impl Global for Shared {}
+
+pub fn init(cx: &mut App) {
+    let queue = cx.new(|cx| Queue {
+        pulls: vec![],
+        lists: Lists::default(),
+        accounts: database::accounts(cx),
+        errors: vec![],
+        refreshed: None,
+        refreshing: false,
+        undo: vec![],
+    });
+    cx.set_global(Shared(queue.clone()));
+    // Captures show made-up pull requests, and tests what they're given: never anyone's own.
+    #[cfg(feature = "screenshot")]
+    queue.update(cx, |queue, cx| queue.show(sample::pulls(), cx));
+    if cfg!(feature = "screenshot") || cfg!(test) {
+        return;
+    }
+    queue.update(cx, |queue, cx| queue.refresh(cx));
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(EVERY).await;
+            queue.update(cx, |queue, cx| queue.refresh(cx));
+        }
+    })
+    .detach();
+}
+
+pub fn get(cx: &App) -> Option<Entity<Queue>> {
+    cx.try_global::<Shared>().map(|shared| shared.0.clone())
+}
+
+/// What a refresh found.
+enum Found {
+    /// There were no Accounts, and `gh` is signed in to GitHub as this user.
+    Gh(String),
+    Pulls(Vec<(Account, anyhow::Result<Vec<Pull>>)>),
+}
+
+impl Queue {
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        cx.notify();
+        let accounts = database::accounts(cx);
+        let task = cx.background_spawn(async move {
+            if accounts.is_empty() {
+                let login = redpen_forges::token::gh("github.com")
+                    .and_then(|token| redpen_forges::github_viewer("github.com", &token));
+                return match login {
+                    Ok(login) => Found::Gh(login),
+                    Err(error) => Found::Pulls(vec![]).with_error(error),
+                };
+            }
+            Found::Pulls(
+                accounts
+                    .into_iter()
+                    .map(|account| {
+                        let pulls = redpen_forges::fetch(&account);
+                        (account, pulls)
+                    })
+                    .collect(),
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |queue, cx| {
+                queue.refreshing = false;
+                match found {
+                    Found::Gh(login) => {
+                        tracing::info!("signed in to GitHub as {login}, through gh");
+                        database::add_account(
+                            Forge::GitHub,
+                            "github.com",
+                            &login,
+                            TokenSource::Gh,
+                            cx,
+                        );
+                        queue.refresh(cx);
+                    }
+                    Found::Pulls(results) => queue.take(results, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn take(&mut self, results: Vec<(Account, anyhow::Result<Vec<Pull>>)>, cx: &mut Context<Self>) {
+        self.accounts = database::accounts(cx);
+        self.errors.clear();
+        for (account, result) in results {
+            match result {
+                Ok(pulls) => {
+                    self.pulls.retain(|pull| pull.account != account.id);
+                    self.pulls.extend(pulls);
+                }
+                Err(error) => {
+                    tracing::warn!("{}@{}: {error:#}", account.login, account.host);
+                    self.errors
+                        .push(format!("{}@{}: {error:#}", account.login, account.host));
+                }
+            }
+        }
+        // Nothing's forgotten while an Account can't be reached, since its pull requests may still be open.
+        if self.errors.is_empty() {
+            let open: Vec<String> = self.pulls.iter().map(Pull::key).collect();
+            database::forget_holds_except(&open, cx);
+        }
+        self.refreshed = Some(Timestamp::now());
+        self.rebuild(cx);
+    }
+
+    /// Shows `pulls` as though an Account had just given them, for tests and captures.
+    #[cfg(any(test, feature = "screenshot"))]
+    pub fn show(&mut self, pulls: Vec<Pull>, cx: &mut Context<Self>) {
+        self.pulls = pulls;
+        self.refreshed = Some(Timestamp::now());
+        self.rebuild(cx);
+    }
+
+    /// Makes the lists again from what's been fetched and what's held.
+    pub fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.lists = Lists::make(self.pulls.clone(), &database::holds(cx), Timestamp::now());
+        menu_bar::set_count(self.lists.waiting_on_you(), cx);
+        cx.notify();
+    }
+
+    /// Snoozes `item` until `until`, or with none, Dismisses it.
+    pub fn hold(&mut self, item: &Item, until: Option<Timestamp>, cx: &mut Context<Self>) {
+        let key = item.pull.key();
+        let hold = Hold {
+            until,
+            since: Timestamp::now().max(item.pull.activity),
+            place: item.place.key().to_string(),
+        };
+        database::hold(&key, &hold, cx);
+        self.undo.push(key);
+        self.rebuild(cx);
+    }
+
+    /// Takes off the latest hold. False if there's none to take off.
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.undo.pop() else {
+            return false;
+        };
+        database::release(&key, cx);
+        self.rebuild(cx);
+        true
+    }
+}
+
+impl Found {
+    fn with_error(self, error: anyhow::Error) -> Found {
+        tracing::info!("no accounts, and gh can't help: {error:#}");
+        self
+    }
+}
+
+/// Made-up pull requests, one or two in each list, for captures.
+#[cfg(feature = "screenshot")]
+mod sample {
+    use jiff::{Timestamp, ToSpan as _};
+    use redpen_core::{Checks, Pull, Review, Reviewer, Verdict};
+
+    fn pull(number: u64, repo: &str, title: &str, author: &str, hours_ago: i64) -> Pull {
+        let at = Timestamp::now() - hours_ago.hours();
+        Pull {
+            account: 1,
+            viewer: "me".to_string(),
+            repo: repo.to_string(),
+            number,
+            title: title.to_string(),
+            url: format!("https://github.com/{repo}/pull/{number}"),
+            author: author.to_string(),
+            draft: false,
+            opened: at,
+            activity: at,
+            head: "b".to_string(),
+            last_commit_at: Some(at),
+            last_reply: None,
+            requested: vec![],
+            reviews: vec![],
+            checks: Checks::Passing,
+            conflicts: false,
+        }
+    }
+
+    fn review(author: &str, verdict: Verdict, commit: &str) -> Review {
+        Review {
+            author: author.to_string(),
+            verdict,
+            at: Timestamp::now() - 30.hours(),
+            commit: Some(commit.to_string()),
+        }
+    }
+
+    pub fn pulls() -> Vec<Pull> {
+        let me = || vec![Reviewer::User("me".to_string())];
+        vec![
+            Pull {
+                requested: me(),
+                ..pull(
+                    4812,
+                    "acme/scheduler",
+                    "Retry flaky leases with backoff",
+                    "ana",
+                    26,
+                )
+            },
+            Pull {
+                requested: me(),
+                ..pull(377, "acme/api", "Paginate the audit log endpoint", "bo", 5)
+            },
+            Pull {
+                reviews: vec![review("me", Verdict::ChangesRequested, "a")],
+                ..pull(
+                    4790,
+                    "acme/scheduler",
+                    "Move the worker pool onto tokio",
+                    "cy",
+                    50,
+                )
+            },
+            Pull {
+                requested: vec![Reviewer::Team("acme/platform".to_string())],
+                ..pull(
+                    90,
+                    "acme/infra",
+                    "Bump the Postgres operator to 1.14",
+                    "dee",
+                    3,
+                )
+            },
+            Pull {
+                checks: Checks::Failing,
+                ..pull(381, "acme/api", "Rate limit by API key, not by IP", "me", 2)
+            },
+            Pull {
+                reviews: vec![review("ana", Verdict::Approved, "b")],
+                ..pull(
+                    4815,
+                    "acme/scheduler",
+                    "Explain lease expiry in the docs",
+                    "me",
+                    8,
+                )
+            },
+            Pull {
+                requested: vec![Reviewer::User("bo".to_string())],
+                ..pull(
+                    95,
+                    "acme/infra",
+                    "Split the staging cluster's node pools",
+                    "me",
+                    20,
+                )
+            },
+            Pull {
+                draft: true,
+                ..pull(
+                    4820,
+                    "acme/scheduler",
+                    "Sketch: priorities for queued runs",
+                    "me",
+                    70,
+                )
+            },
+        ]
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "redpen-forges"
+description = "Asks each Forge for the pull requests that concern you."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+redpen-core.workspace = true
+serde.workspace = true
+anyhow.workspace = true
+jiff = { workspace = true, features = ["serde"] }
+tracing.workspace = true
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+# Tokens pasted into Settings live in the Keychain.
+security-framework = "3"
