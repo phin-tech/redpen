@@ -64,6 +64,10 @@ pub struct MainView {
     scroll: ScrollHandle,
     /// Whether the preview pane shows beside the lists, with the selected pull request in it.
     pub preview: bool,
+    /// Keys move through the preview, not the lists: after Tab, or with the full sheet open.
+    pub in_preview: bool,
+    /// The selected pull request as a sheet over the whole window.
+    pub full: bool,
     preview_scroll: ScrollHandle,
     filter: Entity<FilterBar>,
     /// What the filter bar narrows the lists to.
@@ -116,6 +120,8 @@ impl MainView {
             selected: None,
             scroll: ScrollHandle::new(),
             preview: false,
+            in_preview: false,
+            full: false,
             preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
             _bounds: bounds,
@@ -196,7 +202,50 @@ impl MainView {
 
     /// Does what a menu item or a shortcut named: the Commands that are this view's own, then the rest.
     fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // In the preview, the list's keys scroll it, and Escape (or q) steps back out.
+        if self.in_preview || self.full {
+            match name {
+                "queue.down" => return self.scroll_preview(PREVIEW_LINE, cx),
+                "queue.up" => return self.scroll_preview(-PREVIEW_LINE, cx),
+                "queue.top" => return self.scroll_preview(f32::MIN, cx),
+                "queue.bottom" => return self.scroll_preview(f32::MAX, cx),
+                "app.hide" => {
+                    if self.full {
+                        self.full = false;
+                    }
+                    self.in_preview = false;
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match name {
+            "queue.next" => self.step(1, cx),
+            "queue.previous" => self.step(-1, cx),
+            "queue.switch-pane" => {
+                if !self.preview {
+                    self.preview = true;
+                    self.in_preview = true;
+                } else {
+                    self.in_preview = !self.in_preview;
+                }
+                if self.selected.is_none() {
+                    self.select(0, cx);
+                }
+                cx.notify();
+            }
+            "queue.full" => {
+                self.full = !self.full;
+                self.in_preview = self.full;
+                if self.full {
+                    if self.selected.is_none() {
+                        self.select(0, cx);
+                    }
+                    self.preview_scroll.set_offset(point(px(0.), px(0.)));
+                }
+                cx.notify();
+            }
             "queue.down" => self.step(1, cx),
             "queue.up" => self.step(-1, cx),
             "queue.top" => self.select(0, cx),
@@ -217,6 +266,7 @@ impl MainView {
             "queue.dismiss" => self.hold(None, cx),
             "queue.preview" => {
                 self.preview = !self.preview;
+                self.in_preview &= self.preview;
                 if self.preview && self.selected.is_none() {
                     self.select(0, cx);
                 }
@@ -243,7 +293,7 @@ impl MainView {
 
     /// With the preview showing, asks for what's been said on the selected pull request.
     fn want_talk(&self, cx: &mut Context<Self>) {
-        if !self.preview {
+        if !(self.preview || self.full) {
             return;
         }
         if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
@@ -339,7 +389,7 @@ impl MainView {
 
     /// Scrolls the preview by `by` points, down for more, keeping within the description.
     fn scroll_preview(&mut self, by: f32, cx: &mut Context<Self>) {
-        if !self.preview {
+        if !(self.preview || self.full) {
             return;
         }
         let offset = self.preview_scroll.offset();
@@ -356,7 +406,7 @@ impl MainView {
     }
 
     /// The selected pull request in full: who's said what, its checks, and its description.
-    fn preview_pane(&self, item: &Item, cx: &App) -> AnyElement {
+    fn preview_pane(&self, item: &Item, full: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
         let fact = |label: String, value: String| {
@@ -405,14 +455,34 @@ impl MainView {
         v_flex()
             .id("preview")
             .debug_selector(|| "preview".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
+            .when_else(
+                full,
+                |pane| {
+                    pane.size_full()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .bg(theme.background)
+                        .px_8()
+                        .py_6()
+                },
+                |pane| {
+                    pane.flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .p_4()
+                        // A brighter edge says the keys are in it.
+                        .border_l_2()
+                        .border_color(if self.in_preview {
+                            theme.ring
+                        } else {
+                            theme.border
+                        })
+                },
+            )
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
-            .p_4()
             .gap_3()
             .child(div().text_lg().font_semibold().child(pull.title.clone()))
             .child(
@@ -659,6 +729,9 @@ fn narrow(filters: &Filters) -> Narrow {
     }
 }
 
+/// How far `j` and `k` scroll the preview, in points.
+const PREVIEW_LINE: f32 = 60.;
+
 /// How far `ctrl-d` and `ctrl-u` scroll the preview, in points.
 const PREVIEW_STEP: f32 = 240.;
 
@@ -711,11 +784,25 @@ impl Render for MainView {
         } else {
             None
         };
-        let preview = self
-            .preview
+        let preview = (self.preview && !self.full)
             .then(|| self.selected_item(cx))
             .flatten()
-            .map(|item| self.preview_pane(&item, cx));
+            .map(|item| self.preview_pane(&item, false, cx));
+        let sheet = self
+            .full
+            .then(|| self.selected_item(cx))
+            .flatten()
+            .map(|item| {
+                div()
+                    .debug_selector(|| "sheet".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .p_4()
+                    .bg(cx.theme().background.opacity(0.6))
+                    .child(self.preview_pane(&item, true, cx))
+            });
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -737,6 +824,7 @@ impl Render for MainView {
                     .child(empty)
                     .into_any_element(),
                 None => h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .items_start()
@@ -756,6 +844,7 @@ impl Render for MainView {
                             .children(children),
                     )
                     .children(preview)
+                    .children(sheet)
                     .into_any_element(),
             })
             .child(self.footer(cx))
@@ -930,6 +1019,53 @@ mod tests {
         cx.simulate_input("is:f");
         cx.run_until_parked();
         assert!(cx.debug_bounds("filter-suggestion-0").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn tab_moves_the_keys_into_the_preview_and_back(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("tab");
+        let state = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| (view.preview, view.in_preview))
+        };
+        assert_eq!(state(cx), (true, true), "tab opens the preview and goes in");
+        cx.simulate_keystrokes("j j");
+        assert_eq!(
+            selected(&view, cx),
+            Some(1),
+            "j scrolls the preview, not the list"
+        );
+        cx.simulate_keystrokes("shift-j");
+        assert_eq!(selected(&view, cx), Some(2), "J goes on to the next");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(state(cx), (true, false));
+        cx.simulate_keystrokes("j");
+        assert_eq!(selected(&view, cx), Some(3));
+        cx.simulate_keystrokes("tab escape");
+        assert_eq!(
+            state(cx),
+            (true, false),
+            "escape steps out, and doesn't hide the app"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn f_shows_the_pull_over_the_whole_window(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("f");
+        cx.run_until_parked();
+        let sheet = cx.debug_bounds("sheet").expect("the sheet is drawn");
+        let row = cx.debug_bounds("1:phin-tech/redpen#1").unwrap();
+        assert!(
+            sheet.size.width >= row.size.width,
+            "{sheet:?} covers {row:?}"
+        );
+        cx.simulate_keystrokes("j shift-j");
+        assert_eq!(selected(&view, cx), Some(2));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sheet").is_none());
+        assert!(!view.read_with(cx, |view, _| view.in_preview));
     }
 
     #[gpui_kit::test]

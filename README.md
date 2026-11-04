@@ -23,7 +23,13 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `s l` `s t` `s m` | snooze for 3 hours, until tomorrow, until Monday |
 | `d` | dismiss until something happens |
 | `u` | undo the last snooze or dismiss |
+| `Space` | show or hide the preview beside the lists |
+| `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
+| `f` | show the pull request over the whole window |
+| `J` `K` | next, previous pull request, even in the preview |
+| `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
+| `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `is:`, or words |
 | `r` | refresh |
-| `q` or `⎋` | hide |
+| `q` or `⎋` | step out of the preview or sheet, or hide |
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for building, checking and releasing.
