@@ -244,7 +244,7 @@ impl MainView {
             .gap_3()
             .child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
                     .child(if comments.is_empty() {
@@ -575,9 +575,9 @@ impl Render for MainView {
             children.push(
                 div()
                     .px_3()
-                    .pt_3()
+                    .pt_4()
                     .pb_1()
-                    .text_xs()
+                    .text_base()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
                     .child(format!("{} · {}", t!(section.title()), items.len()))
