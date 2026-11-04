@@ -132,6 +132,28 @@ pub struct Pull {
     /// The repository's topics.
     #[serde(default)]
     pub topics: Vec<String>,
+    /// How many comments and reviews, to tell when there are new ones.
+    #[serde(default)]
+    pub comments: u32,
+    /// Opened by a bot, not a person.
+    #[serde(default)]
+    pub bot: bool,
+}
+
+/// Whether a login looks like a bot's, for a Forge that doesn't say: `renovate[bot]`, `ci-bot`.
+pub fn looks_like_bot(login: &str) -> bool {
+    let login = login.to_lowercase();
+    login.ends_with("[bot]")
+        || login.ends_with("-bot")
+        || login.ends_with("_bot")
+        || [
+            "dependabot",
+            "renovate",
+            "github-actions",
+            "greptile-apps",
+            "coderabbitai",
+        ]
+        .contains(&login.as_str())
 }
 
 /// A label on a pull request, and its colour as six hex digits.
@@ -317,6 +339,9 @@ pub struct Comment {
     /// Markdown; empty for a review that only gave its verdict.
     pub body: String,
     pub kind: CommentKind,
+    /// Written by a bot, not a person.
+    #[serde(default)]
+    pub bot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +396,8 @@ pub(crate) mod tests {
             followed: false,
             labels: vec![],
             topics: vec![],
+            comments: 0,
+            bot: false,
         }
     }
 

@@ -8,6 +8,7 @@ use anyhow::Context as _;
 use jiff::Timestamp;
 use redpen_core::{
     Account, Checks, Comment as Said, CommentKind, Label, Pull, Review, Reviewer, Verdict,
+    looks_like_bot,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -51,6 +52,7 @@ pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Resu
     let mut said: Vec<Said> = replies
         .into_iter()
         .map(|reply| Said {
+            bot: looks_like_bot(&reply.user.login),
             author: reply.user.login,
             at: reply.created_at,
             body: reply.body,
@@ -70,6 +72,7 @@ pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Resu
         };
         if !(verdict == Verdict::Commented && review.body.trim().is_empty()) {
             said.push(Said {
+                bot: looks_like_bot(&user.login),
                 author: user.login.clone(),
                 at,
                 body: review.body.clone(),
@@ -83,6 +86,7 @@ pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Resu
             ))?;
             said.extend(lines.into_iter().map(|line| {
                 Said {
+                    bot: looks_like_bot(&user.login),
                     author: line
                         .user
                         .map_or_else(|| user.login.clone(), |user| user.login),
@@ -329,6 +333,8 @@ fn into_pull(
         body: detail.body.unwrap_or_default(),
         branch: detail.head.r#ref,
         url: detail.html_url,
+        comments: detail.comments + detail.review_comments,
+        bot: looks_like_bot(&detail.user.login),
         author: detail.user.login,
         draft: detail.draft,
         opened: detail.created_at,
@@ -386,6 +392,10 @@ struct Detail {
     requested_reviewers: Option<Vec<User>>,
     requested_reviewers_teams: Option<Vec<Team>>,
     labels: Option<Vec<LabelItem>>,
+    #[serde(default)]
+    comments: u32,
+    #[serde(default)]
+    review_comments: u32,
 }
 
 #[derive(Deserialize)]
@@ -547,6 +557,8 @@ mod tests {
             followed: false,
             labels: vec![],
             topics: vec![],
+            comments: 0,
+            bot: false,
         };
         assert!(super::unchanged(&before, &issue));
         before.activity = "2026-11-04T11:00:00Z".parse().unwrap();

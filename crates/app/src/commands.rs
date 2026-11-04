@@ -22,6 +22,7 @@ pub const COMMANDS: &[&str] = &[
     "app.show-all",
     "file.close",
     "file.new",
+    "queue.bots",
     "queue.bottom",
     "queue.copy",
     "queue.dismiss",

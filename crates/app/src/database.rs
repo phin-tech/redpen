@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
-use redpen_core::{Account, Comment, Forge, Hold, Pull, TokenSource};
+use redpen_core::{Account, Comment, Forge, Hold, Pull, Seen, TokenSource};
 
 use crate::{queue, settings};
 
@@ -87,6 +87,20 @@ pub fn conversation(key: &str, activity: Timestamp, cx: &App) -> Option<Vec<Comm
 pub fn cache_conversation(key: &str, activity: Timestamp, comments: &[Comment], cx: &App) {
     with(cx, "conversation not cached", |database| {
         database.cache_conversation(key, activity, comments)
+    });
+}
+
+pub fn seen(cx: &App) -> HashMap<String, Seen> {
+    with(cx, "nothing seen", Database::seen)
+}
+
+pub fn look(pull: &Pull, cx: &App) {
+    with(cx, "not noted as seen", |database| database.look(pull));
+}
+
+pub fn note_unseen(pulls: &[Pull], looked: bool, cx: &App) {
+    with(cx, "not noted", |database| {
+        database.note_unseen(pulls, looked)
     });
 }
 

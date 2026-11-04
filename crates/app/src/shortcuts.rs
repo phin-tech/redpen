@@ -59,6 +59,7 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("space", "queue.preview", Some(LIST)),
     ("tab", "queue.switch-pane", Some(LIST)),
     ("f", "queue.full", Some(LIST)),
+    ("b", "queue.bots", Some(LIST)),
     ("shift-j", "queue.next", Some(LIST)),
     ("shift-k", "queue.previous", Some(LIST)),
     ("ctrl-d", "queue.preview-down", Some(LIST)),

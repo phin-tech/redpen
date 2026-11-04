@@ -56,7 +56,14 @@ pub fn init(cx: &mut App) {
     cx.set_global(Shared(queue.clone()));
     // Captures show made-up pull requests, and tests what they're given: never anyone's own.
     if showing_sample() {
-        queue.update(cx, |queue, cx| queue.show(sample::pulls(), cx));
+        // As if you'd looked at some before, and some had changed since, and one were new.
+        for earlier in sample::as_you_saw_them() {
+            database::look(&earlier, cx);
+        }
+        let pulls = sample::pulls();
+        database::note_unseen(&pulls[1..2], false, cx);
+        database::note_unseen(&pulls, true, cx);
+        queue.update(cx, |queue, cx| queue.show(pulls, cx));
         return;
     }
     if cfg!(test) {
@@ -155,11 +162,14 @@ impl Queue {
     fn take(&mut self, results: Vec<(Account, anyhow::Result<Vec<Pull>>)>, cx: &mut Context<Self>) {
         self.accounts = database::accounts(cx);
         self.errors.clear();
+        // The first time, everything's as you'd expect it; after that, a pull request Red Pen hasn't met is new.
+        let first = database::seen(cx).is_empty();
         for (account, result) in results {
             match result {
                 Ok(pulls) => {
                     self.pulls.retain(|pull| pull.account != account.id);
                     database::cache_pulls(account.id, &pulls, cx);
+                    database::note_unseen(&pulls, first, cx);
                     self.pulls.extend(pulls);
                 }
                 Err(error) => {
@@ -187,9 +197,29 @@ impl Queue {
 
     /// Makes the lists again from what's been fetched and what's held.
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.lists = Lists::make(self.pulls.clone(), &database::holds(cx), Timestamp::now());
+        self.lists = Lists::make_seen(
+            self.pulls.clone(),
+            &database::holds(cx),
+            &database::seen(cx),
+            Timestamp::now(),
+        );
         menu_bar::set_count(self.lists.waiting_on_you(), cx);
         cx.notify();
+    }
+
+    /// Notes that you've looked at the pull request `key` names, as it is now, so what's changed on it is no longer news.
+    pub fn look(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(pull) = self.pulls.iter().find(|pull| pull.key() == key) else {
+            return;
+        };
+        let news = self
+            .lists
+            .rows()
+            .any(|item| item.pull.key() == key && !item.changes.is_empty());
+        if news {
+            database::look(pull, cx);
+            self.rebuild(cx);
+        }
     }
 
     /// Snoozes `item` until `until`, or with none, Dismisses it.
@@ -290,16 +320,40 @@ mod sample {
     use jiff::{Timestamp, ToSpan as _};
     use redpen_core::{Checks, Comment, CommentKind, Label, Pull, Review, Reviewer, Verdict};
 
-    /// A made-up conversation: a review, a comment on a line, and a reply.
+    /// Some of [`pulls`] as you last looked at them, before what's happened since.
+    pub fn as_you_saw_them() -> Vec<Pull> {
+        let now = pulls();
+        let mut retry = now[0].clone();
+        retry.comments -= 2;
+        retry.checks = Checks::Pending;
+        let mut rate = now
+            .iter()
+            .find(|pull| pull.number == 381)
+            .cloned()
+            .expect("381");
+        rate.checks = Checks::Passing;
+        rate.head = "a".to_string();
+        vec![retry, rate]
+    }
+
+    /// A made-up conversation: a bot's summary, a review, a comment on a line, and a reply.
     pub fn conversation(pull: &Pull) -> Vec<Comment> {
         let ago = |hours: i64| Timestamp::now() - hours.hours();
         let other = if pull.author == "ana" { "bo" } else { "ana" };
         vec![
             Comment {
+                author: "review-bot".to_string(),
+                at: ago(7),
+                body: "<h3>Summary</h3> This PR changes 4 files. Confidence: 4/5.".to_string(),
+                kind: CommentKind::Reply,
+                bot: true,
+            },
+            Comment {
                 author: other.to_string(),
                 at: ago(6),
                 body: "Mostly good. One thing about the retry ceiling.".to_string(),
                 kind: CommentKind::Review(Verdict::ChangesRequested),
+                bot: false,
             },
             Comment {
                 author: other.to_string(),
@@ -310,12 +364,14 @@ mod sample {
                     path: "src/lease.rs".to_string(),
                     line: Some(88),
                 },
+                bot: false,
             },
             Comment {
                 author: pull.author.clone(),
                 at: ago(2),
                 body: "Good catch, capped it at five minutes.".to_string(),
                 kind: CommentKind::Reply,
+                bot: false,
             },
         ]
     }
@@ -349,6 +405,8 @@ mod sample {
             followed: false,
             labels: vec![],
             topics: vec![],
+            comments: 0,
+            bot: false,
         }
     }
 
@@ -367,6 +425,7 @@ mod sample {
             Pull {
                 requested: me(),
                 labels: vec![Label::new("bug", "d73a4a"), Label::new("p1", "fbca04")],
+                comments: 4,
                 topics: vec!["workflows".to_string()],
                 ..pull(
                     4812,

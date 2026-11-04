@@ -6,7 +6,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
 use redpen_core::{
-    Checks, CommentKind, IS, Item, Label, Lists, Narrow, Reviewer, Section, SnoozeFor, Verdict,
+    Change, Checks, CommentKind, IS, Item, Label, Lists, Narrow, Reviewer, Section, SnoozeFor,
+    Verdict,
 };
 use rust_i18n::t;
 use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
@@ -68,6 +69,11 @@ pub struct MainView {
     pub in_preview: bool,
     /// The selected pull request as a sheet over the whole window.
     pub full: bool,
+    /// The pull request being read in the preview, noted as seen when you move on from it, so what's changed on it
+    /// shows while you're reading.
+    looking: Option<String>,
+    /// Bots' comments shown in the conversation, not folded away.
+    show_bots: bool,
     preview_scroll: ScrollHandle,
     filter: Entity<FilterBar>,
     /// What the filter bar narrows the lists to.
@@ -88,6 +94,7 @@ impl MainView {
         let queue = queue::get(cx).map(|queue| {
             cx.observe(&queue, |this: &mut MainView, _, cx| {
                 this.want_talk(cx);
+                this.follow_reading(cx);
                 cx.notify();
             })
         });
@@ -122,6 +129,8 @@ impl MainView {
             preview: false,
             in_preview: false,
             full: false,
+            looking: None,
+            show_bots: false,
             preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
             _bounds: bounds,
@@ -253,7 +262,12 @@ impl MainView {
             "queue.open" => {
                 if let Some(item) = self.selected_item(cx) {
                     cx.open_url(&item.pull.url);
+                    self.look_now(cx);
                 }
+            }
+            "queue.bots" => {
+                self.show_bots = !self.show_bots;
+                cx.notify();
             }
             "queue.copy" => {
                 if let Some(item) = self.selected_item(cx) {
@@ -289,6 +303,29 @@ impl MainView {
             }
         }
         self.want_talk(cx);
+        self.follow_reading(cx);
+    }
+
+    /// Notes the pull request you were reading as seen once you've moved on from it, or closed the preview.
+    fn follow_reading(&mut self, cx: &mut Context<Self>) {
+        let reading = (self.preview || self.full)
+            .then(|| self.selected_item(cx))
+            .flatten()
+            .map(|item| item.pull.key());
+        if reading == self.looking {
+            return;
+        }
+        if let (Some(left), Some(queue)) = (self.looking.take(), queue::get(cx)) {
+            queue.update(cx, |queue, cx| queue.look(&left, cx));
+        }
+        self.looking = reading;
+    }
+
+    /// Notes the selected pull request as seen now, as on opening it in the browser.
+    fn look_now(&mut self, cx: &mut Context<Self>) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+            queue.update(cx, |queue, cx| queue.look(&item.pull.key(), cx));
+        }
     }
 
     /// With the preview showing, asks for what's been said on the selected pull request.
@@ -322,6 +359,11 @@ impl MainView {
             }
             Some(Talk::Loaded(comments)) => comments,
         };
+        let bots = comments.iter().filter(|comment| comment.bot).count();
+        let comments: Vec<_> = comments
+            .into_iter()
+            .filter(|comment| self.show_bots || !comment.bot)
+            .collect();
         let key = item.pull.key();
         v_flex()
             .gap_3()
@@ -330,12 +372,25 @@ impl MainView {
                     .text_sm()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
-                    .child(if comments.is_empty() {
+                    .child(if comments.is_empty() && bots == 0 {
                         t!("No comments yet").into_owned()
                     } else {
                         format!("{} · {}", t!("Conversation"), comments.len())
                     }),
             )
+            .when(bots > 0, |this| {
+                let said = if self.show_bots {
+                    t!("%{count} from bots shown · b hides them", count = bots)
+                } else {
+                    t!("%{count} from bots hidden · b shows them", count = bots)
+                };
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(said.into_owned()),
+                )
+            })
             .children(comments.into_iter().enumerate().map(|(index, comment)| {
                 let said = match &comment.kind {
                     CommentKind::Reply => String::new(),
@@ -497,6 +552,19 @@ impl MainView {
                         item.status()
                     )),
             )
+            .when(!item.changes.is_empty(), |pane| {
+                pane.child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(format!(
+                            "{} {}",
+                            t!("Since you looked:"),
+                            changes_said(item)
+                        )),
+                )
+            })
             .child(
                 v_flex()
                     .gap_1()
@@ -602,7 +670,28 @@ impl MainView {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().truncate().font_medium().child(pull.title.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_medium()
+                                    .child(pull.title.clone()),
+                            )
+                            .when(!item.changes.is_empty(), |line| {
+                                line.child(
+                                    div()
+                                        .flex_none()
+                                        .text_sm()
+                                        .text_color(theme.primary)
+                                        .font_semibold()
+                                        .child(format!("● {}", changes_said(item))),
+                                )
+                            }),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
@@ -717,15 +806,33 @@ fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
     }
 }
 
+/// What's changed on `item` since you looked, shortly: the first two things, and how many more.
+fn changes_said(item: &Item) -> String {
+    let mut said: Vec<String> = item.changes.iter().take(2).map(Change::describe).collect();
+    if item.changes.len() > 2 {
+        said.push(format!("{} more", item.changes.len() - 2));
+    }
+    said.join(", ")
+}
+
 fn narrow(filters: &Filters) -> Narrow {
-    let values = |key| filters.values(key).map(str::to_string).collect();
+    let pair = |filter: &typecase::Filter| (filter.key.clone(), filter.value.clone());
+    let search = filters.search();
     Narrow {
-        repos: values("repo"),
-        authors: values("author"),
-        labels: values("label"),
-        topics: values("topic"),
-        is: values("is"),
-        text: filters.text.clone(),
+        only: filters
+            .pills
+            .iter()
+            .filter(|pill| !pill.negated)
+            .map(pair)
+            .collect(),
+        not: filters
+            .pills
+            .iter()
+            .filter(|pill| pill.negated)
+            .map(pair)
+            .collect(),
+        words: search.words,
+        excluded: search.excluded,
     }
 }
 
@@ -906,6 +1013,8 @@ mod tests {
             followed: false,
             labels: vec![],
             topics: vec![],
+            comments: 0,
+            bot: false,
         }
     }
 
@@ -1066,6 +1175,52 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("sheet").is_none());
         assert!(!view.read_with(cx, |view, _| view.in_preview));
+    }
+
+    #[gpui_kit::test]
+    fn what_changed_shows_until_you_read_it_and_move_on(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            database::init(cx);
+            queue::init(cx);
+            let mut earlier = asked(1);
+            earlier.comments = 0;
+            database::look(&earlier, cx);
+            let mut now = asked(1);
+            now.comments = 2;
+            let queue = queue::get(cx).unwrap();
+            queue.update(cx, |queue, cx| queue.show(vec![now, asked(2)], cx));
+        });
+        let (view, cx) = open(cx);
+        let changed = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.lists(cx)
+                    .rows()
+                    .filter(|item| !item.changes.is_empty())
+                    .map(|item| item.pull.number)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(changed(cx), [1]);
+        cx.simulate_keystrokes("space");
+        assert_eq!(changed(cx), [1], "still news while you read it");
+        cx.simulate_keystrokes("j");
+        assert_eq!(changed(cx), Vec::<u64>::new(), "seen once you move on");
+    }
+
+    #[gpui_kit::test]
+    fn a_dash_in_the_filter_leaves_things_out(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("-\"pull 2\"");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let shown = view.read_with(cx, |view, cx| {
+            view.lists(cx)
+                .rows()
+                .map(|item| item.pull.number)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(shown, [1, 3]);
     }
 
     #[gpui_kit::test]

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use crate::{Account, Comment, Forge, Hold, Pull, TokenSource};
+use crate::{Account, Comment, Forge, Hold, Pull, Seen, TokenSource};
 
 /// The schema, a step at a time. Only ever add to the end: a released step has run on someone's data.
 const MIGRATIONS: &[&str] = &[
@@ -45,6 +45,11 @@ const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         activity TEXT NOT NULL,
         comments TEXT NOT NULL
+    );",
+    // 4: what each pull request was like when you last looked at it, by `Pull::key`.
+    "CREATE TABLE seen (
+        key TEXT PRIMARY KEY,
+        seen TEXT NOT NULL
     );",
 ];
 
@@ -243,6 +248,47 @@ impl Database {
         Ok(())
     }
 
+    /// What every pull request was like when you last looked, by `Pull::key`.
+    pub fn seen(&self) -> Result<HashMap<String, Seen>, DatabaseError> {
+        let mut statement = self.connection.prepare("SELECT key, seen FROM seen")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut seen = HashMap::new();
+        for row in rows {
+            let (key, json) = row?;
+            if let Ok(snapshot) = serde_json::from_str(&json) {
+                seen.insert(key, snapshot);
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Notes `pull` as you see it now.
+    pub fn look(&self, pull: &Pull) -> Result<(), DatabaseError> {
+        let json = serde_json::to_string(&Seen::of(pull, true)).unwrap_or_default();
+        self.connection.execute(
+            "INSERT OR REPLACE INTO seen (key, seen) VALUES (?1, ?2)",
+            params![pull.key(), json],
+        )?;
+        Ok(())
+    }
+
+    /// Notes each of `pulls` that hasn't been, as it is now, so later changes show. With `looked` false, they show as
+    /// new; the first time Red Pen fetches, nothing is new, so it's true then.
+    pub fn note_unseen(&self, pulls: &[Pull], looked: bool) -> Result<(), DatabaseError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        for pull in pulls {
+            let json = serde_json::to_string(&Seen::of(pull, looked)).unwrap_or_default();
+            transaction.execute(
+                "INSERT OR IGNORE INTO seen (key, seen) VALUES (?1, ?2)",
+                params![pull.key(), json],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn holds(&self) -> Result<HashMap<String, Hold>, DatabaseError> {
         let mut statement = self
             .connection
@@ -288,6 +334,14 @@ impl Database {
         let holds = self.holds()?;
         for pull in holds.keys().filter(|pull| !open.contains(pull)) {
             self.release(pull)?;
+        }
+        let mut statement = self.connection.prepare("SELECT key FROM seen")?;
+        let noted: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for key in noted.iter().filter(|key| !open.contains(key)) {
+            self.connection
+                .execute("DELETE FROM seen WHERE key = ?1", params![key])?;
         }
         let mut statement = self.connection.prepare("SELECT key FROM conversations")?;
         let kept: Vec<String> = statement
@@ -362,6 +416,7 @@ mod tests {
             at: pull.activity,
             body: "Looks good".to_string(),
             kind: crate::CommentKind::Reply,
+            bot: false,
         }];
         database
             .cache_conversation(&pull.key(), pull.activity, &said)
@@ -383,6 +438,30 @@ mod tests {
         );
         database.cache_pulls(id, &[]).unwrap();
         assert!(database.cached_pulls().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_you_saw_is_noted_once_and_updated_when_you_look() {
+        let database = Database::in_memory().unwrap();
+        let mut pull = crate::pull::tests::pull(1);
+        database
+            .note_unseen(std::slice::from_ref(&pull), false)
+            .unwrap();
+        assert!(!database.seen().unwrap()[&pull.key()].looked);
+        pull.head = "c".to_string();
+        database
+            .note_unseen(std::slice::from_ref(&pull), true)
+            .unwrap();
+        assert_eq!(
+            database.seen().unwrap()[&pull.key()].head,
+            "b",
+            "noted once"
+        );
+        database.look(&pull).unwrap();
+        let seen = &database.seen().unwrap()[&pull.key()];
+        assert!(seen.looked && seen.head == "c");
+        database.forget_holds_except(&[]).unwrap();
+        assert!(database.seen().unwrap().is_empty());
     }
 
     #[test]

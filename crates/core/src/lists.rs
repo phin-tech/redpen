@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use jiff::{Timestamp, ToSpan as _, Zoned, civil::Weekday};
 
 use crate::pull::{Move, Place, Pull, Waiting, Yours};
+use crate::seen::{Change, Seen, changes};
 
 /// A Snooze or a Dismiss on one pull request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,8 @@ impl SnoozeFor {
 pub struct Item {
     pub pull: Pull,
     pub place: Place,
+    /// What's happened on it since you last looked.
+    pub changes: Vec<Change>,
 }
 
 impl Item {
@@ -150,11 +153,21 @@ impl Section {
 
 impl Lists {
     pub fn make(pulls: Vec<Pull>, holds: &HashMap<String, Hold>, now: Timestamp) -> Lists {
+        Lists::make_seen(pulls, holds, &HashMap::new(), now)
+    }
+
+    /// The lists, each row saying what's changed on it since `seen`, by `Pull::key`.
+    pub fn make_seen(
+        pulls: Vec<Pull>,
+        holds: &HashMap<String, Hold>,
+        seen: &HashMap<String, Seen>,
+        now: Timestamp,
+    ) -> Lists {
         let mut lists = Lists::default();
-        let mut seen = std::collections::HashSet::new();
+        let mut found = std::collections::HashSet::new();
         for pull in pulls {
             // Two Accounts can see the same pull request; the first one wins.
-            if !seen.insert((pull.url.clone(), pull.account)) {
+            if !found.insert((pull.url.clone(), pull.account)) {
                 continue;
             }
             let Some(place) = pull.place() else {
@@ -175,7 +188,12 @@ impl Lists {
                 Place::Yours(Yours::Draft) => &mut lists.drafts,
                 Place::Following => &mut lists.following,
             };
-            into.push(Item { pull, place });
+            let changes = changes(&pull, seen.get(&pull.key()));
+            into.push(Item {
+                pull,
+                place,
+                changes,
+            });
         }
         // What's waited longest on you comes first; your own, most recently active first.
         for list in [&mut lists.review, &mut lists.team] {
@@ -216,22 +234,22 @@ impl Lists {
     }
 }
 
-/// What the filter bar narrows the lists to. Within each, any value will do; across them, all must.
+/// What the filter bar narrows the lists to. Of the values given for one key (`repo`, `author`, `label`, `topic`,
+/// `is`) any will do, and every key must be met; none of the values left out may be.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
-    pub repos: Vec<String>,
-    pub authors: Vec<String>,
-    pub labels: Vec<String>,
-    /// The repository's topics.
-    pub topics: Vec<String>,
-    /// [`IS`] values.
-    pub is: Vec<String>,
-    /// Words to find in the title, repository, author or branch.
-    pub text: String,
+    /// `(key, value)`s to keep.
+    pub only: Vec<(String, String)>,
+    /// `(key, value)`s to leave out.
+    pub not: Vec<(String, String)>,
+    /// Words that must all be in the title, repository, author, branch or `#number`, lowercase.
+    pub words: Vec<String>,
+    /// Words that mustn't be, lowercase.
+    pub excluded: Vec<String>,
 }
 
 /// What `is:` can say of a pull request, and what each means.
-pub const IS: [(&str, &str); 12] = [
+pub const IS: [(&str, &str); 14] = [
     ("direct", "Asked of you by name"),
     ("return", "New since your review"),
     ("team", "Asked of a team you're on"),
@@ -240,6 +258,8 @@ pub const IS: [(&str, &str); 12] = [
     ("waiting", "Waiting on others"),
     ("draft", "A draft"),
     ("following", "In a repository you follow"),
+    ("changed", "Changed since you looked"),
+    ("bot", "Opened by a bot"),
     ("failing", "Checks failing"),
     ("pending", "Checks running"),
     ("passing", "Checks passing"),
@@ -248,58 +268,71 @@ pub const IS: [(&str, &str); 12] = [
 
 impl Narrow {
     pub fn is_empty(&self) -> bool {
-        self.repos.is_empty()
-            && self.authors.is_empty()
-            && self.labels.is_empty()
-            && self.topics.is_empty()
-            && self.is.is_empty()
-            && self.text.trim().is_empty()
+        self.only.is_empty()
+            && self.not.is_empty()
+            && self.words.is_empty()
+            && self.excluded.is_empty()
     }
 
-    fn is(&self, item: &Item, what: &str) -> bool {
+    /// Whether `item` has `value` for `key`.
+    fn has(item: &Item, key: &str, value: &str) -> bool {
         let pull = &item.pull;
-        match what {
-            "direct" => item.place == Place::Review(Waiting::Direct),
-            "return" => item.place == Place::Review(Waiting::Return),
-            "team" => matches!(item.place, Place::Review(Waiting::Team(_))),
-            "mine" => matches!(item.place, Place::Yours(_)),
-            "your-move" => matches!(item.place, Place::Yours(Yours::YourMove(_))),
-            "waiting" => item.place == Place::Yours(Yours::WaitingOnOthers),
-            "draft" => pull.draft,
-            "following" => item.place == Place::Following,
-            "failing" => pull.checks == crate::Checks::Failing,
-            "pending" => pull.checks == crate::Checks::Pending,
-            "passing" => pull.checks == crate::Checks::Passing,
-            "conflicts" => pull.conflicts,
+        let same = |a: &str| a.eq_ignore_ascii_case(value);
+        match key {
+            "repo" => same(&pull.repo),
+            "author" => same(&pull.author),
+            "label" => pull.labels.iter().any(|label| same(&label.name)),
+            "topic" => pull.topics.iter().any(|topic| same(topic)),
+            "is" => match value {
+                "direct" => item.place == Place::Review(Waiting::Direct),
+                "return" => item.place == Place::Review(Waiting::Return),
+                "team" => matches!(item.place, Place::Review(Waiting::Team(_))),
+                "mine" => matches!(item.place, Place::Yours(_)),
+                "your-move" => matches!(item.place, Place::Yours(Yours::YourMove(_))),
+                "waiting" => item.place == Place::Yours(Yours::WaitingOnOthers),
+                "draft" => pull.draft,
+                "following" => item.place == Place::Following,
+                "changed" => !item.changes.is_empty(),
+                "bot" => pull.bot,
+                "failing" => pull.checks == crate::Checks::Failing,
+                "pending" => pull.checks == crate::Checks::Pending,
+                "passing" => pull.checks == crate::Checks::Passing,
+                "conflicts" => pull.conflicts,
+                _ => false,
+            },
             _ => false,
         }
     }
 
     pub fn keeps(&self, item: &Item) -> bool {
         let pull = &item.pull;
-        let any = |values: &[String], test: &dyn Fn(&str) -> bool| {
-            values.is_empty() || values.iter().any(|value| test(value))
-        };
-        let words = self.text.to_lowercase();
+        let mut keys: Vec<&str> = self.only.iter().map(|(key, _)| key.as_str()).collect();
+        keys.dedup();
+        let every_key = keys.iter().all(|key| {
+            self.only
+                .iter()
+                .filter(|(only, _)| only == key)
+                .any(|(_, value)| Narrow::has(item, key, value))
+        });
+        let none_left_out = !self
+            .not
+            .iter()
+            .any(|(key, value)| Narrow::has(item, key, value));
         let haystack = format!(
             "{} {} {} {} #{}",
             pull.title, pull.repo, pull.author, pull.branch, pull.number
         )
         .to_lowercase();
-        any(&self.repos, &|repo| repo.eq_ignore_ascii_case(&pull.repo))
-            && any(&self.authors, &|author| {
-                author.eq_ignore_ascii_case(&pull.author)
-            })
-            && any(&self.labels, &|label| {
-                pull.labels
-                    .iter()
-                    .any(|on| on.name.eq_ignore_ascii_case(label))
-            })
-            && any(&self.topics, &|topic| {
-                pull.topics.iter().any(|on| on.eq_ignore_ascii_case(topic))
-            })
-            && any(&self.is, &|what| self.is(item, what))
-            && words.split_whitespace().all(|word| haystack.contains(word))
+        every_key
+            && none_left_out
+            && self
+                .words
+                .iter()
+                .all(|word| haystack.contains(word.as_str()))
+            && !self
+                .excluded
+                .iter()
+                .any(|word| haystack.contains(word.as_str()))
     }
 }
 
@@ -390,8 +423,15 @@ mod tests {
         assert_eq!(shown(SnoozeFor::Monday), "Mon 09:00");
     }
 
+    fn only(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
     #[test]
-    fn narrowing_keeps_any_value_of_a_kind_and_every_kind() {
+    fn narrowing_keeps_any_value_of_a_key_and_every_key() {
         use super::Narrow;
         let mut other = asked(2);
         other.repo = "acme/api".to_string();
@@ -407,48 +447,62 @@ mod tests {
                 .collect()
         };
         let repo = Narrow {
-            repos: vec!["phin-tech/redpen".to_string(), "nope/nope".to_string()],
+            only: only(&[("repo", "phin-tech/redpen"), ("repo", "nope/nope")]),
             ..Narrow::default()
         };
         assert_eq!(numbers(&repo), [1, 3]);
-        let failing_here = Narrow {
-            is: vec!["failing".to_string()],
-            ..repo
-        };
+        let mut failing_here = repo.clone();
+        failing_here.only.extend(only(&[("is", "failing")]));
         assert_eq!(numbers(&failing_here), [3]);
+        let not_failing = Narrow {
+            not: only(&[("is", "failing")]),
+            ..Narrow::default()
+        };
+        assert_eq!(numbers(&not_failing), [1, 2]);
         let words = Narrow {
-            text: "AUDIT acme".to_string(),
+            words: vec!["audit".to_string(), "acme".to_string()],
             ..Narrow::default()
         };
         assert_eq!(numbers(&words), [2]);
-        assert_eq!(lists.values("repo"), ["acme/api", "phin-tech/redpen"]);
+        let without = Narrow {
+            excluded: vec!["audit".to_string()],
+            ..Narrow::default()
+        };
+        assert_eq!(numbers(&without), [1, 3]);
         assert_eq!(numbers(&Narrow::default()), [1, 2, 3]);
+        assert_eq!(lists.values("repo"), ["acme/api", "phin-tech/redpen"]);
     }
 
     #[test]
-    fn narrowing_by_label_and_topic() {
+    fn narrowing_by_label_topic_bot_and_change() {
         use super::Narrow;
+        use crate::seen::Seen;
         let mut labelled = asked(1);
         labelled.labels = vec![crate::Label::new("bug", "d73a4a")];
         labelled.topics = vec!["workflows".to_string()];
-        let lists = Lists::make(vec![labelled, asked(2)], &HashMap::new(), at("12:00"));
-        let numbers = |narrow: &Narrow| -> Vec<u64> {
+        let mut bot = asked(2);
+        bot.bot = true;
+        let seen = HashMap::from([(asked(1).key(), Seen::of(&asked(1), false))]);
+        let lists = Lists::make_seen(vec![labelled, bot], &HashMap::new(), &seen, at("12:00"));
+        let numbers = |pairs: &[(&str, &str)]| -> Vec<u64> {
+            let narrow = Narrow {
+                only: only(pairs),
+                ..Narrow::default()
+            };
             lists
-                .narrowed(narrow)
+                .narrowed(&narrow)
                 .rows()
                 .map(|item| item.pull.number)
                 .collect()
         };
-        let bug = Narrow {
-            labels: vec!["BUG".to_string()],
-            ..Narrow::default()
-        };
-        assert_eq!(numbers(&bug), [1]);
-        let topic = Narrow {
-            topics: vec!["nope".to_string()],
-            ..Narrow::default()
-        };
-        assert_eq!(numbers(&topic), Vec::<u64>::new());
+        assert_eq!(numbers(&[("label", "BUG")]), [1]);
+        assert_eq!(numbers(&[("topic", "nope")]), Vec::<u64>::new());
+        assert_eq!(numbers(&[("is", "bot")]), [2]);
+        assert_eq!(
+            numbers(&[("is", "changed")]),
+            [1],
+            "new to you counts as changed"
+        );
         assert_eq!(lists.values("label"), ["bug"]);
     }
 

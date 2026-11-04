@@ -5,6 +5,7 @@ use anyhow::{Context as _, bail};
 use jiff::Timestamp;
 use redpen_core::{
     Account, Checks, Comment as Said, CommentKind, Label, Pull, Review, Reviewer, Verdict,
+    looks_like_bot,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -32,13 +33,14 @@ fragment pull on PullRequest {
   number title body url isDraft createdAt headRefName headRefOid mergeable
   repository { nameWithOwner repositoryTopics(first: 20) { nodes { topic { name } } } }
   labels(first: 20) { nodes { name color } }
-  author { login }
+  author { __typename login }
   reviewRequests(first: 20) {
     nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } } }
   }
-  latestReviews(first: 30) { nodes { author { login } state submittedAt commit { oid } } }
+  latestReviews(first: 30) { nodes { author { __typename login } state submittedAt commit { oid } } }
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
-  comments(last: 1) { nodes { author { login } createdAt } }
+  comments(last: 1) { totalCount nodes { author { __typename login } createdAt } }
+  reviews { totalCount }
   timelineItems(last: 1, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt } } }
 }
 "#;
@@ -126,11 +128,11 @@ const CONVERSATION: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      comments(last: 50) { nodes { author { login } body createdAt } }
+      comments(last: 50) { nodes { author { __typename login } body createdAt } }
       reviews(last: 50) {
         nodes {
-          author { login } state body submittedAt
-          comments(first: 30) { nodes { author { login } body createdAt path line originalLine } }
+          author { __typename login } state body submittedAt
+          comments(first: 30) { nodes { author { __typename login } body createdAt path line originalLine } }
         }
       }
     }
@@ -211,6 +213,7 @@ impl ConversationData {
             .nodes
             .into_iter()
             .map(|comment| Said {
+                bot: is_bot(&comment.author),
                 author: ghost(comment.author),
                 at: comment.created_at,
                 body: comment.body,
@@ -230,6 +233,7 @@ impl ConversationData {
             // A review that's only its comments on lines says nothing of its own.
             if !(verdict == Verdict::Commented && review.body.trim().is_empty()) {
                 comments.push(Said {
+                    bot: is_bot(&review.author),
                     author: ghost(review.author),
                     at,
                     body: review.body,
@@ -237,6 +241,7 @@ impl ConversationData {
                 });
             }
             comments.extend(review.comments.nodes.into_iter().map(|comment| Said {
+                bot: is_bot(&comment.author),
                 author: ghost(comment.author),
                 at: comment.created_at,
                 body: comment.body,
@@ -311,11 +316,17 @@ enum Found {
 #[derive(Deserialize)]
 struct Login {
     login: String,
+    /// `User`, or `Bot` for an app such as Dependabot.
+    #[serde(rename = "__typename", default)]
+    kind: String,
 }
 
 #[derive(Deserialize)]
 struct Nodes<T> {
+    #[serde(default = "Vec::new")]
     nodes: Vec<T>,
+    #[serde(rename = "totalCount", default)]
+    total: u32,
 }
 
 #[derive(Deserialize)]
@@ -338,16 +349,31 @@ struct Node {
     commits: Nodes<CommitNode>,
     comments: Nodes<Comment>,
     timeline_items: Nodes<Event>,
+    #[serde(default = "no_reviews")]
+    reviews: Nodes<serde::de::IgnoredAny>,
     #[serde(default = "no_labels")]
     labels: Nodes<LabelNode>,
 }
 
+fn no_reviews() -> Nodes<serde::de::IgnoredAny> {
+    Nodes {
+        nodes: vec![],
+        total: 0,
+    }
+}
+
 fn no_labels() -> Nodes<LabelNode> {
-    Nodes { nodes: vec![] }
+    Nodes {
+        nodes: vec![],
+        total: 0,
+    }
 }
 
 fn no_topics() -> Nodes<TopicNode> {
-    Nodes { nodes: vec![] }
+    Nodes {
+        nodes: vec![],
+        total: 0,
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,6 +464,13 @@ struct Event {
     created_at: Option<Timestamp>,
 }
 
+/// Whether GitHub says it's a bot, or its login looks like one.
+fn is_bot(login: &Option<Login>) -> bool {
+    login
+        .as_ref()
+        .is_some_and(|login| login.kind == "Bot" || looks_like_bot(&login.login))
+}
+
 /// Whoever GitHub has lost track of, such as a deleted account.
 fn ghost(login: Option<Login>) -> String {
     login.map_or_else(|| "ghost".to_string(), |login| login.login)
@@ -523,6 +556,8 @@ impl Node {
             body: self.body,
             branch: self.head_ref_name,
             url: self.url,
+            comments: self.comments.total + self.reviews.total,
+            bot: is_bot(&self.author),
             author: ghost(self.author),
             draft: self.is_draft,
             opened: self.created_at,

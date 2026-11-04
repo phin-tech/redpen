@@ -91,6 +91,7 @@ pub fn menus() -> Vec<Menu> {
                 run(t!("Show or Hide Preview"), "queue.preview"),
                 run(t!("Move Into or Out of Preview"), "queue.switch-pane"),
                 run(t!("Show Over the Whole Window"), "queue.full"),
+                run(t!("Show or Hide Bots' Comments"), "queue.bots"),
                 run(t!("Next Pull Request"), "queue.next"),
                 run(t!("Previous Pull Request"), "queue.previous"),
                 MenuItem::separator(),

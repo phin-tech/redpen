@@ -7,6 +7,7 @@ mod links;
 pub mod lists;
 mod locale;
 pub mod pull;
+pub mod seen;
 mod settings;
 mod state;
 
@@ -16,8 +17,9 @@ pub use lists::{Hold, IS, Item, Lists, Narrow, Section, SnoozeFor};
 pub use locale::best_locale;
 pub use pull::{
     Account, Checks, Comment, CommentKind, Forge, Label, Pull, Review, Reviewer, TokenSource,
-    Verdict, conversation,
+    Verdict, conversation, looks_like_bot,
 };
+pub use seen::{Change, Seen, changes};
 pub use settings::{Appearance, Settings, TEXT_SCALES, step_text_scale};
 pub use state::{Frame, Screen, State};
 
