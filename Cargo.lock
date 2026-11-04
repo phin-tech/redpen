@@ -6510,7 +6510,7 @@ dependencies = [
 
 [[package]]
 name = "redpen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -6537,7 +6537,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "insta",
  "jiff",
@@ -6550,7 +6550,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "jiff",
@@ -8199,10 +8199,15 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui-kit",
+ "typecase-leader",
 ]
+
+[[package]]
+name = "typecase-leader"
+version = "0.2.0"
 
 [[package]]
 name = "typenum"
