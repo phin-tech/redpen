@@ -104,6 +104,14 @@ pub fn note_unseen(pulls: &[Pull], looked: bool, cx: &App) {
     });
 }
 
+pub fn marks(cx: &App) -> HashMap<String, String> {
+    with(cx, "no marks", Database::marks)
+}
+
+pub fn mark(key: &str, mark: Option<&str>, cx: &App) {
+    with(cx, "not marked", |database| database.mark(key, mark));
+}
+
 pub fn holds(cx: &App) -> HashMap<String, Hold> {
     with(cx, "no holds", Database::holds)
 }

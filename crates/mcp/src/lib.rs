@@ -7,15 +7,15 @@ use std::io::{self, BufRead, Write};
 
 use jiff::Timestamp;
 use redpen_core::database::Database;
-use redpen_core::{Change, CommentKind, Item, Lists, Narrow, Section, Verdict};
+use redpen_core::{Change, CommentKind, Item, Lists, Narrow, Section, Verdict, mark_said};
 use serde_json::{Value, json};
 
 /// The protocol versions this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const FILTER_HELP: &str = "Narrows the list as Red Pen's filter bar does: repo:owner/name, author:login, \
-label:name (or +name), topic:name, is:direct|return|team|mine|your-move|waiting|draft|following|changed|bot|\
-failing|pending|passing|conflicts, and words to find in the title, repository, author or branch. -x, !x or \
+label:name (or +name), topic:name, mark:waiting-for-author|blocked|needs-testing, is:direct|return|team|mine|your-move|waiting|draft|following|changed|bot|\
+stacked|failing|pending|passing|conflicts, and words to find in the title, repository, author or branch. -x, !x or \
 NOT x leaves x out; \"a phrase\" stays together.";
 
 /// Answers requests from `input` on `output`, a line of JSON each, until `input` ends.
@@ -187,7 +187,14 @@ fn lists(database: &Database, include_held: bool) -> Result<Lists, String> {
         database.holds().map_err(|error| error.to_string())?
     };
     let seen = database.seen().map_err(|error| error.to_string())?;
-    Ok(Lists::make_seen(pulls, &holds, &seen, Timestamp::now()))
+    let marks = database.marks().map_err(|error| error.to_string())?;
+    Ok(Lists::make_seen(
+        pulls,
+        &holds,
+        &seen,
+        &marks,
+        Timestamp::now(),
+    ))
 }
 
 /// Whether `wanted` (`owner/name#number`, or an address) names `item`.
@@ -244,6 +251,9 @@ fn row(item: &Item) -> String {
             .map(|label| label.name.as_str())
             .collect();
         line.push_str(&format!(" [{}]", labels.join(", ")));
+    }
+    if let Some(mark) = &item.mark {
+        line.push_str(&format!(" — marked {}", mark_said(mark)));
     }
     if !item.changes.is_empty() {
         line.push_str(&format!(" — since last looked: {}", changes(item)));
@@ -339,6 +349,7 @@ mod tests {
             title: format!("Pull {number}"),
             body: "Why it matters.".to_string(),
             branch: format!("b{number}"),
+            base: "main".to_string(),
             url: format!("https://github.com/acme/api/pull/{number}"),
             author: author.to_string(),
             draft: false,

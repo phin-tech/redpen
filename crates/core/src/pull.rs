@@ -109,6 +109,9 @@ pub struct Pull {
     pub body: String,
     /// The branch it would merge.
     pub branch: String,
+    /// The branch it would merge into: `main`, or another pull request's branch in a stack.
+    #[serde(default)]
+    pub base: String,
     pub url: String,
     pub author: String,
     pub draft: bool,
@@ -381,6 +384,7 @@ pub(crate) mod tests {
             title: format!("Pull {number}"),
             body: String::new(),
             branch: format!("branch-{number}"),
+            base: "main".to_string(),
             url: format!("https://github.com/phin-tech/redpen/pull/{number}"),
             author: "ana".to_string(),
             draft: false,

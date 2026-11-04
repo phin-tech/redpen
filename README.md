@@ -27,9 +27,10 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
 | `f` | show the pull request over the whole window |
 | `b` | show or hide bots' comments in the conversation |
+| `m w` `m b` `m t` | mark waiting for author, blocked, needs testing (yours alone; `m x` takes it off) |
 | `J` `K` | next, previous pull request, even in the preview |
 | `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
-| `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `is:`, or words |
+| `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `mark:`, `is:` (`is:stacked`, `is:changed`, `is:bot`…), or words; `-` leaves out |
 | `r` | refresh |
 | `q` or `⎋` | step out of the preview or sheet, or hide |
 

@@ -63,6 +63,9 @@ pub fn init(cx: &mut App) {
         let pulls = sample::pulls();
         database::note_unseen(&pulls[1..2], false, cx);
         database::note_unseen(&pulls, true, cx);
+        if let Some(waiting) = pulls.iter().find(|pull| pull.number == 4790) {
+            database::mark(&waiting.key(), Some("waiting-for-author"), cx);
+        }
         queue.update(cx, |queue, cx| queue.show(pulls, cx));
         return;
     }
@@ -201,6 +204,7 @@ impl Queue {
             self.pulls.clone(),
             &database::holds(cx),
             &database::seen(cx),
+            &database::marks(cx),
             Timestamp::now(),
         );
         menu_bar::set_count(self.lists.waiting_on_you(), cx);
@@ -220,6 +224,12 @@ impl Queue {
             database::look(pull, cx);
             self.rebuild(cx);
         }
+    }
+
+    /// Puts your `mark` on the pull request `key` names, or with none, takes it off.
+    pub fn mark(&mut self, key: &str, mark: Option<&str>, cx: &mut Context<Self>) {
+        database::mark(key, mark, cx);
+        self.rebuild(cx);
     }
 
     /// Snoozes `item` until `until`, or with none, Dismisses it.
@@ -390,6 +400,7 @@ mod sample {
                  - [x] Ran it against staging\n- [ ] Load test"
             ),
             branch: title.to_lowercase().replace([' ', ',', ':', '\''], "-"),
+            base: "main".to_string(),
             url: format!("https://github.com/{repo}/pull/{number}"),
             author: author.to_string(),
             draft: false,
@@ -488,6 +499,8 @@ mod sample {
             },
             Pull {
                 draft: true,
+                // Stacked on 4815.
+                base: "explain-lease-expiry-in-the-docs".to_string(),
                 ..pull(
                     4820,
                     "acme/scheduler",

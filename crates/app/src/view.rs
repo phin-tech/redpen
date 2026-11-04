@@ -6,8 +6,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
 use redpen_core::{
-    Change, Checks, CommentKind, IS, Item, Label, Lists, Narrow, Reviewer, Section, SnoozeFor,
-    Verdict,
+    Change, Checks, CommentKind, IS, Item, Label, Lists, MARKS, Narrow, Reviewer, Section,
+    SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
 use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
@@ -265,6 +265,10 @@ impl MainView {
                     self.look_now(cx);
                 }
             }
+            "queue.mark-waiting" => self.mark(Some("waiting-for-author"), cx),
+            "queue.mark-blocked" => self.mark(Some("blocked"), cx),
+            "queue.mark-testing" => self.mark(Some("needs-testing"), cx),
+            "queue.unmark" => self.mark(None, cx),
             "queue.bots" => {
                 self.show_bots = !self.show_bots;
                 cx.notify();
@@ -319,6 +323,13 @@ impl MainView {
             queue.update(cx, |queue, cx| queue.look(&left, cx));
         }
         self.looking = reading;
+    }
+
+    /// Puts your mark on the selected pull request, or with none, takes it off.
+    fn mark(&mut self, mark: Option<&str>, cx: &mut Context<Self>) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+            queue.update(cx, |queue, cx| queue.mark(&item.pull.key(), mark, cx));
+        }
     }
 
     /// Notes the selected pull request as seen now, as on opening it in the browser.
@@ -578,6 +589,23 @@ impl MainView {
                     .when(!asked.is_empty(), |facts| {
                         facts.child(fact(t!("Asked").into_owned(), asked.join(", ")))
                     })
+                    .when_some(item.mark.as_deref(), |facts, mark| {
+                        facts.child(fact(t!("Marked").into_owned(), mark_said(mark)))
+                    })
+                    .when_some(item.stack.as_ref(), |facts, stack| {
+                        let order: Vec<String> = stack
+                            .numbers
+                            .iter()
+                            .map(|number| {
+                                if *number == pull.number {
+                                    format!("#{number} (this)")
+                                } else {
+                                    format!("#{number}")
+                                }
+                            })
+                            .collect();
+                        facts.child(fact(t!("Stack").into_owned(), order.join(" → ")))
+                    })
                     .when(!pull.labels.is_empty(), |facts| {
                         facts.child(
                             h_flex()
@@ -704,6 +732,9 @@ impl MainView {
                                     .child(format!("{}#{}", pull.repo, pull.number)),
                             )
                             .child(div().min_w_0().truncate().child(item.status()))
+                            .when_some(item.mark.as_deref(), |line, mark| {
+                                line.child(mark_chip(mark, theme))
+                            })
                             .children(pull.labels.iter().take(4).map(label_chip))
                             .child(div().flex_1()),
                     ),
@@ -762,6 +793,19 @@ impl MainView {
     }
 }
 
+/// Your mark, drawn plainly so it doesn't pass for one of the Forge's labels.
+fn mark_chip(mark: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded_full()
+        .text_xs()
+        .border_1()
+        .border_color(theme.foreground)
+        .text_color(theme.foreground)
+        .child(mark_said(mark))
+}
+
 /// A label as GitHub draws it: a pill of its colour, with text that reads on it.
 fn label_chip(label: &Label) -> impl IntoElement {
     let color = label.rgb();
@@ -785,6 +829,7 @@ fn filter_kinds() -> Vec<Kind> {
         Kind::new("author", "Author").alias("from").open(),
         Kind::new("label", "Label").sigil('+'),
         Kind::new("topic", "Topic"),
+        Kind::new("mark", "Your Mark"),
         Kind::new("is", "State"),
     ]
 }
@@ -797,6 +842,10 @@ fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
             .unwrap_or_default()
             .into_iter()
             .map(Choice::plain)
+            .collect(),
+        "mark" => MARKS
+            .iter()
+            .map(|(value, said)| Choice::new(*value, *said))
             .collect(),
         "is" => IS
             .iter()
@@ -998,6 +1047,7 @@ mod tests {
             title: format!("Pull {number}"),
             body: format!("Why pull {number} matters."),
             branch: format!("branch-{number}"),
+            base: "main".to_string(),
             url: format!("https://github.com/phin-tech/redpen/pull/{number}"),
             author: "ana".to_string(),
             draft: false,
@@ -1221,6 +1271,22 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert_eq!(shown, [1, 3]);
+    }
+
+    #[gpui_kit::test]
+    fn m_marks_a_pull_and_m_x_takes_it_off(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        let mark = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.selected_item(cx).and_then(|item| item.mark)
+            })
+        };
+        cx.simulate_keystrokes("j m w");
+        assert_eq!(mark(cx).as_deref(), Some("waiting-for-author"));
+        cx.simulate_keystrokes("m b");
+        assert_eq!(mark(cx).as_deref(), Some("blocked"));
+        cx.simulate_keystrokes("m x");
+        assert_eq!(mark(cx), None);
     }
 
     #[gpui_kit::test]

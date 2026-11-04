@@ -13,7 +13,9 @@ mod state;
 
 pub use files::write_atomically;
 pub use links::{link_target, path_from_file_url, repo_to_follow};
-pub use lists::{Hold, IS, Item, Lists, Narrow, Section, SnoozeFor};
+pub use lists::{
+    Hold, IS, Item, Lists, MARKS, Narrow, Section, SnoozeFor, Stack, mark_said, stacks,
+};
 pub use locale::best_locale;
 pub use pull::{
     Account, Checks, Comment, CommentKind, Forge, Label, Pull, Review, Reviewer, TokenSource,

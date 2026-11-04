@@ -332,6 +332,7 @@ fn into_pull(
         title: detail.title,
         body: detail.body.unwrap_or_default(),
         branch: detail.head.r#ref,
+        base: detail.base.map(|base| base.r#ref).unwrap_or_default(),
         url: detail.html_url,
         comments: detail.comments + detail.review_comments,
         bot: looks_like_bot(&detail.user.login),
@@ -387,6 +388,7 @@ struct Detail {
     draft: bool,
     mergeable: Option<bool>,
     head: Head,
+    base: Option<Head>,
     created_at: Timestamp,
     updated_at: Timestamp,
     requested_reviewers: Option<Vec<User>>,
@@ -413,6 +415,7 @@ struct Topics {
 
 #[derive(Deserialize)]
 struct Head {
+    #[serde(default)]
     sha: String,
     r#ref: String,
 }
@@ -542,6 +545,7 @@ mod tests {
             title: String::new(),
             body: String::new(),
             branch: String::new(),
+            base: String::new(),
             url: String::new(),
             author: "ana".to_string(),
             draft: false,

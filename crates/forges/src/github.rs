@@ -30,7 +30,7 @@ query($followed: String!) {
 
 const FRAGMENT: &str = r#"
 fragment pull on PullRequest {
-  number title body url isDraft createdAt headRefName headRefOid mergeable
+  number title body url isDraft createdAt headRefName baseRefName headRefOid mergeable
   repository { nameWithOwner repositoryTopics(first: 20) { nodes { topic { name } } } }
   labels(first: 20) { nodes { name color } }
   author { __typename login }
@@ -339,6 +339,8 @@ struct Node {
     url: String,
     is_draft: bool,
     head_ref_name: String,
+    #[serde(default)]
+    base_ref_name: String,
     created_at: Timestamp,
     head_ref_oid: String,
     mergeable: String,
@@ -555,6 +557,7 @@ impl Node {
             title: self.title,
             body: self.body,
             branch: self.head_ref_name,
+            base: self.base_ref_name,
             url: self.url,
             comments: self.comments.total + self.reviews.total,
             bot: is_bot(&self.author),

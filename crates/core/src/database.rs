@@ -51,6 +51,11 @@ const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         seen TEXT NOT NULL
     );",
+    // 5: your marks on pull requests, such as waiting-for-author, by `Pull::key`.
+    "CREATE TABLE marks (
+        key TEXT PRIMARY KEY,
+        mark TEXT NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -289,6 +294,27 @@ impl Database {
         Ok(())
     }
 
+    /// Your marks on pull requests, by `Pull::key`.
+    pub fn marks(&self) -> Result<HashMap<String, String>, DatabaseError> {
+        let mut statement = self.connection.prepare("SELECT key, mark FROM marks")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Marks the pull request `key` names, or with none, takes its mark off.
+    pub fn mark(&self, key: &str, mark: Option<&str>) -> Result<(), DatabaseError> {
+        match mark {
+            Some(mark) => self.connection.execute(
+                "INSERT OR REPLACE INTO marks (key, mark) VALUES (?1, ?2)",
+                params![key, mark],
+            )?,
+            None => self
+                .connection
+                .execute("DELETE FROM marks WHERE key = ?1", params![key])?,
+        };
+        Ok(())
+    }
+
     pub fn holds(&self) -> Result<HashMap<String, Hold>, DatabaseError> {
         let mut statement = self
             .connection
@@ -334,6 +360,14 @@ impl Database {
         let holds = self.holds()?;
         for pull in holds.keys().filter(|pull| !open.contains(pull)) {
             self.release(pull)?;
+        }
+        let mut statement = self.connection.prepare("SELECT key FROM marks")?;
+        let marked: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for key in marked.iter().filter(|key| !open.contains(key)) {
+            self.connection
+                .execute("DELETE FROM marks WHERE key = ?1", params![key])?;
         }
         let mut statement = self.connection.prepare("SELECT key FROM seen")?;
         let noted: Vec<String> = statement
@@ -462,6 +496,19 @@ mod tests {
         assert!(seen.looked && seen.head == "c");
         database.forget_holds_except(&[]).unwrap();
         assert!(database.seen().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mark_is_kept_changed_and_taken_off() {
+        let database = Database::in_memory().unwrap();
+        database.mark("1:a/b#1", Some("blocked")).unwrap();
+        database.mark("1:a/b#1", Some("needs-testing")).unwrap();
+        assert_eq!(database.marks().unwrap()["1:a/b#1"], "needs-testing");
+        database.mark("1:a/b#1", None).unwrap();
+        assert!(database.marks().unwrap().is_empty());
+        database.mark("1:a/b#2", Some("blocked")).unwrap();
+        database.forget_holds_except(&[]).unwrap();
+        assert!(database.marks().unwrap().is_empty(), "gone once it closes");
     }
 
     #[test]

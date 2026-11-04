@@ -65,11 +65,112 @@ pub struct Item {
     pub place: Place,
     /// What's happened on it since you last looked.
     pub changes: Vec<Change>,
+    /// The stack it's in, if its base is another open pull request's branch, or another's base is its.
+    pub stack: Option<Stack>,
+    /// Your mark on it, from [`MARKS`].
+    pub mark: Option<String>,
+}
+
+/// Pull requests stacked on one another: each one's base is the branch of the one below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    /// From the bottom, nearest the default branch, up.
+    pub numbers: Vec<u64>,
+    /// Where this one is, from 1 at the bottom.
+    pub position: usize,
+}
+
+impl Stack {
+    pub fn describe(&self) -> String {
+        let below = self
+            .position
+            .checked_sub(2)
+            .map(|at| format!(", on #{}", self.numbers[at]))
+            .unwrap_or_default();
+        format!(
+            "{} of {} in a stack{below}",
+            self.position,
+            self.numbers.len()
+        )
+    }
+}
+
+/// The stacks among `pulls`, by `Pull::key`, for those in one.
+pub fn stacks(pulls: &[Pull]) -> HashMap<String, Stack> {
+    let same =
+        |a: &Pull, b: &Pull| a.account == b.account && a.repo == b.repo && a.number != b.number;
+    let below = |pull: &Pull| {
+        pulls
+            .iter()
+            .find(|other| same(pull, other) && !pull.base.is_empty() && other.branch == pull.base)
+    };
+    let above = |pull: &Pull| {
+        pulls
+            .iter()
+            .filter(|other| {
+                same(pull, other) && !other.base.is_empty() && other.base == pull.branch
+            })
+            .min_by_key(|other| other.number)
+    };
+    let mut found = HashMap::new();
+    for pull in pulls {
+        // Down from it to the bottom, and up from it through the lowest-numbered pull request on each, so one that
+        // branches off a stack is in the stack it branched from. The counts stop a loop of bases going round.
+        let mut down = vec![pull];
+        for _ in 0..pulls.len() {
+            match below(down[down.len() - 1]) {
+                Some(next) if !down.iter().any(|seen| seen.number == next.number) => {
+                    down.push(next)
+                }
+                _ => break,
+            }
+        }
+        let mut numbers: Vec<u64> = down.iter().rev().map(|pull| pull.number).collect();
+        let mut top = pull;
+        for _ in 0..pulls.len() {
+            match above(top) {
+                Some(next) if !numbers.contains(&next.number) => {
+                    numbers.push(next.number);
+                    top = next;
+                }
+                _ => break,
+            }
+        }
+        if numbers.len() < 2 {
+            continue;
+        }
+        let position = down.len();
+        found.insert(pull.key(), Stack { numbers, position });
+    }
+    found
+}
+
+/// The marks you can put on a pull request: what's written, and what's shown.
+pub const MARKS: [(&str, &str); 3] = [
+    ("waiting-for-author", "waiting for author"),
+    ("blocked", "blocked"),
+    ("needs-testing", "needs testing"),
+];
+
+/// How a mark is shown: its words, or itself if it's none of [`MARKS`].
+pub fn mark_said(mark: &str) -> String {
+    MARKS
+        .iter()
+        .find(|(key, _)| *key == mark)
+        .map_or_else(|| mark.to_string(), |(_, said)| said.to_string())
 }
 
 impl Item {
     /// What's worth knowing at a glance, beside the title.
     pub fn status(&self) -> String {
+        let said = self.place_said();
+        match &self.stack {
+            Some(stack) => format!("{said} · {}", stack.describe()),
+            None => said,
+        }
+    }
+
+    fn place_said(&self) -> String {
         match &self.place {
             Place::Review(Waiting::Direct) => format!("from {}", self.pull.author),
             Place::Review(Waiting::Return) => {
@@ -153,7 +254,7 @@ impl Section {
 
 impl Lists {
     pub fn make(pulls: Vec<Pull>, holds: &HashMap<String, Hold>, now: Timestamp) -> Lists {
-        Lists::make_seen(pulls, holds, &HashMap::new(), now)
+        Lists::make_seen(pulls, holds, &HashMap::new(), &HashMap::new(), now)
     }
 
     /// The lists, each row saying what's changed on it since `seen`, by `Pull::key`.
@@ -161,8 +262,10 @@ impl Lists {
         pulls: Vec<Pull>,
         holds: &HashMap<String, Hold>,
         seen: &HashMap<String, Seen>,
+        marks: &HashMap<String, String>,
         now: Timestamp,
     ) -> Lists {
+        let stacks = stacks(&pulls);
         let mut lists = Lists::default();
         let mut found = std::collections::HashSet::new();
         for pull in pulls {
@@ -189,10 +292,14 @@ impl Lists {
                 Place::Following => &mut lists.following,
             };
             let changes = changes(&pull, seen.get(&pull.key()));
+            let stack = stacks.get(&pull.key()).cloned();
+            let mark = marks.get(&pull.key()).cloned();
             into.push(Item {
                 pull,
                 place,
                 changes,
+                stack,
+                mark,
             });
         }
         // What's waited longest on you comes first; your own, most recently active first.
@@ -249,7 +356,7 @@ pub struct Narrow {
 }
 
 /// What `is:` can say of a pull request, and what each means.
-pub const IS: [(&str, &str); 14] = [
+pub const IS: [(&str, &str); 15] = [
     ("direct", "Asked of you by name"),
     ("return", "New since your review"),
     ("team", "Asked of a team you're on"),
@@ -260,6 +367,7 @@ pub const IS: [(&str, &str); 14] = [
     ("following", "In a repository you follow"),
     ("changed", "Changed since you looked"),
     ("bot", "Opened by a bot"),
+    ("stacked", "In a stack of pull requests"),
     ("failing", "Checks failing"),
     ("pending", "Checks running"),
     ("passing", "Checks passing"),
@@ -319,6 +427,7 @@ impl Narrow {
                         "author" | "from" => "author",
                         "label" => "label",
                         "topic" => "topic",
+                        "mark" => "mark",
                         "is" => "is",
                         _ => return None,
                     };
@@ -345,6 +454,7 @@ impl Narrow {
             "author" => same(&pull.author),
             "label" => pull.labels.iter().any(|label| same(&label.name)),
             "topic" => pull.topics.iter().any(|topic| same(topic)),
+            "mark" => item.mark.as_deref().is_some_and(same),
             "is" => match value {
                 "direct" => item.place == Place::Review(Waiting::Direct),
                 "return" => item.place == Place::Review(Waiting::Return),
@@ -356,6 +466,7 @@ impl Narrow {
                 "following" => item.place == Place::Following,
                 "changed" => !item.changes.is_empty(),
                 "bot" => pull.bot,
+                "stacked" => item.stack.is_some(),
                 "failing" => pull.checks == crate::Checks::Failing,
                 "pending" => pull.checks == crate::Checks::Pending,
                 "passing" => pull.checks == crate::Checks::Passing,
@@ -433,6 +544,7 @@ impl Lists {
                     "author" => vec![pull.author.clone()],
                     "label" => pull.labels.iter().map(|label| label.name.clone()).collect(),
                     "topic" => pull.topics.clone(),
+                    "mark" => item.mark.iter().cloned().collect(),
                     _ => vec![],
                 }
             })
@@ -559,7 +671,13 @@ mod tests {
         let mut bot = asked(2);
         bot.bot = true;
         let seen = HashMap::from([(asked(1).key(), Seen::of(&asked(1), false))]);
-        let lists = Lists::make_seen(vec![labelled, bot], &HashMap::new(), &seen, at("12:00"));
+        let lists = Lists::make_seen(
+            vec![labelled, bot],
+            &HashMap::new(),
+            &seen,
+            &HashMap::new(),
+            at("12:00"),
+        );
         let numbers = |pairs: &[(&str, &str)]| -> Vec<u64> {
             let narrow = Narrow {
                 only: only(pairs),
@@ -580,6 +698,69 @@ mod tests {
             "new to you counts as changed"
         );
         assert_eq!(lists.values("label"), ["bug"]);
+    }
+
+    fn on(number: u64, base: &str) -> crate::Pull {
+        let mut pull = asked(number);
+        pull.branch = format!("b{number}");
+        pull.base = base.to_string();
+        pull
+    }
+
+    #[test]
+    fn pull_requests_on_one_another_are_a_stack() {
+        use super::{Stack, stacks};
+        let pulls = vec![on(3, "b2"), on(1, "main"), on(2, "b1"), on(9, "main")];
+        let found = stacks(&pulls);
+        let stack = |number: u64| found.get(&on(number, "").key()).cloned();
+        let three = Stack {
+            numbers: vec![1, 2, 3],
+            position: 3,
+        };
+        assert_eq!(stack(3), Some(three.clone()));
+        assert_eq!(stack(1).map(|s| s.position), Some(1));
+        assert_eq!(stack(9), None, "on its own");
+        let forked = stacks(&[on(1, "main"), on(2, "b1"), on(4, "b1")]);
+        let four = &forked[&on(4, "").key()];
+        assert_eq!(
+            (four.numbers.clone(), four.position),
+            (vec![1, 4], 2),
+            "a branch off the stack"
+        );
+        let looped = stacks(&[on(1, "b2"), on(2, "b1")]);
+        assert_eq!(looped.len(), 2, "a loop of bases ends");
+        assert_eq!(three.describe(), "3 of 3 in a stack, on #2");
+        assert_eq!(stack(1).unwrap().describe(), "1 of 3 in a stack");
+    }
+
+    #[test]
+    fn a_mark_shows_on_its_row_and_narrows_the_lists() {
+        use super::{Narrow, mark_said};
+        let marks = HashMap::from([(asked(1).key(), "waiting-for-author".to_string())]);
+        let lists = Lists::make_seen(
+            vec![asked(1), asked(2)],
+            &HashMap::new(),
+            &HashMap::new(),
+            &marks,
+            at("12:00"),
+        );
+        assert_eq!(lists.review[0].mark.as_deref(), Some("waiting-for-author"));
+        let marked = Narrow::parse("mark:waiting-for-author");
+        let numbers: Vec<u64> = lists
+            .narrowed(&marked)
+            .rows()
+            .map(|item| item.pull.number)
+            .collect();
+        assert_eq!(numbers, [1]);
+        let unmarked = Narrow::parse("-mark:waiting-for-author");
+        let numbers: Vec<u64> = lists
+            .narrowed(&unmarked)
+            .rows()
+            .map(|item| item.pull.number)
+            .collect();
+        assert_eq!(numbers, [2]);
+        assert_eq!(mark_said("blocked"), "blocked");
+        assert_eq!(lists.values("mark"), ["waiting-for-author"]);
     }
 
     #[test]

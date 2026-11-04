@@ -57,6 +57,16 @@ The open pull requests in repositories you've chosen to follow through an Accoun
 request that concerns you is in the Review Queue or Your Pulls instead, wherever it is.
 _Avoid_: watching, subscribed (the Forge's own words, for its notifications)
 
+**Mark**:
+A word of your own on a pull request, such as "waiting for author", "blocked" or "needs testing", kept in Red Pen; the
+Forge never knows. Unlike a Snooze or a Dismiss, it hides nothing.
+_Avoid_: status (Red Pen's word for where a pull request stands), tag, label (the Forge's)
+
+**Stack**:
+Open pull requests built on one another: each one's base is the branch of the one below, down to the one that merges
+into the default branch.
+_Avoid_: chain, train
+
 **Snooze**:
 To hide a pull request from your lists until a time you pick. It comes back then, or sooner if anything new happens on
 it. Kept in Red Pen; the Forge never knows.
