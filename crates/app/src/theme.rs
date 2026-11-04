@@ -1,29 +1,16 @@
-//! The app's look. Colours and fonts live in `assets/theme.json`; views take them from `cx.theme()`.
+//! The app's appearance and text scaling, over Typecase's shared palette.
 
 use gpui_kit::{
     App, Global, Pixels, Window,
-    component::{Theme, ThemeMode, ThemeRegistry},
+    component::{Theme, ThemeMode},
 };
 use redpen_core::Appearance;
 
 use crate::settings;
 
-const THEMES: &str = include_str!("../assets/theme.json");
-const LIGHT: &str = "Red Pen Light";
-const DARK: &str = "Red Pen Dark";
-
-/// Makes the bundled themes the light and dark defaults.
+/// Installs the shared themes and remembers their base text sizes.
 pub fn init(cx: &mut App) {
-    let registry = ThemeRegistry::global_mut(cx);
-    registry
-        .load_themes_from_str(THEMES)
-        .expect("the bundled theme is valid");
-    let themes = registry.themes();
-    let (light, dark) = (themes[LIGHT].clone(), themes[DARK].clone());
-    Theme::update(cx, |theme| {
-        theme.light_theme = light;
-        theme.dark_theme = dark;
-    });
+    typecase::theme::init(cx);
     let theme = Theme::global(cx);
     let base = BaseSizes(theme.font_size, theme.mono_font_size);
     cx.set_global(base);
