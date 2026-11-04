@@ -97,6 +97,16 @@ pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Resu
     Ok(said)
 }
 
+/// Who `token` signs in as on `host`.
+pub fn viewer(host: &str, token: &str) -> anyhow::Result<String> {
+    let api = Api {
+        base: format!("https://{host}/api/v1"),
+        token,
+        agent: agent(),
+    };
+    Ok(api.get::<User>("/user")?.login)
+}
+
 pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
     let api = api(account, token);
     let viewer: User = api.get("/user")?;
@@ -116,6 +126,35 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
         }
     }
     let mut pulls = vec![];
+    // A followed repository's pull requests as its list gives them, without a call apiece: they ask nothing of you,
+    // so their reviews and checks can wait for a preview.
+    for repo in &account.follows {
+        let open: Vec<Detail> = match api.get(&format!("/repos/{repo}/pulls?state=open&limit=50")) {
+            Ok(open) => open,
+            Err(error) => {
+                tracing::warn!("{repo}: {error:#}");
+                continue;
+            }
+        };
+        for detail in open {
+            if found.contains_key(&format!("{repo}#{}", detail.number)) {
+                continue;
+            }
+            let none = Status {
+                state: String::new(),
+                total_count: 0,
+            };
+            pulls.push(into_pull(
+                account.id,
+                &viewer.login,
+                repo,
+                detail,
+                vec![],
+                none,
+                None,
+            ));
+        }
+    }
     for issue in found.into_values() {
         match pull(&api, account.id, &viewer.login, &issue) {
             Ok(pull) => pulls.push(pull),
@@ -252,6 +291,7 @@ fn into_pull(
         reviews,
         checks,
         conflicts: detail.mergeable == Some(false),
+        followed: false,
     }
 }
 

@@ -3,18 +3,29 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme, StyledExt as _, TitleBar, button::Button, h_flex, radio::RadioGroup,
-    switch::Switch, v_flex,
+    ActiveTheme, Sizable as _, StyledExt as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    radio::RadioGroup,
+    switch::Switch,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use redpen_core::{Appearance, Settings, step_text_scale};
+use redpen_core::{Appearance, Forge, Settings, TokenSource, repo_to_follow, step_text_scale};
 use rust_i18n::t;
 
 use crate::login_item;
 use crate::shortcuts::RunAction;
-use crate::{commands, theme};
+use crate::{commands, database, queue, theme};
+
+/// The Forges an Account can be on, in the order Settings offers them.
+const FORGES: [Forge; 3] = [Forge::GitHub, Forge::Forgejo, Forge::Gitea];
+
+/// How often Red Pen can refresh, in minutes.
+const REFRESH_MINUTES: [u32; 5] = [1, 3, 5, 10, 15];
 
 /// The settings, where they're kept, and the Settings window if it's open.
 struct Prefs {
@@ -87,6 +98,11 @@ fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     cx.refresh_windows();
 }
 
+/// Asks every Account again this often.
+pub fn set_refresh_minutes(minutes: u32, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.refresh_minutes = minutes);
+}
+
 pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.appearance = appearance);
 }
@@ -111,10 +127,10 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
-    let bounds = Bounds::centered(None, size(px(480.), px(390.)), cx);
+    let bounds = Bounds::centered(None, size(px(600.), px(760.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        is_resizable: false,
+        window_min_size: Some(size(px(480.), px(400.))),
         is_minimizable: false,
         titlebar: Some(TitlebarOptions {
             title: Some(t!("%{app} Settings", app = "Red Pen").into_owned().into()),
@@ -138,13 +154,351 @@ pub fn open(cx: &mut App) {
 
 pub struct SettingsView {
     focus: FocusHandle,
+    /// Adding an Account: which Forge, its host, and the token.
+    forge: usize,
+    host: Entity<InputState>,
+    token: Entity<InputState>,
+    /// What became of the last thing tried: an Account added, or why it wasn't.
+    said: Option<(bool, String)>,
+    checking: bool,
+    /// Following a repository, and through which Account.
+    repo: Entity<InputState>,
+    follow_through: usize,
+    hotkey: Entity<InputState>,
+    _inputs: Vec<Subscription>,
 }
 
 impl SettingsView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self { focus }
+        let host = cx.new(|cx| InputState::new(window, cx).placeholder("github.com"));
+        let token = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("A personal access token").into_owned())
+                .masked(true)
+        });
+        let repo = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
+        });
+        let shortcut = current(cx).hotkey;
+        let hotkey = cx.new(|cx| InputState::new(window, cx).default_value(shortcut));
+        let inputs = vec![
+            cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_account(window, cx);
+                }
+            }),
+            cx.subscribe_in(&repo, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.follow(window, cx);
+                }
+            }),
+            cx.subscribe_in(
+                &hotkey,
+                window,
+                |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let shortcut = state.read(cx).value().trim().to_string();
+                        if !shortcut.is_empty() {
+                            change(window, cx, |settings| settings.hotkey = shortcut);
+                            this.said = Some((
+                                true,
+                                t!("The new shortcut works from the next time Red Pen opens.")
+                                    .into_owned(),
+                            ));
+                            cx.notify();
+                        }
+                    }
+                },
+            ),
+        ];
+        Self {
+            focus,
+            forge: 0,
+            host,
+            token,
+            said: None,
+            checking: false,
+            repo,
+            follow_through: 0,
+            hotkey,
+            _inputs: inputs,
+        }
+    }
+
+    fn say(&mut self, worked: bool, what: String, cx: &mut Context<Self>) {
+        self.said = Some((worked, what));
+        cx.notify();
+    }
+
+    /// Checks the token pasted in by asking the Forge who it is, keeps it in the Keychain, and adds the Account.
+    fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        let forge = FORGES[self.forge];
+        let typed = self.host.read(cx).value().trim().to_lowercase();
+        let host = match (typed.as_str(), forge) {
+            ("", Forge::GitHub) => "github.com".to_string(),
+            ("", _) => {
+                return self.say(
+                    false,
+                    t!("Say which host it's on, like git.example.com.").into_owned(),
+                    cx,
+                );
+            }
+            (host, _) => host
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string(),
+        };
+        let token = self.token.read(cx).value().trim().to_string();
+        if token.is_empty() {
+            return self.say(false, t!("Paste a token first.").into_owned(), cx);
+        }
+        self.checking = true;
+        self.say(
+            true,
+            t!("Checking the token with %{host}…", host = host).into_owned(),
+            cx,
+        );
+        let task = cx.background_spawn(async move {
+            let login = redpen_forges::viewer(forge, &host, &token)?;
+            redpen_forges::token::save(&host, &login, &token)?;
+            anyhow::Ok((host, login))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.checking = false;
+                match checked {
+                    Ok((host, login)) => {
+                        database::add_account(forge, &host, &login, TokenSource::Keychain, cx);
+                        this.token
+                            .update(cx, |token, cx| token.set_value("", window, cx));
+                        this.say(
+                            true,
+                            t!("Added %{login} on %{host}.", login = login, host = host)
+                                .into_owned(),
+                            cx,
+                        );
+                        queue::refresh(cx);
+                    }
+                    Err(error) => this.say(false, format!("{error:#}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Adds the GitHub account `gh` is signed in to, using its token rather than one of Red Pen's own.
+    fn use_gh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.say(true, t!("Asking gh…").into_owned(), cx);
+        let task = cx.background_spawn(async move {
+            let token = redpen_forges::token::gh("github.com")?;
+            redpen_forges::github_viewer("github.com", &token)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let login = task.await;
+            let _ = this.update_in(cx, |this, _, cx| match login {
+                Ok(login) => {
+                    database::add_account(Forge::GitHub, "github.com", &login, TokenSource::Gh, cx);
+                    this.say(
+                        true,
+                        t!("Added %{login} on github.com, through gh.", login = login).into_owned(),
+                        cx,
+                    );
+                    queue::refresh(cx);
+                }
+                Err(error) => this.say(false, format!("{error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Follows the repository typed in: through the Account on its host, if it's an address, or the one chosen.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = database::accounts(cx);
+        let typed = self.repo.read(cx).value().to_string();
+        let Some((host, repo)) = repo_to_follow(&typed) else {
+            return self.say(
+                false,
+                t!("That isn't owner/name, or a repository's address.").into_owned(),
+                cx,
+            );
+        };
+        let account = match &host {
+            Some(host) => accounts.iter().find(|account| account.host == *host),
+            None => accounts.get(self.follow_through).or(accounts.first()),
+        };
+        let Some(account) = account else {
+            return self.say(
+                false,
+                match host {
+                    Some(host) => t!(
+                        "There's no account on %{host} to follow it through.",
+                        host = host
+                    )
+                    .into_owned(),
+                    None => t!("Add an account first.").into_owned(),
+                },
+                cx,
+            );
+        };
+        database::follow(account.id, &repo, cx);
+        self.repo
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.say(true, t!("Following %{repo}.", repo = repo).into_owned(), cx);
+        queue::refresh(cx);
+    }
+
+    fn accounts_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let accounts = database::accounts(cx);
+        let has_gh = accounts
+            .iter()
+            .any(|account| account.token == TokenSource::Gh);
+        let muted = theme.muted_foreground;
+        v_flex()
+            .gap_3()
+            .child(v_flex().gap_1().children(accounts.iter().map(|account| {
+                let id = account.id;
+                let how = match account.token {
+                    TokenSource::Gh => t!("through gh"),
+                    TokenSource::Keychain => t!("token in the Keychain"),
+                };
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(format!("{} @ {}", account.login, account.host)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(format!("{} · {how}", account.forge.name())),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("remove-{id}")))
+                            .ghost()
+                            .small()
+                            .label(t!("Remove").into_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                database::remove_account(id, cx);
+                                queue::refresh(cx);
+                                cx.notify();
+                            })),
+                    )
+            })))
+            .when(accounts.is_empty(), |this| {
+                this.child(div().text_sm().text_color(muted).child(t!("No accounts yet.").into_owned()))
+            })
+            .child(
+                RadioGroup::horizontal("forge")
+                    .children(FORGES.map(|forge| forge.name()))
+                    .selected_index(Some(self.forge))
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.forge = *ix;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(170.)).child(Input::new(&self.host)))
+                    .child(div().flex_1().child(Input::new(&self.token)))
+                    .child(
+                        Button::new("add-account")
+                            .primary()
+                            .label(t!("Add").into_owned())
+                            .loading(self.checking)
+                            .on_click(cx.listener(|this, _, window, cx| this.add_account(window, cx))),
+                    ),
+            )
+            .child(div().text_xs().text_color(muted).child(
+                t!("A read-only token is enough to see pull requests; merging from Red Pen needs one that can write.")
+                    .into_owned(),
+            ))
+            .when(!has_gh, |this| {
+                this.child(
+                    Button::new("use-gh")
+                        .outline()
+                        .label(t!("Use gh's GitHub account").into_owned())
+                        .on_click(cx.listener(|this, _, window, cx| this.use_gh(window, cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn following_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let accounts = database::accounts(cx);
+        let several = accounts.len() > 1;
+        let follows: Vec<(i64, String, String)> = accounts
+            .iter()
+            .flat_map(|account| {
+                account.follows.iter().map(|repo| {
+                    (
+                        account.id,
+                        repo.clone(),
+                        format!("{} @ {}", account.login, account.host),
+                    )
+                })
+            })
+            .collect();
+        v_flex()
+            .gap_3()
+            .child(div().text_xs().text_color(muted).child(
+                t!("Open pull requests in these show under Following, even when they ask nothing of you.").into_owned(),
+            ))
+            .child(v_flex().gap_1().children(follows.into_iter().map(|(account, repo, through)| {
+                let id = SharedString::from(format!("unfollow-{account}-{repo}"));
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(repo.clone()))
+                    .when(several, |row| row.child(div().text_sm().text_color(muted).child(through)))
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .small()
+                            .label(t!("Unfollow").into_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                database::unfollow(account, &repo, cx);
+                                queue::refresh(cx);
+                                cx.notify();
+                            })),
+                    )
+            })))
+            .when(several, |this| {
+                this.child(
+                    RadioGroup::horizontal("follow-through")
+                        .children(accounts.iter().map(|account| format!("{} @ {}", account.login, account.host)))
+                        .selected_index(Some(self.follow_through))
+                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                            this.follow_through = *ix;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.repo)))
+                    .child(
+                        Button::new("follow")
+                            .outline()
+                            .label(t!("Follow").into_owned())
+                            .on_click(cx.listener(|this, _, window, cx| this.follow(window, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 }
 
@@ -169,6 +523,14 @@ impl Render for SettingsView {
         let settings = current(cx);
         let appearance = settings.appearance;
         let chosen = Appearance::ALL.iter().position(|a| *a == appearance);
+        let every = REFRESH_MINUTES
+            .iter()
+            .position(|minutes| *minutes == settings.refresh_minutes);
+        let said = self.said.clone();
+        let (danger, muted) = (theme.danger, theme.muted_foreground);
+        let accounts = self.accounts_section(cx);
+        let following = self.following_section(cx);
+        let theme = cx.theme();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -181,9 +543,41 @@ impl Render for SettingsView {
             .child(TitleBar::new().child(t!("Settings").into_owned()))
             .child(
                 v_flex()
+                    .id("settings")
                     .flex_1()
+                    .overflow_y_scroll()
                     .p_6()
                     .gap_6()
+                    .when_some(said, |this, (worked, said)| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .text_color(if worked { muted } else { danger })
+                                .child(said),
+                        )
+                    })
+                    .child(section(t!("Accounts"), accounts))
+                    .child(section(t!("Following"), following))
+                    .child(section(
+                        t!("Refresh Every"),
+                        RadioGroup::horizontal("refresh")
+                            .children(REFRESH_MINUTES.map(|minutes| {
+                                t!("%{minutes} min", minutes = minutes).into_owned()
+                            }))
+                            .selected_index(every)
+                            .on_click(|ix, window, cx| {
+                                set_refresh_minutes(REFRESH_MINUTES[*ix], window, cx);
+                            }),
+                    ))
+                    .child(section(
+                        t!("Shortcut to Bring Red Pen Forward"),
+                        v_flex().gap_1().child(Input::new(&self.hotkey)).child(
+                            div().text_xs().text_color(muted).child(
+                                t!("Like ctrl+alt+super+Space. Press Return to keep it.")
+                                    .into_owned(),
+                            ),
+                        ),
+                    ))
                     .child(section(
                         t!("Startup"),
                         v_flex()

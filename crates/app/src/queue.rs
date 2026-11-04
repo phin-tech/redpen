@@ -8,10 +8,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::{Account, Comment, Forge, Hold, Item, Lists, Pull, TokenSource};
 
-use crate::{database, menu_bar};
-
-/// How often every Account is asked again.
-const EVERY: Duration = Duration::from_secs(180);
+use crate::{database, menu_bar, settings};
 
 pub struct Queue {
     /// The latest from every Account; an Account that couldn't be reached keeps what it had.
@@ -63,7 +60,11 @@ pub fn init(cx: &mut App) {
     queue.update(cx, |queue, cx| queue.refresh(cx));
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(EVERY).await;
+            // As often as Settings says, read afresh each time round, so a change takes effect after the next.
+            let minutes = cx.update(|cx| settings::current(cx).refresh_minutes).max(1);
+            cx.background_executor()
+                .timer(Duration::from_secs(u64::from(minutes) * 60))
+                .await;
             queue.update(cx, |queue, cx| queue.refresh(cx));
         }
     })
@@ -79,6 +80,20 @@ enum Found {
     /// There were no Accounts, and `gh` is signed in to GitHub as this user.
     Gh(String),
     Pulls(Vec<(Account, anyhow::Result<Vec<Pull>>)>),
+}
+
+/// Asks every Account again now, as after Settings changes them.
+pub fn refresh(cx: &mut App) {
+    if let Some(queue) = get(cx) {
+        queue.update(cx, |queue, cx| {
+            queue.accounts = database::accounts(cx);
+            // Pull requests of Accounts that are gone go with them.
+            let ids: Vec<i64> = queue.accounts.iter().map(|account| account.id).collect();
+            queue.pulls.retain(|pull| ids.contains(&pull.account));
+            queue.rebuild(cx);
+            queue.refresh(cx);
+        });
+    }
 }
 
 impl Queue {
@@ -315,6 +330,7 @@ mod sample {
             reviews: vec![],
             checks: Checks::Passing,
             conflicts: false,
+            followed: false,
         }
     }
 

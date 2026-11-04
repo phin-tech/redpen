@@ -49,6 +49,24 @@ pub fn add_account(forge: Forge, host: &str, login: &str, token: TokenSource, cx
     });
 }
 
+pub fn remove_account(id: i64, cx: &App) {
+    with(cx, "account not removed", |database| {
+        database.remove_account(id)
+    });
+}
+
+pub fn follow(account: i64, repo: &str, cx: &App) {
+    with(cx, "not followed", |database| {
+        database.follow(account, repo)
+    });
+}
+
+pub fn unfollow(account: i64, repo: &str, cx: &App) {
+    with(cx, "not unfollowed", |database| {
+        database.unfollow(account, repo)
+    });
+}
+
 pub fn holds(cx: &App) -> HashMap<String, Hold> {
     with(cx, "no holds", Database::holds)
 }

@@ -11,14 +11,30 @@ use redpen_core::{Account, Comment, Forge, Pull};
 
 pub use github::viewer as github_viewer;
 
+/// Who `token` signs in as on `host`: how a token pasted into Settings is checked before it's kept.
+pub fn viewer(forge: Forge, host: &str, token: &str) -> anyhow::Result<String> {
+    match forge {
+        Forge::GitHub => github::viewer(host, token),
+        Forge::Forgejo | Forge::Gitea => gitea::viewer(host, token),
+    }
+}
+
 /// Every open pull request that might concern you on `account`: asked of you or a team, reviewed by you, or yours.
 /// Which list each goes in is `Pull::place`'s to say.
 pub fn fetch(account: &Account) -> anyhow::Result<Vec<Pull>> {
     let token = token::get(account)?;
-    match account.forge {
-        Forge::GitHub => github::fetch(account, &token),
-        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token),
+    let mut pulls = match account.forge {
+        Forge::GitHub => github::fetch(account, &token)?,
+        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token)?,
+    };
+    // However a pull request was found, it's in a followed repository if its repository is followed.
+    for pull in &mut pulls {
+        pull.followed = account
+            .follows
+            .iter()
+            .any(|repo| repo.eq_ignore_ascii_case(&pull.repo));
     }
+    Ok(pulls)
 }
 
 /// Everything said on `pull`, oldest first: replies, reviews and comments on lines.

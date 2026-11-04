@@ -697,6 +697,7 @@ mod tests {
             reviews: vec![],
             checks: Checks::Passing,
             conflicts: false,
+            followed: false,
         }
     }
 

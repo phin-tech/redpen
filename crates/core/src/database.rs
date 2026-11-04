@@ -28,6 +28,12 @@ const MIGRATIONS: &[&str] = &[
         since TEXT NOT NULL,
         place TEXT NOT NULL
     );",
+    // 2: the repositories each Account follows.
+    "CREATE TABLE follows (
+        account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        repo TEXT NOT NULL,
+        PRIMARY KEY (account, repo)
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -94,9 +100,43 @@ impl Database {
                 } else {
                     TokenSource::Keychain
                 },
+                follows: vec![],
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut accounts: Vec<Account> = rows.collect::<Result<_, _>>()?;
+        let mut follows = self
+            .connection
+            .prepare("SELECT repo FROM follows WHERE account = ?1 ORDER BY repo")?;
+        for account in &mut accounts {
+            account.follows = follows
+                .query_map(params![account.id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+        }
+        Ok(accounts)
+    }
+
+    /// Forgets an Account, and the repositories it follows.
+    pub fn remove_account(&self, id: i64) -> Result<(), DatabaseError> {
+        self.connection
+            .execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Follows `repo` (`owner/name`) through an Account.
+    pub fn follow(&self, account: i64, repo: &str) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO follows (account, repo) VALUES (?1, ?2)",
+            params![account, repo],
+        )?;
+        Ok(())
+    }
+
+    pub fn unfollow(&self, account: i64, repo: &str) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "DELETE FROM follows WHERE account = ?1 AND repo = ?2",
+            params![account, repo],
+        )?;
+        Ok(())
     }
 
     /// Adds an Account, or finds the one already there for the same user on the same host. Gives its id.
@@ -198,6 +238,31 @@ mod tests {
         let accounts = database.accounts().unwrap();
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].token, TokenSource::Gh);
+    }
+
+    #[test]
+    fn an_account_follows_repositories_until_it_is_removed() {
+        let database = Database::in_memory().unwrap();
+        let id = database
+            .add_account(
+                Forge::Forgejo,
+                "git.phin.tech",
+                "sam",
+                TokenSource::Keychain,
+            )
+            .unwrap();
+        database.follow(id, "sam/redpen").unwrap();
+        database.follow(id, "sam/redpen").unwrap();
+        database.follow(id, "sam/gpu-template").unwrap();
+        database.unfollow(id, "sam/gpu-template").unwrap();
+        assert_eq!(database.accounts().unwrap()[0].follows, ["sam/redpen"]);
+        database.remove_account(id).unwrap();
+        assert!(database.accounts().unwrap().is_empty());
+        let left: i64 = database
+            .connection
+            .query_row("SELECT count(*) FROM follows", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

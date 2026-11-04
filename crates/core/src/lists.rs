@@ -95,6 +95,7 @@ impl Item {
                 }
             }
             Place::Yours(Yours::Draft) => "draft".to_string(),
+            Place::Following => format!("from {}", self.pull.author),
         }
     }
 }
@@ -108,6 +109,8 @@ pub struct Lists {
     pub your_move: Vec<Item>,
     pub waiting: Vec<Item>,
     pub drafts: Vec<Item>,
+    /// In repositories you follow, asking nothing of you.
+    pub following: Vec<Item>,
     /// How many are Snoozed or Dismissed.
     pub held: usize,
 }
@@ -120,15 +123,17 @@ pub enum Section {
     YourMove,
     Waiting,
     Drafts,
+    Following,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::Review,
         Section::Team,
         Section::YourMove,
         Section::Waiting,
         Section::Drafts,
+        Section::Following,
     ];
 
     pub fn title(self) -> &'static str {
@@ -138,6 +143,7 @@ impl Section {
             Section::YourMove => "Your Move",
             Section::Waiting => "Waiting on Others",
             Section::Drafts => "Drafts",
+            Section::Following => "Following",
         }
     }
 }
@@ -167,6 +173,7 @@ impl Lists {
                 Place::Yours(Yours::YourMove(_)) => &mut lists.your_move,
                 Place::Yours(Yours::WaitingOnOthers) => &mut lists.waiting,
                 Place::Yours(Yours::Draft) => &mut lists.drafts,
+                Place::Following => &mut lists.following,
             };
             into.push(Item { pull, place });
         }
@@ -174,7 +181,12 @@ impl Lists {
         for list in [&mut lists.review, &mut lists.team] {
             list.sort_by_key(|item| item.pull.opened);
         }
-        for list in [&mut lists.your_move, &mut lists.waiting, &mut lists.drafts] {
+        for list in [
+            &mut lists.your_move,
+            &mut lists.waiting,
+            &mut lists.drafts,
+            &mut lists.following,
+        ] {
             list.sort_by_key(|item| std::cmp::Reverse(item.pull.activity));
         }
         lists
@@ -187,6 +199,7 @@ impl Lists {
             Section::YourMove => &self.your_move,
             Section::Waiting => &self.waiting,
             Section::Drafts => &self.drafts,
+            Section::Following => &self.following,
         }
     }
 

@@ -52,6 +52,11 @@ way.
 **Draft**:
 One of Your Pulls marked as a draft on GitHub. Drafts are kept apart, out of Your Move and Waiting on Others.
 
+**Following**:
+The open pull requests in repositories you've chosen to follow through an Account that ask nothing of you. A pull
+request that concerns you is in the Review Queue or Your Pulls instead, wherever it is.
+_Avoid_: watching, subscribed (the Forge's own words, for its notifications)
+
 **Snooze**:
 To hide a pull request from your lists until a time you pick. It comes back then, or sooner if anything new happens on
 it. Kept in Red Pen; the Forge never knows.

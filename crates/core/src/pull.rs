@@ -56,6 +56,8 @@ pub struct Account {
     /// Your user name there.
     pub login: String,
     pub token: TokenSource,
+    /// Repositories you follow through it, as `owner/name`.
+    pub follows: Vec<String>,
 }
 
 /// Someone asked to review a pull request.
@@ -123,6 +125,8 @@ pub struct Pull {
     pub reviews: Vec<Review>,
     pub checks: Checks,
     pub conflicts: bool,
+    /// In a repository you follow.
+    pub followed: bool,
 }
 
 impl Pull {
@@ -141,6 +145,11 @@ impl Pull {
 
     /// Which list it belongs in, if any.
     pub fn place(&self) -> Option<Place> {
+        self.concerns_you()
+            .or_else(|| self.followed.then_some(Place::Following))
+    }
+
+    fn concerns_you(&self) -> Option<Place> {
         if self.is_mine() {
             return Some(Place::Yours(self.yours()));
         }
@@ -217,6 +226,8 @@ impl Pull {
 pub enum Place {
     Review(Waiting),
     Yours(Yours),
+    /// In a repository you follow, asking nothing of you.
+    Following,
 }
 
 impl Place {
@@ -229,6 +240,7 @@ impl Place {
             Place::Yours(Yours::YourMove(_)) => "your-move",
             Place::Yours(Yours::WaitingOnOthers) => "waiting",
             Place::Yours(Yours::Draft) => "draft",
+            Place::Following => "following",
         }
     }
 }
@@ -330,6 +342,7 @@ pub(crate) mod tests {
             reviews: vec![],
             checks: Checks::Passing,
             conflicts: false,
+            followed: false,
         }
     }
 
@@ -403,6 +416,15 @@ pub(crate) mod tests {
     #[test]
     fn a_pull_that_asks_nothing_of_you_is_in_no_list() {
         assert_eq!(pull(1).place(), None);
+    }
+
+    #[test]
+    fn a_pull_in_a_repository_you_follow_is_following_unless_it_concerns_you() {
+        let mut followed = pull(1);
+        followed.followed = true;
+        assert_eq!(followed.place(), Some(Place::Following));
+        followed.requested = vec![Reviewer::User("me".to_string())];
+        assert_eq!(followed.place(), Some(Place::Review(Waiting::Direct)));
     }
 
     fn yours(number: u64) -> Pull {

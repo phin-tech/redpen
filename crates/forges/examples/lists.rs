@@ -16,6 +16,9 @@ fn main() -> anyhow::Result<()> {
         host,
         login,
         token: TokenSource::Gh,
+        follows: std::env::var("REDPEN_FOLLOW")
+            .map(|repo| vec![repo])
+            .unwrap_or_default(),
     };
     let lists = Lists::make(
         redpen_forges::fetch(&account)?,

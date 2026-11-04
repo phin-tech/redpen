@@ -37,8 +37,32 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// A repository as it's typed to follow: `owner/name`, or its web address, which says the host too.
+pub fn repo_to_follow(text: &str) -> Option<(Option<String>, String)> {
+    let text = text.trim().trim_end_matches('/').trim_end_matches(".git");
+    let (host, path) = match text.split_once("://") {
+        Some((_, rest)) => {
+            let (host, path) = rest.split_once('/')?;
+            (Some(host.to_lowercase()), path)
+        }
+        None => (None, text),
+    };
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let fine = |part: &str| {
+        part.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    // A bare `owner/name` is only that; an address can go on to a pull request or a file.
+    if (host.is_none() && parts.next().is_some()) || !fine(owner) || !fine(name) {
+        return None;
+    }
+    Some((host, format!("{owner}/{name}")))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::repo_to_follow;
     use super::{link_target, path_from_file_url};
     use std::path::PathBuf;
 
@@ -66,5 +90,30 @@ mod tests {
         assert_eq!(link_target("myapp://", "myapp"), None);
         assert_eq!(link_target("other://new", "myapp"), None);
         assert_eq!(link_target("myappx://new", "myapp"), None);
+    }
+
+    #[test]
+    fn a_repository_to_follow_is_owner_and_name_or_its_address() {
+        assert_eq!(
+            repo_to_follow(" zed-industries/zed "),
+            Some((None, "zed-industries/zed".to_string()))
+        );
+        assert_eq!(
+            repo_to_follow("https://git.phin.tech/sam/gpu-template/pulls/3"),
+            Some((
+                Some("git.phin.tech".to_string()),
+                "sam/gpu-template".to_string()
+            ))
+        );
+        assert_eq!(
+            repo_to_follow("https://github.com/phin-tech/redpen.git"),
+            Some((
+                Some("github.com".to_string()),
+                "phin-tech/redpen".to_string()
+            ))
+        );
+        assert_eq!(repo_to_follow("redpen"), None);
+        assert_eq!(repo_to_follow("a/b/c"), None);
+        assert_eq!(repo_to_follow("a b/c"), None);
     }
 }

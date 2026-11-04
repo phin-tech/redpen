@@ -40,6 +40,8 @@ pub struct Settings {
     pub text_scale: f32,
     /// The shortcut that brings the app forward from any app, as `global-hotkey` reads it: `ctrl+alt+super+Space`.
     pub hotkey: String,
+    /// How often every Account is asked again, in minutes.
+    pub refresh_minutes: u32,
 }
 
 impl Default for Settings {
@@ -48,6 +50,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             text_scale: 1.0,
             hotkey: "ctrl+alt+super+Space".to_string(),
+            refresh_minutes: 3,
         }
     }
 }
@@ -109,6 +112,7 @@ mod tests {
             appearance: Appearance::Dark,
             text_scale: 1.3,
             hotkey: "ctrl+alt+super+KeyN".to_string(),
+            refresh_minutes: 10,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -120,12 +124,14 @@ mod tests {
             appearance: Appearance::System,
             text_scale: 1.0,
             hotkey: "ctrl+alt+super+Space".to_string(),
+            refresh_minutes: 3,
         };
         let text = toml::to_string(&settings).unwrap();
         insta::assert_snapshot!(text, @r#"
         appearance = "system"
         text_scale = 1.0
         hotkey = "ctrl+alt+super+Space"
+        refresh_minutes = 3
         "#);
     }
 

@@ -11,7 +11,7 @@ mod settings;
 mod state;
 
 pub use files::write_atomically;
-pub use links::{link_target, path_from_file_url};
+pub use links::{link_target, path_from_file_url, repo_to_follow};
 pub use lists::{Hold, Item, Lists, Section, SnoozeFor};
 pub use locale::best_locale;
 pub use pull::{

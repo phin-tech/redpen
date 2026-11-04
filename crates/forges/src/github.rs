@@ -9,13 +9,23 @@ use serde_json::json;
 
 use crate::{agent, latest};
 
-const QUERY: &str = r#"
+const SEARCHES: &str = r#"
 query($requested: String!, $reviewed: String!, $mine: String!) {
   viewer { login }
   requested: search(query: $requested, type: ISSUE, first: 50) { nodes { ...pull } }
   reviewed: search(query: $reviewed, type: ISSUE, first: 50) { nodes { ...pull } }
   mine: search(query: $mine, type: ISSUE, first: 50) { nodes { ...pull } }
 }
+"#;
+
+/// Followed repositories, asked apart, so a busy one that's slow to answer can't take the rest with it.
+const FOLLOWED: &str = r#"
+query($followed: String!) {
+  followed: search(query: $followed, type: ISSUE, first: 30) { nodes { ...pull } }
+}
+"#;
+
+const FRAGMENT: &str = r#"
 fragment pull on PullRequest {
   number title body url isDraft createdAt headRefName headRefOid mergeable
   repository { nameWithOwner }
@@ -74,14 +84,39 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
     let data: Data = ask(
         &account.host,
         token,
-        QUERY,
+        &format!("{SEARCHES}{FRAGMENT}"),
         json!({
             "requested": format!("{OPEN} review-requested:@me"),
             "reviewed": format!("{OPEN} reviewed-by:@me -author:@me"),
             "mine": format!("{OPEN} author:@me"),
         }),
     )?;
-    Ok(data.pulls(account.id))
+    let viewer = data.viewer.login.clone();
+    let mut pulls = data.pulls(account.id);
+    if !account.follows.is_empty() {
+        // Several `repo:` qualifiers find pull requests in any of them.
+        let repos: Vec<String> = account
+            .follows
+            .iter()
+            .map(|repo| format!("repo:{repo}"))
+            .collect();
+        let followed: anyhow::Result<Followed> = ask(
+            &account.host,
+            token,
+            &format!("{FOLLOWED}{FRAGMENT}"),
+            json!({ "followed": format!("{OPEN} {}", repos.join(" ")) }),
+        );
+        match followed {
+            Ok(followed) => pulls.extend(
+                followed
+                    .followed
+                    .into_pulls()
+                    .map(|node| node.into_pull(account.id, &viewer)),
+            ),
+            Err(error) => tracing::warn!("followed repositories: {error:#}"),
+        }
+    }
+    Ok(pulls)
 }
 
 const CONVERSATION: &str = r#"
@@ -232,17 +267,17 @@ struct Data {
     mine: Search,
 }
 
+#[derive(Deserialize)]
+struct Followed {
+    followed: Search,
+}
+
 impl Data {
     fn pulls(self, account: i64) -> Vec<Pull> {
         let viewer = self.viewer.login;
         [self.requested, self.reviewed, self.mine]
             .into_iter()
-            .flat_map(|search| search.nodes)
-            // A search can turn up an issue, which has none of a pull request's fields.
-            .filter_map(|node| match node {
-                Found::Pull(node) => Some(*node),
-                Found::Other(_) => None,
-            })
+            .flat_map(Search::into_pulls)
             .map(|node| node.into_pull(account, &viewer))
             .collect()
     }
@@ -251,6 +286,16 @@ impl Data {
 #[derive(Deserialize)]
 struct Search {
     nodes: Vec<Found>,
+}
+
+impl Search {
+    /// Its pull requests: a search can turn up an issue, which has none of a pull request's fields.
+    fn into_pulls(self) -> impl Iterator<Item = Node> {
+        self.nodes.into_iter().filter_map(|node| match node {
+            Found::Pull(node) => Some(*node),
+            Found::Other(_) => None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -458,6 +503,7 @@ impl Node {
             reviews,
             checks,
             conflicts: self.mergeable == "CONFLICTING",
+            followed: false,
         }
     }
 }
