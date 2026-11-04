@@ -107,7 +107,7 @@ pub fn viewer(host: &str, token: &str) -> anyhow::Result<String> {
     Ok(api.get::<User>("/user")?.login)
 }
 
-pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
+pub fn fetch(account: &Account, token: &str, known: &[Pull]) -> anyhow::Result<Vec<Pull>> {
     let api = api(account, token);
     let viewer: User = api.get("/user")?;
     // By `owner/name#number`, so a pull request two searches find is asked about once.
@@ -156,6 +156,15 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
         }
     }
     for issue in found.into_values() {
+        let before = known.iter().find(|pull| {
+            pull.account == account.id
+                && pull.repo == issue.repository.full_name
+                && pull.number == issue.number
+        });
+        if let Some(before) = before.filter(|before| unchanged(before, &issue)) {
+            pulls.push(checked_again(&api, before.clone()));
+            continue;
+        }
         match pull(&api, account.id, &viewer.login, &issue) {
             Ok(pull) => pulls.push(pull),
             Err(error) => {
@@ -164,6 +173,38 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
         }
     }
     Ok(pulls)
+}
+
+/// Whether nothing's happened on a pull request since it was last fetched: its commits, reviews and replies all
+/// move its `updated_at`, which `activity` takes in.
+fn unchanged(before: &Pull, issue: &Issue) -> bool {
+    issue.updated_at <= before.activity
+}
+
+/// A pull request that hasn't changed, with its checks asked about again unless they'd finished: a run finishing
+/// doesn't move `updated_at`.
+fn checked_again(api: &Api, mut pull: Pull) -> Pull {
+    if matches!(pull.checks, Checks::Passing | Checks::Failing) {
+        return pull;
+    }
+    let status: anyhow::Result<Status> = api.get(&format!(
+        "/repos/{}/commits/{}/status",
+        pull.repo, pull.head
+    ));
+    match status {
+        Ok(status) => pull.checks = checks(&status),
+        Err(error) => tracing::warn!("{}#{}: {error:#}", pull.repo, pull.number),
+    }
+    pull
+}
+
+fn checks(status: &Status) -> Checks {
+    match (status.total_count, status.state.as_str()) {
+        (0, _) => Checks::None,
+        (_, "success") => Checks::Passing,
+        (_, "failure" | "error") => Checks::Failing,
+        _ => Checks::Pending,
+    }
 }
 
 fn pull(api: &Api, account: i64, viewer: &str, issue: &Issue) -> anyhow::Result<Pull> {
@@ -257,12 +298,7 @@ fn into_pull(
                 None => Reviewer::Team(team.name),
             }),
     );
-    let checks = match (status.total_count, status.state.as_str()) {
-        (0, _) => Checks::None,
-        (_, "success") => Checks::Passing,
-        (_, "failure" | "error") => Checks::Failing,
-        _ => Checks::Pending,
-    };
+    let checks = checks(&status);
     let activity = latest(
         [detail.created_at, detail.updated_at]
             .into_iter()
@@ -303,6 +339,7 @@ struct User {
 #[derive(Deserialize)]
 struct Issue {
     number: u64,
+    updated_at: Timestamp,
     repository: IssueRepository,
 }
 
@@ -442,6 +479,39 @@ mod tests {
             ("Adds Forgejo.", "forgejo")
         );
         assert_eq!(pull.activity.to_string(), "2026-11-04T12:00:00Z");
+    }
+
+    #[test]
+    fn a_pull_request_is_unchanged_until_it_is_updated() {
+        let issue: super::Issue = serde_json::from_str(
+            r#"{"number": 4, "updated_at": "2026-11-04T12:00:00Z", "repository": {"full_name": "sam/redpen"}}"#,
+        )
+        .unwrap();
+        let mut before = redpen_core::Pull {
+            account: 2,
+            viewer: "me".to_string(),
+            repo: "sam/redpen".to_string(),
+            number: 4,
+            title: String::new(),
+            body: String::new(),
+            branch: String::new(),
+            url: String::new(),
+            author: "ana".to_string(),
+            draft: false,
+            opened: "2026-11-03T09:00:00Z".parse().unwrap(),
+            activity: "2026-11-04T12:00:00Z".parse().unwrap(),
+            head: "def".to_string(),
+            last_commit_at: None,
+            last_reply: None,
+            requested: vec![],
+            reviews: vec![],
+            checks: Checks::Passing,
+            conflicts: false,
+            followed: false,
+        };
+        assert!(super::unchanged(&before, &issue));
+        before.activity = "2026-11-04T11:00:00Z".parse().unwrap();
+        assert!(!super::unchanged(&before, &issue));
     }
 
     #[test]

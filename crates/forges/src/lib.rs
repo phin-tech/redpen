@@ -20,12 +20,13 @@ pub fn viewer(forge: Forge, host: &str, token: &str) -> anyhow::Result<String> {
 }
 
 /// Every open pull request that might concern you on `account`: asked of you or a team, reviewed by you, or yours.
-/// Which list each goes in is `Pull::place`'s to say.
-pub fn fetch(account: &Account) -> anyhow::Result<Vec<Pull>> {
+/// Which list each goes in is `Pull::place`'s to say. `known` is what was fetched last time, which a Forge that
+/// takes a call per pull request uses in place of asking again about one that hasn't changed.
+pub fn fetch(account: &Account, known: &[Pull]) -> anyhow::Result<Vec<Pull>> {
     let token = token::get(account)?;
     let mut pulls = match account.forge {
         Forge::GitHub => github::fetch(account, &token)?,
-        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token)?,
+        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token, known)?,
     };
     // However a pull request was found, it's in a followed repository if its repository is followed.
     for pull in &mut pulls {

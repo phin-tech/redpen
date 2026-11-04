@@ -39,7 +39,12 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     let queue = cx.new(|cx| Queue {
-        pulls: vec![],
+        // What was fetched last time, shown at once while it's asked for again.
+        pulls: if showing_sample() {
+            vec![]
+        } else {
+            database::cached_pulls(cx)
+        },
         lists: Lists::default(),
         accounts: database::accounts(cx),
         errors: vec![],
@@ -104,6 +109,7 @@ impl Queue {
         self.refreshing = true;
         cx.notify();
         let accounts = database::accounts(cx);
+        let known = self.pulls.clone();
         let task = cx.background_spawn(async move {
             if accounts.is_empty() {
                 let login = redpen_forges::token::gh("github.com")
@@ -117,7 +123,7 @@ impl Queue {
                 accounts
                     .into_iter()
                     .map(|account| {
-                        let pulls = redpen_forges::fetch(&account);
+                        let pulls = redpen_forges::fetch(&account, &known);
                         (account, pulls)
                     })
                     .collect(),
@@ -153,6 +159,7 @@ impl Queue {
             match result {
                 Ok(pulls) => {
                     self.pulls.retain(|pull| pull.account != account.id);
+                    database::cache_pulls(account.id, &pulls, cx);
                     self.pulls.extend(pulls);
                 }
                 Err(error) => {
@@ -219,6 +226,12 @@ impl Queue {
             cx.notify();
             return;
         }
+        if let Some(comments) = database::conversation(&key, activity, cx) {
+            self.conversations
+                .insert(key, (activity, Talk::Loaded(comments)));
+            cx.notify();
+            return;
+        }
         let Some(account) = self
             .accounts
             .iter()
@@ -234,7 +247,10 @@ impl Queue {
         let task = cx.background_spawn(async move { redpen_forges::conversation(&account, &pull) });
         cx.spawn(async move |this, cx| {
             let talk = match task.await {
-                Ok(comments) => Talk::Loaded(comments),
+                Ok(comments) => {
+                    cx.update(|cx| database::cache_conversation(&key, activity, &comments, cx));
+                    Talk::Loaded(comments)
+                }
                 Err(error) => Talk::Failed(format!("{error:#}")),
             };
             let _ = this.update(cx, |queue, cx| {

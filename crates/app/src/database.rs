@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use gpui_kit::*;
+use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
-use redpen_core::{Account, Forge, Hold, TokenSource};
+use redpen_core::{Account, Comment, Forge, Hold, Pull, TokenSource};
 
 use crate::{queue, settings};
 
@@ -64,6 +65,28 @@ pub fn follow(account: i64, repo: &str, cx: &App) {
 pub fn unfollow(account: i64, repo: &str, cx: &App) {
     with(cx, "not unfollowed", |database| {
         database.unfollow(account, repo)
+    });
+}
+
+pub fn cached_pulls(cx: &App) -> Vec<Pull> {
+    with(cx, "nothing cached", Database::cached_pulls)
+}
+
+pub fn cache_pulls(account: i64, pulls: &[Pull], cx: &App) {
+    with(cx, "pull requests not cached", |database| {
+        database.cache_pulls(account, pulls)
+    });
+}
+
+pub fn conversation(key: &str, activity: Timestamp, cx: &App) -> Option<Vec<Comment>> {
+    with(cx, "no cached conversation", |database| {
+        database.conversation(key, activity)
+    })
+}
+
+pub fn cache_conversation(key: &str, activity: Timestamp, comments: &[Comment], cx: &App) {
+    with(cx, "conversation not cached", |database| {
+        database.cache_conversation(key, activity, comments)
     });
 }
 

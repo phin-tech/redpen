@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use crate::{Account, Forge, Hold, TokenSource};
+use crate::{Account, Comment, Forge, Hold, Pull, TokenSource};
 
 /// The schema, a step at a time. Only ever add to the end: a released step has run on someone's data.
 const MIGRATIONS: &[&str] = &[
@@ -33,6 +33,18 @@ const MIGRATIONS: &[&str] = &[
         account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
         repo TEXT NOT NULL,
         PRIMARY KEY (account, repo)
+    );",
+    // 3: the last of each Account's pull requests and what's been said on them, so a launch shows them at once
+    // and an unchanged pull request needn't be asked about again.
+    "CREATE TABLE pulls (
+        key TEXT PRIMARY KEY,
+        account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        pull TEXT NOT NULL
+    );
+    CREATE TABLE conversations (
+        key TEXT PRIMARY KEY,
+        activity TEXT NOT NULL,
+        comments TEXT NOT NULL
     );",
 ];
 
@@ -169,6 +181,68 @@ impl Database {
         Ok(self.connection.last_insert_rowid())
     }
 
+    /// Every Account's pull requests as they were last fetched. One that no longer reads is left out.
+    pub fn cached_pulls(&self) -> Result<Vec<Pull>, DatabaseError> {
+        let mut statement = self.connection.prepare("SELECT pull FROM pulls")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut pulls = vec![];
+        for json in rows {
+            if let Ok(pull) = serde_json::from_str(&json?) {
+                pulls.push(pull);
+            }
+        }
+        Ok(pulls)
+    }
+
+    /// Keeps `pulls` as all of `account`'s, in place of what was kept before.
+    pub fn cache_pulls(&self, account: i64, pulls: &[Pull]) -> Result<(), DatabaseError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute("DELETE FROM pulls WHERE account = ?1", params![account])?;
+        for pull in pulls {
+            let json = serde_json::to_string(pull).unwrap_or_default();
+            transaction.execute(
+                "INSERT OR REPLACE INTO pulls (key, account, pull) VALUES (?1, ?2, ?3)",
+                params![pull.key(), account, json],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// What was said on the pull request `key` names, if it was kept as of `activity`.
+    pub fn conversation(
+        &self,
+        key: &str,
+        activity: Timestamp,
+    ) -> Result<Option<Vec<Comment>>, DatabaseError> {
+        let found: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT comments FROM conversations WHERE key = ?1 AND activity = ?2",
+                params![key, activity.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    pub fn cache_conversation(
+        &self,
+        key: &str,
+        activity: Timestamp,
+        comments: &[Comment],
+    ) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO conversations (key, activity, comments) VALUES (?1, ?2, ?3)",
+            params![
+                key,
+                activity.to_string(),
+                serde_json::to_string(comments).unwrap_or_default()
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn holds(&self) -> Result<HashMap<String, Hold>, DatabaseError> {
         let mut statement = self
             .connection
@@ -209,11 +283,19 @@ impl Database {
         Ok(())
     }
 
-    /// Forgets the holds on pull requests no longer open, the ones not in `open`.
+    /// Forgets the holds and conversations of pull requests no longer open, the ones not in `open`.
     pub fn forget_holds_except(&self, open: &[String]) -> Result<(), DatabaseError> {
         let holds = self.holds()?;
         for pull in holds.keys().filter(|pull| !open.contains(pull)) {
             self.release(pull)?;
+        }
+        let mut statement = self.connection.prepare("SELECT key FROM conversations")?;
+        let kept: Vec<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for key in kept.iter().filter(|key| !open.contains(key)) {
+            self.connection
+                .execute("DELETE FROM conversations WHERE key = ?1", params![key])?;
         }
         Ok(())
     }
@@ -263,6 +345,44 @@ mod tests {
             .query_row("SELECT count(*) FROM follows", [], |row| row.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn pulls_and_conversations_are_kept_until_they_close() {
+        let database = Database::in_memory().unwrap();
+        let id = database
+            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
+            .unwrap();
+        let mut pull = crate::pull::tests::pull(1);
+        pull.account = id;
+        database.cache_pulls(id, &[pull.clone()]).unwrap();
+        assert_eq!(database.cached_pulls().unwrap(), [pull.clone()]);
+        let said = vec![crate::Comment {
+            author: "ana".to_string(),
+            at: pull.activity,
+            body: "Looks good".to_string(),
+            kind: crate::CommentKind::Reply,
+        }];
+        database
+            .cache_conversation(&pull.key(), pull.activity, &said)
+            .unwrap();
+        assert_eq!(
+            database.conversation(&pull.key(), pull.activity).unwrap(),
+            Some(said)
+        );
+        let later = pull.activity + jiff::SignedDuration::from_secs(60);
+        assert_eq!(
+            database.conversation(&pull.key(), later).unwrap(),
+            None,
+            "stale after news"
+        );
+        database.forget_holds_except(&[]).unwrap();
+        assert_eq!(
+            database.conversation(&pull.key(), pull.activity).unwrap(),
+            None
+        );
+        database.cache_pulls(id, &[]).unwrap();
+        assert!(database.cached_pulls().unwrap().is_empty());
     }
 
     #[test]

@@ -61,14 +61,14 @@ pub struct Account {
 }
 
 /// Someone asked to review a pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reviewer {
     User(String),
     /// A team, as `org/slug`.
     Team(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     Approved,
     ChangesRequested,
@@ -76,7 +76,7 @@ pub enum Verdict {
 }
 
 /// Someone's latest review.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
     pub author: String,
     pub verdict: Verdict,
@@ -86,7 +86,7 @@ pub struct Review {
 }
 
 /// The combined state of a pull request's checks on its head commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Checks {
     #[default]
     None,
@@ -96,7 +96,7 @@ pub enum Checks {
 }
 
 /// One open pull request, as one Account sees it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pull {
     pub account: i64,
     /// The Account's own login: who "you" are for this pull request.
@@ -284,7 +284,7 @@ impl Move {
 }
 
 /// One thing said on a pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub author: String,
     pub at: Timestamp,
@@ -293,7 +293,7 @@ pub struct Comment {
     pub kind: CommentKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommentKind {
     /// A reply in the conversation.
     Reply,
