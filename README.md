@@ -26,10 +26,23 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `Space` | show or hide the preview beside the lists |
 | `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
 | `f` | show the pull request over the whole window |
+| `b` | show or hide bots' comments in the conversation |
 | `J` `K` | next, previous pull request, even in the preview |
 | `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
 | `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `is:`, or words |
 | `r` | refresh |
 | `q` or `⎋` | step out of the preview or sheet, or hide |
+
+## For agents
+
+Red Pen answers the Model Context Protocol from its own binary, reading what it keeps (so it works with Red Pen
+closed, as fresh as its last refresh). For Claude Code:
+
+```sh
+claude mcp add redpen -- "/Applications/Red Pen.app/Contents/MacOS/Red Pen" mcp
+```
+
+Its tools are `review_queue`, `your_pulls`, `following`, `changed` (what's new since you last looked) and
+`pull_request` (one in full, with its conversation). The list tools take a `filter` written as in the filter bar.
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for building, checking and releasing.

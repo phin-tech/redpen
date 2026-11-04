@@ -6525,6 +6525,7 @@ dependencies = [
  "objc2-service-management",
  "redpen-core",
  "redpen-forges",
+ "redpen-mcp",
  "rust-i18n",
  "sys-locale",
  "toml 1.2.0+spec-1.1.0",
@@ -6560,6 +6561,15 @@ dependencies = [
  "serde_json",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "redpen-mcp"
+version = "0.2.0"
+dependencies = [
+ "jiff",
+ "redpen-core",
+ "serde_json",
 ]
 
 [[package]]

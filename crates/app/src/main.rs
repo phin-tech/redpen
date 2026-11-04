@@ -27,6 +27,10 @@ use gpui_kit::assets::AllAssets;
 rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() {
+    // `"Red Pen" mcp`: the lists for agents, on stdin and stdout, with no window.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        std::process::exit(mcp());
+    }
     let _log = logging::init();
     crash::install();
     language::choose();
@@ -75,4 +79,26 @@ fn main() {
         #[cfg(feature = "screenshot")]
         screenshot::capture(cx);
     });
+}
+
+/// Serves Red Pen's lists to an agent from its database, until the agent hangs up.
+fn mcp() -> i32 {
+    let Some(path) = settings::file("data.sqlite") else {
+        eprintln!("Red Pen: no home folder to find the data in");
+        return 1;
+    };
+    let database = match redpen_core::database::Database::open(&path) {
+        Ok(database) => database,
+        Err(error) => {
+            eprintln!("Red Pen: {error}");
+            return 1;
+        }
+    };
+    match redpen_mcp::serve(&database, std::io::stdin().lock(), std::io::stdout().lock()) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Red Pen: {error}");
+            1
+        }
+    }
 }

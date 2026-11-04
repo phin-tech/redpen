@@ -13,6 +13,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 redpen-core = { path = "crates/core" }
 redpen-forges = { path = "crates/forges" }
+redpen-mcp = { path = "crates/mcp" }
 # Parts shared with the other apps, from a checkout beside this one (sam/typecase on Forgejo).
 typecase = { path = "../typecase" }
 serde = { version = "1", features = ["derive"] }

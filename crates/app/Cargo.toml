@@ -23,6 +23,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 redpen-core.workspace = true
 redpen-forges.workspace = true
+redpen-mcp.workspace = true
 typecase.workspace = true
 futures = "0.3"
 # The menu bar extra and its shortcut, and decoding its icon.

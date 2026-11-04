@@ -274,6 +274,68 @@ impl Narrow {
             && self.excluded.is_empty()
     }
 
+    /// What a filter written as text says, as the filter bar reads it: `repo:x` (or `in:x`), `author:x` (or
+    /// `from:x`), `label:x` (or `+x`), `topic:x`, `is:x`; a `-`, `!` or `NOT` before one leaves it out; other words
+    /// are searched for, and a quoted phrase stays together.
+    pub fn parse(text: &str) -> Narrow {
+        let mut narrow = Narrow::default();
+        let mut not = false;
+        let mut rest = text.trim();
+        while !rest.is_empty() {
+            let (negated, quoted) = match rest.strip_prefix(['-', '!']) {
+                Some(after) if after.starts_with('"') => (true, true),
+                _ => (false, rest.starts_with('"')),
+            };
+            let (negated, word, after) = if quoted {
+                let inner = rest.trim_start_matches(['-', '!']).trim_start_matches('"');
+                let end = inner.find('"').unwrap_or(inner.len());
+                (
+                    negated,
+                    inner[..end].to_string(),
+                    inner.get(end + 1..).unwrap_or(""),
+                )
+            } else {
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                let word = &rest[..end];
+                match word.strip_prefix(['-', '!']) {
+                    Some(bare) if !bare.is_empty() => (true, bare.to_string(), &rest[end..]),
+                    _ => (false, word.to_string(), &rest[end..]),
+                }
+            };
+            rest = after.trim_start();
+            if word == "NOT" && !negated && !quoted {
+                not = true;
+                continue;
+            }
+            let negated = negated || std::mem::take(&mut not);
+            let filter = if quoted {
+                None
+            } else if let Some(label) = word.strip_prefix('+') {
+                Some(("label", label.to_string()))
+            } else {
+                word.split_once(':').and_then(|(key, value)| {
+                    let key = match key.to_lowercase().as_str() {
+                        "repo" | "in" => "repo",
+                        "author" | "from" => "author",
+                        "label" => "label",
+                        "topic" => "topic",
+                        "is" => "is",
+                        _ => return None,
+                    };
+                    (!value.is_empty()).then(|| (key, value.to_string()))
+                })
+            };
+            match filter {
+                Some((key, value)) if negated => narrow.not.push((key.to_string(), value)),
+                Some((key, value)) => narrow.only.push((key.to_string(), value)),
+                None if word.trim().is_empty() => {}
+                None if negated => narrow.excluded.push(word.to_lowercase()),
+                None => narrow.words.push(word.to_lowercase()),
+            }
+        }
+        narrow
+    }
+
     /// Whether `item` has `value` for `key`.
     fn has(item: &Item, key: &str, value: &str) -> bool {
         let pull = &item.pull;
@@ -471,6 +533,20 @@ mod tests {
         assert_eq!(numbers(&without), [1, 3]);
         assert_eq!(numbers(&Narrow::default()), [1, 2, 3]);
         assert_eq!(lists.values("repo"), ["acme/api", "phin-tech/redpen"]);
+    }
+
+    #[test]
+    fn a_filter_reads_as_the_filter_bar_reads_it() {
+        use super::Narrow;
+        let narrow = Narrow::parse(r#"in:acme/api -is:draft NOT +wip from:ana "audit log" -flaky"#);
+        assert_eq!(
+            narrow.only,
+            only(&[("repo", "acme/api"), ("author", "ana")])
+        );
+        assert_eq!(narrow.not, only(&[("is", "draft"), ("label", "wip")]));
+        assert_eq!(narrow.words, ["audit log"]);
+        assert_eq!(narrow.excluded, ["flaky"]);
+        assert!(Narrow::parse("").is_empty());
     }
 
     #[test]
