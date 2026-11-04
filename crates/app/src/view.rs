@@ -289,6 +289,11 @@ impl MainView {
             }
             "stack.link" => self.copy_stack_command(false, cx),
             "stack.merge" => self.copy_stack_command(true, cx),
+            "queue.repo" => {
+                if let Some(item) = self.selected_item(cx) {
+                    cx.open_url(&item.pull.repo_url());
+                }
+            }
             "queue.bots" => {
                 self.show_bots = !self.show_bots;
                 cx.notify();

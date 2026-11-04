@@ -40,6 +40,7 @@ pub const COMMANDS: &[&str] = &[
     "queue.preview-up",
     "queue.previous",
     "queue.refresh",
+    "queue.repo",
     "queue.snooze-later",
     "queue.snooze-monday",
     "queue.snooze-tomorrow",

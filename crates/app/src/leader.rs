@@ -78,6 +78,9 @@ pub fn tree() -> Binding {
                 group(
                     "go",
                     vec![
+                        ('o', action("pull request in browser", "queue.open")),
+                        ('r', action("repository in browser", "queue.repo")),
+                        ('s', action("stack on GitHub", "stack.open")),
                         ('g', action("top", "queue.top")),
                         ('e', action("bottom", "queue.bottom")),
                         ('n', action("next", "queue.next")),

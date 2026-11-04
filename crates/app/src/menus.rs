@@ -88,6 +88,7 @@ pub fn menus() -> Vec<Menu> {
             t!("Pull Request"),
             vec![
                 run(t!("Open in Browser"), "queue.open"),
+                run(t!("Open the Repository in Browser"), "queue.repo"),
                 run(t!("Copy Link"), "queue.copy"),
                 run(t!("Show or Hide Preview"), "queue.preview"),
                 run(t!("Move Into or Out of Preview"), "queue.switch-pane"),

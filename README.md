@@ -18,12 +18,13 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 |---|---|
 | `j` `k` | down, up |
 | `g g` `G` | top, bottom |
-| `o` or `↩` | open in the browser |
+| `↩` or `Space` | show or hide the preview beside the lists |
+| `o` or `g o` | open the pull request in the browser |
+| `g r` | open its repository in the browser |
 | `y` | copy the link |
 | `s l` `s t` `s m` | snooze for 3 hours, until tomorrow, until Monday |
 | `d` | dismiss until something happens |
 | `u` | undo the last snooze or dismiss |
-| `Space` | show or hide the preview beside the lists |
 | `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
 | `f` | show the pull request over the whole window |
 | `b` | show or hide bots' comments in the conversation |

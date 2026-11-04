@@ -194,6 +194,18 @@ impl Label {
 }
 
 impl Pull {
+    /// Its repository's page on the Forge: its own address up to `/pull/` (GitHub) or `/pulls/` (Forgejo, Gitea).
+    pub fn repo_url(&self) -> String {
+        ["/pull/", "/pulls/"]
+            .iter()
+            .find_map(|marker| {
+                self.url
+                    .rsplit_once(marker)
+                    .map(|(repo, _)| repo.to_string())
+            })
+            .unwrap_or_else(|| self.url.clone())
+    }
+
     /// Names it across every Account: `3:phin-tech/redpen#12`.
     pub fn key(&self) -> String {
         format!("{}:{}#{}", self.account, self.repo, self.number)
@@ -484,6 +496,16 @@ pub(crate) mod tests {
         );
         asked.reviews = vec![review("me", Verdict::Approved, "b")];
         assert_eq!(asked.place(), None);
+    }
+
+    #[test]
+    fn a_pull_knows_its_repository_page_on_any_forge() {
+        assert_eq!(pull(1).repo_url(), "https://github.com/phin-tech/redpen");
+        let forgejo = Pull {
+            url: "https://git.phin.tech/sam/redpen/pulls/4".to_string(),
+            ..pull(4)
+        };
+        assert_eq!(forgejo.repo_url(), "https://git.phin.tech/sam/redpen");
     }
 
     #[test]
