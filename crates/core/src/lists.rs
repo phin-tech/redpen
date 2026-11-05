@@ -398,8 +398,8 @@ impl Lists {
     }
 }
 
-/// What the filter bar narrows the lists to. Of the values given for one key (`repo`, `author`, `label`, `topic`,
-/// `is`) any will do, and every key must be met; none of the values left out may be.
+/// What the filter bar narrows the lists to. Of the values given for one key (`repo`, `org`, `author`, `label`,
+/// `topic`, `mark`, `is`) any will do, and every key must be met; none of the values left out may be.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrow {
     /// `(key, value)`s to keep.
@@ -439,7 +439,8 @@ impl Narrow {
             && self.excluded.is_empty()
     }
 
-    /// What a filter written as text says, as the filter bar reads it: `repo:x` (or `in:x`), `author:x` (or
+    /// What a filter written as text says, as the filter bar reads it: `repo:x` (or `in:x`), `org:x` (or `owner:x`, the
+    /// part of the repository before the slash), `author:x` (or
     /// `from:x`), `label:x` (or `+x`), `topic:x`, `is:x`; a `-`, `!` or `NOT` before one leaves it out; other words
     /// are searched for, and a quoted phrase stays together.
     pub fn parse(text: &str) -> Narrow {
@@ -481,6 +482,7 @@ impl Narrow {
                 word.split_once(':').and_then(|(key, value)| {
                     let key = match key.to_lowercase().as_str() {
                         "repo" | "in" => "repo",
+                        "org" | "owner" => "org",
                         "author" | "from" => "author",
                         "label" => "label",
                         "topic" => "topic",
@@ -508,6 +510,7 @@ impl Narrow {
         let same = |a: &str| a.eq_ignore_ascii_case(value);
         match key {
             "repo" => same(&pull.repo),
+            "org" => same(pull.repo.split('/').next().unwrap_or_default()),
             "author" => same(&pull.author),
             "label" => pull.labels.iter().any(|label| same(&label.name)),
             "topic" => pull.topics.iter().any(|topic| same(topic)),
@@ -609,7 +612,8 @@ impl Lists {
         marks
     }
 
-    /// Every value of `key` (`repo`, `author`, `label` or `topic`) in the lists, sorted, for the filter bar to offer.
+    /// Every value of `key` (`repo`, `org`, `author`, `label` or `topic`) in the lists, sorted, for the filter bar to
+    /// offer.
     pub fn values(&self, key: &str) -> Vec<String> {
         let mut values: Vec<String> = self
             .rows()
@@ -617,6 +621,13 @@ impl Lists {
                 let pull = &item.pull;
                 match key {
                     "repo" => vec![pull.repo.clone()],
+                    "org" => pull
+                        .repo
+                        .split('/')
+                        .next()
+                        .map(str::to_string)
+                        .into_iter()
+                        .collect(),
                     "author" => vec![pull.author.clone()],
                     "label" => pull.labels.iter().map(|label| label.name.clone()).collect(),
                     "topic" => pull.topics.clone(),
@@ -721,6 +732,10 @@ mod tests {
         assert_eq!(numbers(&without), [1, 3]);
         assert_eq!(numbers(&Narrow::default()), [1, 2, 3]);
         assert_eq!(lists.values("repo"), ["acme/api", "phin-tech/redpen"]);
+        assert_eq!(lists.values("org"), ["acme", "phin-tech"]);
+        let work = Narrow::parse("org:ACME");
+        assert_eq!(numbers(&work), [2], "an organization, in any case");
+        assert_eq!(numbers(&Narrow::parse("-owner:acme")), [1, 3]);
     }
 
     #[test]

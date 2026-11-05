@@ -129,7 +129,7 @@ impl MainView {
             FilterBar::new(
                 filter_kinds(),
                 move |key, cx| filter_choices(choices.as_ref(), key, cx),
-                t!("Filter by repo:, author:, +label, topic:, is:, or words").into_owned(),
+                t!("Filter by repo:, org:, author:, +label, is:, or words").into_owned(),
                 window,
                 cx,
             )
@@ -1062,6 +1062,7 @@ fn label_chip(label: &Label) -> impl IntoElement {
 fn filter_kinds() -> Vec<Kind> {
     vec![
         Kind::new("repo", "Repository").alias("in"),
+        Kind::new("org", "Organization").alias("owner"),
         Kind::new("author", "Author").alias("from").open(),
         Kind::new("label", "Label").sigil('+'),
         Kind::new("topic", "Topic"),
@@ -1073,7 +1074,7 @@ fn filter_kinds() -> Vec<Kind> {
 /// What each filter can be: the repositories, authors and marks in `queue`'s lists, and the states.
 fn filter_choices(queue: Option<&Entity<Queue>>, key: &str, cx: &App) -> Vec<Choice> {
     match key {
-        "repo" | "author" | "label" | "topic" => queue
+        "repo" | "org" | "author" | "label" | "topic" => queue
             .map(|queue| queue.read(cx).lists.values(key))
             .unwrap_or_default()
             .into_iter()
@@ -1173,13 +1174,13 @@ impl Render for MainView {
                 index += 1;
             }
         }
-        let empty = if accounts == 0 && children.is_empty() && !examples {
+        let empty = if children.is_empty() && !self.narrow.is_empty() {
+            Some(t!("Nothing matches the filter.").into_owned())
+        } else if accounts == 0 && children.is_empty() && !examples {
             Some(t!("No accounts yet. Sign in with `gh auth login`, then press r.").into_owned())
         } else if children.is_empty() && !asked {
             // Nothing cached, and the forges haven't answered yet: it's too soon to say nothing's waiting.
             Some(t!("Asking for your pull requests…").into_owned())
-        } else if children.is_empty() && !self.narrow.is_empty() {
-            Some(t!("Nothing matches the filter.").into_owned())
         } else if children.is_empty() {
             Some(t!("Nothing's waiting on you.").into_owned())
         } else {

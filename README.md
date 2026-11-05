@@ -33,7 +33,7 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `m m` | mark with a word of your own; `m x` takes every mark off |
 | `J` `K` | next, previous pull request, even in the preview |
 | `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
-| `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `mark:`, `is:` (`is:stacked`, `is:changed`, `is:bot`…), or words; `-` leaves out |
+| `/` or `⌘F` | filter: `repo:`, `org:`, `author:`, `+label`, `topic:`, `mark:`, `is:` (`is:stacked`, `is:changed`, `is:bot`…), or words; `-` leaves out |
 | `Space` or `,` | the leader menu: every command in groups, with a panel saying what each next key does |
 | `g s` | open the stack on GitHub (`, s l` copies `gh stack link` for it, `, s m` copies `gh stack merge`) |
 | `r` | refresh |
