@@ -5,13 +5,14 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::*;
 use redpen_core::Appearance;
 
-use crate::{about, logging, palette, queue, settings, view};
+use crate::{about, logging, palette, queue, settings, view, welcome};
 use rust_i18n::t;
 
 /// Every Command, by name. Menus and shortcuts name these, and a test holds them to this list.
 pub const COMMANDS: &[&str] = &[
     "app.about",
     "app.check-updates",
+    "app.examples",
     "app.hide",
     "app.hide-others",
     "app.keys",
@@ -21,6 +22,7 @@ pub const COMMANDS: &[&str] = &[
     "app.quit",
     "app.settings",
     "app.show-all",
+    "app.welcome",
     "file.close",
     "file.new",
     "queue.bots",
@@ -93,6 +95,10 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             }
         }
         "app.keys" => about::keys(window, cx),
+        "app.welcome" => welcome::open(cx),
+        "app.examples" => {
+            view::open_examples(cx);
+        }
         "app.logs" => logging::reveal(cx),
         "app.palette" => palette::open(window, cx),
         "app.settings" => settings::open(cx),

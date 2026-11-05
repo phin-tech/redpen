@@ -19,6 +19,9 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   `~/Library/Logs/tech.phin.redpen/`; `crash.rs` writes a report there on a panic and says so at the next launch.
 - `opened.rs`: `redpen:` links. Each target is something a web page may ask for, since one can.
   `theme.rs` and `assets/theme.json`: the look, which follows the appearance and text size set there.
+- `welcome.rs`: Welcome, shown once at a first launch with no Accounts (`welcomed` in `state.toml`) and from the
+  Help menu. Its examples are `view::open_examples`: a window over `queue::examples`, made-up pull requests with a
+  database of their own in memory, so nothing done to them is kept.
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `hooks.rs`: runs the Hooks in `hooks.toml` (`docs/hooks.md`); `redpen_core::hooks` tells what's new at each
   refresh (`Watch`) and what a hook is given.
@@ -43,7 +46,8 @@ foreground.
 
 - `just shot <name> <appearance>` saves a frame to `target/shots/<name>.png`. `REDPEN_KEYS` drives it first:
   keys, `click:X,Y` (or `cmd-click:X,Y`) and `wait`, separated by spaces. The frame is the newest window, so
-  `REDPEN_KEYS="cmd-, wait"` shows Settings and `cmd-k` the palette.
+  `REDPEN_KEYS="cmd-, wait"` shows Settings and `cmd-k` the palette. Keys and clicks go to the first window until
+  `window:last` sends them to the newest, as for stepping through Welcome.
 - The frame is at 2x: divide its pixel coordinates by two for `click:`.
 - Shots read and write no settings, so yours are safe. `REDPEN_SETTINGS=<file>` gives them some, and
   `REDPEN_WIDTH` sets the main window's width.

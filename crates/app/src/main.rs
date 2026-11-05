@@ -24,6 +24,7 @@ mod shortcuts;
 mod theme;
 mod update;
 mod view;
+mod welcome;
 
 use gpui_kit::assets::AllAssets;
 
@@ -74,6 +75,8 @@ fn main() {
             view::open(true, cx)
         };
         opened::keep_opening(asked, cx);
+        // Over the main window, at a first launch.
+        welcome::open_if_new(cx);
         // Closing the window leaves Red Pen in the menu bar, counting.
         #[cfg(not(feature = "screenshot"))]
         cx.activate(true);

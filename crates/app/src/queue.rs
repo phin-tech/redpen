@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use jiff::Timestamp;
+use redpen_core::database::{Database, DatabaseError};
 use redpen_core::{Account, Comment, Event, Forge, Hold, Item, Lists, Pull, TokenSource, Watch};
 
 use crate::{database, hooks, menu_bar, settings};
@@ -25,6 +26,9 @@ pub struct Queue {
     conversations: HashMap<String, (Timestamp, Talk)>,
     /// What's been noted of each pull request, to tell at a refresh what's new for the hooks.
     watch: Watch,
+    /// For the examples: made-up pull requests, with a database of their own in memory for what's done to them, so
+    /// trying things out never touches yours, asks a Forge, runs a hook or changes the menu bar's count.
+    examples: Option<Database>,
 }
 
 /// A pull request's conversation, as far as it's been fetched.
@@ -60,6 +64,7 @@ pub fn init(cx: &mut App) {
         undo: vec![],
         conversations: HashMap::new(),
         watch: Watch::default(),
+        examples: None,
     });
     cx.set_global(Shared(queue.clone()));
     // The lists from what was cached, so a launch shows them at once rather than nothing until the forges answer.
@@ -73,17 +78,7 @@ pub fn init(cx: &mut App) {
     });
     // Captures show made-up pull requests, and tests what they're given: never anyone's own.
     if showing_sample() {
-        // As if you'd looked at some before, and some had changed since, and one were new.
-        for earlier in sample::as_you_saw_them() {
-            database::look(&earlier, cx);
-        }
-        let pulls = sample::pulls();
-        database::note_unseen(&pulls[1..2], false, cx);
-        database::note_unseen(&pulls, true, cx);
-        if let Some(waiting) = pulls.iter().find(|pull| pull.number == 4790) {
-            database::mark(&waiting.key(), "waiting-for-author", cx);
-        }
-        queue.update(cx, |queue, cx| queue.show(pulls, cx));
+        queue.update(cx, |queue, cx| queue.show_sample(cx));
         return;
     }
     if cfg!(test) {
@@ -125,6 +120,27 @@ pub fn get(cx: &App) -> Option<Entity<Queue>> {
     cx.try_global::<Shared>().map(|shared| shared.0.clone())
 }
 
+/// A queue of made-up pull requests to try things on, kept apart from yours: see [`Queue::examples`].
+pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
+    let database = Database::in_memory()
+        .inspect_err(|error| tracing::error!("no database for the examples: {error}"))
+        .ok()?;
+    let queue = cx.new(|_| Queue {
+        pulls: vec![],
+        lists: Lists::default(),
+        accounts: vec![],
+        errors: vec![],
+        refreshed: None,
+        refreshing: false,
+        undo: vec![],
+        conversations: HashMap::new(),
+        watch: Watch::default(),
+        examples: Some(database),
+    });
+    queue.update(cx, |queue, cx| queue.show_sample(cx));
+    Some(queue)
+}
+
 /// What a refresh found.
 enum Found {
     /// There were no Accounts, and `gh` is signed in to GitHub as this user.
@@ -147,8 +163,49 @@ pub fn refresh(cx: &mut App) {
 }
 
 impl Queue {
+    /// Whether these are the examples, not your pull requests.
+    pub fn is_examples(&self) -> bool {
+        self.examples.is_some()
+    }
+
+    /// Whether the pull requests are made up, as the examples' and the captures' are.
+    fn made_up(&self) -> bool {
+        self.is_examples() || showing_sample()
+    }
+
+    /// Uses the database this queue keeps what's done to its pull requests in: the examples' own, or the app's.
+    fn data<T: Default>(
+        &self,
+        cx: &App,
+        what: &str,
+        use_it: impl FnOnce(&Database) -> Result<T, DatabaseError>,
+    ) -> T {
+        database::with_in(self.examples.as_ref(), cx, what, use_it)
+    }
+
+    fn marks(&self, cx: &App) -> HashMap<String, Vec<String>> {
+        self.data(cx, "no marks", Database::marks)
+    }
+
+    /// Shows the made-up pull requests, as if you'd looked at some before, some had changed since, and one were new.
+    fn show_sample(&mut self, cx: &mut Context<Self>) {
+        let pulls = sample::pulls();
+        self.data(cx, "made-up history not kept", |database| {
+            for earlier in sample::as_you_saw_them() {
+                database.look(&earlier)?;
+            }
+            database.note_unseen(&pulls[1..2], false)?;
+            database.note_unseen(&pulls, true)?;
+            if let Some(waiting) = pulls.iter().find(|pull| pull.number == 4790) {
+                database.mark(&waiting.key(), "waiting-for-author")?;
+            }
+            Ok(())
+        });
+        self.show(pulls, cx);
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing || showing_sample() {
+        if self.refreshing || self.made_up() {
             return;
         }
         self.refreshing = true;
@@ -242,12 +299,14 @@ impl Queue {
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.lists = Lists::make_seen(
             self.pulls.clone(),
-            &database::holds(cx),
-            &database::seen(cx),
-            &database::marks(cx),
+            &self.data(cx, "no holds", Database::holds),
+            &self.data(cx, "nothing seen", Database::seen),
+            &self.marks(cx),
             Timestamp::now(),
         );
-        menu_bar::set_count(self.lists.waiting_on_you(), cx);
+        if !self.is_examples() {
+            menu_bar::set_count(self.lists.waiting_on_you(), cx);
+        }
         cx.notify();
     }
 
@@ -261,19 +320,21 @@ impl Queue {
             .rows()
             .any(|item| item.pull.key() == key && !item.changes.is_empty());
         if news {
-            database::look(pull, cx);
+            self.data(cx, "not noted as seen", |database| database.look(pull));
             self.rebuild(cx);
         }
     }
 
     /// Puts `mark` on the pull request `key` names, or takes it off if it's on already.
     pub fn toggle_mark(&mut self, key: &str, mark: &str, cx: &mut Context<Self>) {
-        let on = database::marks(cx).remove(key).unwrap_or_default();
+        let on = self.marks(cx).remove(key).unwrap_or_default();
         let event = if on.iter().any(|kept| kept == mark) {
-            database::unmark(key, Some(mark), cx);
+            self.data(cx, "not unmarked", |database| {
+                database.unmark(key, Some(mark))
+            });
             Event::Unmarked(mark.to_string())
         } else {
-            database::mark(key, mark, cx);
+            self.data(cx, "not marked", |database| database.mark(key, mark));
             Event::Marked(mark.to_string())
         };
         self.fire(&event, key, cx);
@@ -282,8 +343,8 @@ impl Queue {
 
     /// Takes every mark off the pull request `key` names.
     pub fn unmark_all(&mut self, key: &str, cx: &mut Context<Self>) {
-        let on = database::marks(cx).remove(key).unwrap_or_default();
-        database::unmark(key, None, cx);
+        let on = self.marks(cx).remove(key).unwrap_or_default();
+        self.data(cx, "not unmarked", |database| database.unmark(key, None));
         for mark in on {
             self.fire(&Event::Unmarked(mark), key, cx);
         }
@@ -292,8 +353,11 @@ impl Queue {
 
     /// Runs the hooks for `event` on the pull request `key` names, with its marks as they are now.
     fn fire(&self, event: &Event, key: &str, cx: &App) {
+        if self.made_up() {
+            return;
+        }
         if let Some(pull) = self.pulls.iter().find(|pull| pull.key() == key) {
-            let marks = database::marks(cx).remove(key).unwrap_or_default();
+            let marks = self.marks(cx).remove(key).unwrap_or_default();
             hooks::fire(event, pull, &marks);
         }
     }
@@ -306,12 +370,12 @@ impl Queue {
             since: Timestamp::now().max(item.pull.activity),
             place: item.place.key().to_string(),
         };
-        database::hold(&key, &hold, cx);
+        self.data(cx, "not held", |database| database.hold(&key, &hold));
         let event = match until {
             Some(until) => Event::Snoozed(until),
             None => Event::Dismissed,
         };
-        hooks::fire(&event, &item.pull, &item.marks);
+        self.fire(&event, &key, cx);
         self.undo.push(key);
         self.rebuild(cx);
     }
@@ -331,7 +395,7 @@ impl Queue {
         }
         let key = pull.key();
         let activity = pull.activity;
-        if showing_sample() {
+        if self.made_up() {
             self.conversations
                 .insert(key, (activity, Talk::Loaded(sample::conversation(pull))));
             cx.notify();
@@ -377,7 +441,7 @@ impl Queue {
         let Some(key) = self.undo.pop() else {
             return false;
         };
-        database::release(&key, cx);
+        self.data(cx, "not released", |database| database.release(&key));
         self.rebuild(cx);
         true
     }
@@ -567,6 +631,40 @@ mod sample {
                     "Split the staging cluster's node pools",
                     "me",
                     20,
+                )
+            },
+            Pull {
+                conflicts: true,
+                reviews: vec![review("bo", Verdict::ChangesRequested, "b")],
+                ..pull(
+                    402,
+                    "acme/api",
+                    "Drop the legacy webhook endpoint",
+                    "me",
+                    30,
+                )
+            },
+            Pull {
+                followed: true,
+                labels: vec![Label::new("design", "c5def5")],
+                ..pull(
+                    1203,
+                    "acme/web",
+                    "Switch the date picker to the platform one",
+                    "fen",
+                    4,
+                )
+            },
+            Pull {
+                followed: true,
+                bot: true,
+                labels: vec![Label::new("dependencies", "0366d6")],
+                ..pull(
+                    1207,
+                    "acme/web",
+                    "Update rust crate tokio to 1.48",
+                    "renovate[bot]",
+                    1,
                 )
             },
             Pull {

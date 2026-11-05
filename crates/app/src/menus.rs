@@ -147,6 +147,11 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
         menu(
             t!("Help"),
             vec![
+                run(t!("Welcome to %{app}", app = APP), "app.welcome"),
+                run(
+                    t!("Try %{app} on Made-Up Pull Requests", app = APP),
+                    "app.examples",
+                ),
                 run(t!("Keys…"), "app.keys"),
                 run(t!("Show Logs in Finder"), "app.logs"),
             ],

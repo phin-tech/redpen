@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
-use redpen_core::{Account, Comment, Forge, Hold, Pull, Seen, TokenSource};
+use redpen_core::{Account, Comment, Forge, Pull, Seen, TokenSource};
 
 use crate::{queue, settings};
 
@@ -32,8 +32,20 @@ fn with<T: Default>(
     what: &str,
     use_it: impl FnOnce(&Database) -> Result<T, DatabaseError>,
 ) -> T {
-    let Some(Data(Some(database))) = cx.try_global::<Data>() else {
-        return T::default();
+    with_in(None, cx, what, use_it)
+}
+
+/// Uses `own`, a database apart from the app's such as the examples keep, or else the app's.
+pub fn with_in<T: Default>(
+    own: Option<&Database>,
+    cx: &App,
+    what: &str,
+    use_it: impl FnOnce(&Database) -> Result<T, DatabaseError>,
+) -> T {
+    let database = match (own, cx.try_global::<Data>()) {
+        (Some(own), _) => own,
+        (None, Some(Data(Some(database)))) => database,
+        (None, _) => return T::default(),
     };
     use_it(database)
         .inspect_err(|error| tracing::warn!("{what}: {error}"))
@@ -99,6 +111,8 @@ pub fn seen(cx: &App) -> HashMap<String, Seen> {
     with(cx, "nothing seen", Database::seen)
 }
 
+/// Notes `pull` as you've seen it, as a test that starts from what you'd seen before does.
+#[cfg(test)]
 pub fn look(pull: &Pull, cx: &App) {
     with(cx, "not noted as seen", |database| database.look(pull));
 }
@@ -111,26 +125,6 @@ pub fn note_unseen(pulls: &[Pull], looked: bool, cx: &App) {
 
 pub fn marks(cx: &App) -> HashMap<String, Vec<String>> {
     with(cx, "no marks", Database::marks)
-}
-
-pub fn mark(key: &str, mark: &str, cx: &App) {
-    with(cx, "not marked", |database| database.mark(key, mark));
-}
-
-pub fn unmark(key: &str, mark: Option<&str>, cx: &App) {
-    with(cx, "not unmarked", |database| database.unmark(key, mark));
-}
-
-pub fn holds(cx: &App) -> HashMap<String, Hold> {
-    with(cx, "no holds", Database::holds)
-}
-
-pub fn hold(pull: &str, hold: &Hold, cx: &App) {
-    with(cx, "not held", |database| database.hold(pull, hold));
-}
-
-pub fn release(pull: &str, cx: &App) {
-    with(cx, "not released", |database| database.release(pull));
 }
 
 pub fn forget_holds_except(open: &[String], cx: &App) {

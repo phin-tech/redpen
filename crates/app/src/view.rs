@@ -13,7 +13,7 @@ use rust_i18n::t;
 use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
 
 use crate::commands::{self, COMMANDS};
-use crate::queue::Talk;
+use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{leader, marks, queue, restore, searches, settings, theme};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
@@ -21,6 +21,14 @@ use typecase::leader::{Leader, Placement, Press, which_key_for};
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
 pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
     open_with(remembered, cx, MainView::new)
+}
+
+/// Opens a window on made-up pull requests, to try the keys on without touching yours.
+pub fn open_examples(cx: &mut App) -> Option<AnyWindowHandle> {
+    let queue = queue::examples(cx)?;
+    open_with(false, cx, move |window, cx| {
+        MainView::over(Some(queue), window, cx)
+    })
 }
 
 /// Opens a window on the view `build` makes.
@@ -85,28 +93,42 @@ pub struct MainView {
     narrow: Narrow,
     _filter: Subscription,
     _appearance: Subscription,
-    _bounds: Subscription,
+    _bounds: Option<Subscription>,
     _queue: Option<Subscription>,
+    /// The pull requests this window shows: yours, the one queue every window shares, or the examples'.
+    queue: Option<Entity<Queue>>,
 }
 
 impl MainView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let queue = queue::get(cx);
+        MainView::over(queue, window, cx)
+    }
+
+    /// A view of `queue`'s pull requests.
+    pub fn over(queue: Option<Entity<Queue>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         theme::pick_mode(window, cx);
         let appearance =
             cx.observe_window_appearance(window, |_, window, cx| theme::pick_mode(window, cx));
-        let bounds =
-            cx.observe_window_bounds(window, |_, window, cx| restore::remember(window, cx));
-        let queue = queue::get(cx).map(|queue| {
-            cx.observe(&queue, |this: &mut MainView, _, cx| {
+        let examples = queue
+            .as_ref()
+            .is_some_and(|queue| queue.read(cx).is_examples());
+        // Where the examples were is nothing to put your own window back at.
+        let bounds = (!examples).then(|| {
+            cx.observe_window_bounds(window, |_, window, cx| restore::remember(window, cx))
+        });
+        let observed = queue.as_ref().map(|queue| {
+            cx.observe(queue, |this: &mut MainView, _, cx| {
                 this.want_talk(cx);
                 this.follow_reading(cx);
                 cx.notify();
             })
         });
+        let choices = queue.clone();
         let filter = cx.new(|cx| {
             FilterBar::new(
                 filter_kinds(),
-                filter_choices,
+                move |key, cx| filter_choices(choices.as_ref(), key, cx),
                 t!("Filter by repo:, author:, +label, topic:, is:, or words").into_owned(),
                 window,
                 cx,
@@ -141,12 +163,21 @@ impl MainView {
             preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
             _bounds: bounds,
-            _queue: queue,
+            _queue: observed,
+            queue,
         }
     }
 
+    /// Whether this window shows the examples, not your pull requests.
+    fn examples(&self, cx: &App) -> bool {
+        self.queue
+            .as_ref()
+            .is_some_and(|queue| queue.read(cx).is_examples())
+    }
+
     fn lists(&self, cx: &App) -> Lists {
-        queue::get(cx)
+        self.queue
+            .as_ref()
             .map(|queue| queue.read(cx).lists.narrowed(&self.narrow))
             .unwrap_or_default()
     }
@@ -206,7 +237,7 @@ impl MainView {
 
     /// Holds the selected pull request, keeping the selection where it was in the list.
     fn hold(&mut self, until: Option<SnoozeFor>, cx: &mut Context<Self>) {
-        let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) else {
+        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
             return;
         };
         let at = self.position(&self.lists(cx)).unwrap_or(0) as isize;
@@ -356,8 +387,14 @@ impl MainView {
             "search.9" => self.show_search(8, window, cx),
             "queue.preview-down" => self.scroll_preview(PREVIEW_STEP, cx),
             "queue.preview-up" => self.scroll_preview(-PREVIEW_STEP, cx),
+            "queue.refresh" if self.examples(cx) => {
+                self.say(
+                    t!("These are made up, so there's nothing to refresh.").into_owned(),
+                    cx,
+                );
+            }
             "queue.undo" => {
-                if let Some(queue) = queue::get(cx) {
+                if let Some(queue) = self.queue.clone() {
                     queue.update(cx, |queue, cx| queue.undo(cx));
                 }
             }
@@ -379,7 +416,7 @@ impl MainView {
         if reading == self.looking {
             return;
         }
-        if let (Some(left), Some(queue)) = (self.looking.take(), queue::get(cx)) {
+        if let (Some(left), Some(queue)) = (self.looking.take(), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.look(&left, cx));
         }
         self.looking = reading;
@@ -487,7 +524,7 @@ impl MainView {
 
     /// Puts `mark` on the selected pull request, or takes it off if it's on already.
     fn toggle_mark(&mut self, mark: &str, cx: &mut Context<Self>) {
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| {
                 queue.toggle_mark(&item.pull.key(), mark, cx)
             });
@@ -496,14 +533,14 @@ impl MainView {
 
     /// Takes every mark off the selected pull request.
     fn unmark_all(&mut self, cx: &mut Context<Self>) {
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.unmark_all(&item.pull.key(), cx));
         }
     }
 
     /// Asks for a word of your own to mark the selected pull request with.
     fn ask_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) else {
+        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
             return;
         };
         let used = queue
@@ -521,7 +558,7 @@ impl MainView {
 
     /// Notes the selected pull request as seen now, as on opening it in the browser.
     fn look_now(&mut self, cx: &mut Context<Self>) {
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.look(&item.pull.key(), cx));
         }
     }
@@ -531,7 +568,7 @@ impl MainView {
         if !(self.preview || self.full) {
             return;
         }
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.want_talk(&item.pull, cx));
         }
     }
@@ -539,7 +576,10 @@ impl MainView {
     /// What's been said on `item`, a comment at a time.
     fn conversation(&self, item: &Item, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let talk = queue::get(cx).and_then(|queue| queue.read(cx).talk(&item.pull).cloned());
+        let talk = self
+            .queue
+            .as_ref()
+            .and_then(|queue| queue.read(cx).talk(&item.pull).cloned());
         let comments = match talk {
             None | Some(Talk::Loading) => {
                 return div()
@@ -949,7 +989,7 @@ impl MainView {
 
     fn footer(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
-        let (refreshing, refreshed, errors, held) = match queue::get(cx) {
+        let (refreshing, refreshed, errors, held) = match &self.queue {
             Some(queue) => {
                 let queue = queue.read(cx);
                 (
@@ -1030,16 +1070,16 @@ fn filter_kinds() -> Vec<Kind> {
     ]
 }
 
-/// What each filter can be: the repositories, authors and marks in the lists, and the states.
-fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
+/// What each filter can be: the repositories, authors and marks in `queue`'s lists, and the states.
+fn filter_choices(queue: Option<&Entity<Queue>>, key: &str, cx: &App) -> Vec<Choice> {
     match key {
-        "repo" | "author" | "label" | "topic" => queue::get(cx)
+        "repo" | "author" | "label" | "topic" => queue
             .map(|queue| queue.read(cx).lists.values(key))
             .unwrap_or_default()
             .into_iter()
             .map(Choice::plain)
             .collect(),
-        "mark" => queue::get(cx)
+        "mark" => queue
             .map(|queue| queue.read(cx).lists.marks())
             .unwrap_or_else(|| Lists::default().marks())
             .into_iter()
@@ -1104,7 +1144,8 @@ impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lists = self.lists(cx);
         let at = self.selected.as_ref().and(self.position(&lists));
-        let (accounts, asked) = queue::get(cx).map_or((0, false), |queue| {
+        let examples = self.examples(cx);
+        let (accounts, asked) = self.queue.as_ref().map_or((0, false), |queue| {
             let queue = queue.read(cx);
             (queue.accounts.len(), queue.refreshed.is_some())
         });
@@ -1132,7 +1173,7 @@ impl Render for MainView {
                 index += 1;
             }
         }
-        let empty = if accounts == 0 && children.is_empty() {
+        let empty = if accounts == 0 && children.is_empty() && !examples {
             Some(t!("No accounts yet. Sign in with `gh auth login`, then press r.").into_owned())
         } else if children.is_empty() && !asked {
             // Nothing cached, and the forges haven't answered yet: it's too soon to say nothing's waiting.
@@ -1183,7 +1224,27 @@ impl Render for MainView {
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(TitleBar::new().child("Red Pen"))
+            .child(TitleBar::new().child(if examples {
+                t!("Red Pen: Made-Up Pull Requests").into_owned()
+            } else {
+                "Red Pen".to_string()
+            }))
+            .when(examples, |this| {
+                this.child(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            t!(
+                                "None of these are real. Try any key on them: nothing you do here is kept, and no \
+                                 hooks run."
+                            )
+                            .into_owned(),
+                        ),
+                )
+            })
             .child(div().px_3().pt_2().child(self.filter.clone()))
             .child(match empty {
                 Some(empty) => v_flex()
@@ -1590,6 +1651,34 @@ mod tests {
         assert_eq!(marks(cx), ["waiting-for-author", "reviewed"]);
         cx.simulate_keystrokes("m x");
         assert!(marks(cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_examples_can_be_marked_and_snoozed_without_touching_your_own(cx: &mut TestAppContext) {
+        let (_yours, cx) = showing_three(cx);
+        let examples = cx.update(|_, cx| queue::examples(cx)).unwrap();
+        let shown = examples.read_with(cx, |queue, _| queue.lists.rows().count());
+        let (view, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
+            let shared = examples.clone();
+            let main = cx.new(|cx| MainView::over(Some(shared), window, cx));
+            Root::new(main, window, cx)
+        });
+        let _ = view;
+        cx.simulate_keystrokes("j m r j d");
+        let (marked, rows) = examples.read_with(cx, |queue, _| {
+            let marked = queue
+                .lists
+                .rows()
+                .filter(|item| item.marks.contains(&"reviewed".to_string()))
+                .count();
+            (marked, queue.lists.rows().count())
+        });
+        assert_eq!(marked, 1, "marked among the examples");
+        assert_eq!(rows, shown - 1, "and one dismissed");
+        let yours = cx.update(|_, cx| database::marks(cx));
+        assert!(yours.is_empty(), "nothing kept in your database: {yours:?}");
+        let held = cx.update(|_, cx| queue::get(cx).unwrap().read(cx).lists.held);
+        assert_eq!(held, 0, "nothing of yours dismissed");
     }
 
     #[gpui_kit::test]

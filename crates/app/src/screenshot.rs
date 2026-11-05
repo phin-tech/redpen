@@ -51,7 +51,8 @@ fn click(window: &mut Window, cx: &mut App, x: f32, y: f32, modifiers: Modifiers
 /// `cmd-,`) to `REDPEN_SHOT` and quits, so the UI can be driven
 /// and checked without a screen or screen recording permission. Steps are separated by spaces: a key such as `j` or
 /// `enter`, `click:X,Y` in window points (half the frame's pixels, which are 2x), with modifiers like `cmd-click:X,Y`,
-/// or `wait` for half a second.
+/// `wait` for half a second, or `window:last` (and `window:first`) to send what follows to the newest window, such as
+/// Welcome or Settings, rather than the first.
 pub fn capture(cx: &mut App) {
     let path = std::env::var("REDPEN_SHOT").expect("REDPEN_SHOT is not set");
     cx.spawn(async move |cx| {
@@ -62,7 +63,12 @@ pub fn capture(cx: &mut App) {
         }
         // The keystroke parser wants a static string, and this process exits shortly.
         let keys = std::env::var("REDPEN_KEYS").unwrap_or_default().leak();
+        let mut newest = false;
         for step in keys.split_whitespace() {
+            if let Some(which) = step.strip_prefix("window:") {
+                newest = which == "last";
+                continue;
+            }
             if step == "wait" {
                 for _ in 0..5 {
                     redraw(cx);
@@ -71,7 +77,13 @@ pub fn capture(cx: &mut App) {
                 continue;
             }
             cx.update(|cx| {
-                cx.windows()[0]
+                let windows = cx.windows();
+                let target = if newest {
+                    *windows.last().expect("no window")
+                } else {
+                    windows[0]
+                };
+                target
                     .update(cx, |_, window, cx| {
                         match step.split_once("click:") {
                             Some((held, place)) => {
