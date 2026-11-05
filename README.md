@@ -28,7 +28,8 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
 | `f` | show the pull request over the whole window |
 | `b` | show or hide bots' comments in the conversation |
-| `m w` `m b` `m t` | mark waiting for author, blocked, needs testing (yours alone; `m x` takes it off) |
+| `m w` `m b` `m t` `m r` | mark waiting for author, blocked, needs testing, reviewed; again takes it off (yours alone, and several at once) |
+| `m m` | mark with a word of your own; `m x` takes every mark off |
 | `J` `K` | next, previous pull request, even in the preview |
 | `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
 | `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `mark:`, `is:` (`is:stacked`, `is:changed`, `is:bot`…), or words; `-` leaves out |
@@ -36,6 +37,11 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `g s` | open the stack on GitHub (`, s l` copies `gh stack link` for it, `, s m` copies `gh stack merge`) |
 | `r` | refresh |
 | `q` or `⎋` | step out of the preview or sheet, or hide |
+
+## Hooks
+
+Red Pen can run programs of your own when you review a pull request, are asked for a review, or mark, snooze or
+dismiss one: to keep a worklog, say. [docs/hooks.md](docs/hooks.md) says how.
 
 ## For agents
 

@@ -6,8 +6,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
 use redpen_core::{
-    Change, Checks, CommentKind, IS, Item, Label, Lists, MARKS, Narrow, Reviewer, Section,
-    SnoozeFor, Verdict, mark_said,
+    Change, Checks, CommentKind, IS, Item, Label, Lists, Narrow, Reviewer, Section, SnoozeFor,
+    Verdict, mark_said,
 };
 use rust_i18n::t;
 use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
@@ -15,7 +15,7 @@ use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
 use crate::commands::{self, COMMANDS};
 use crate::queue::Talk;
 use crate::shortcuts::{CONTEXT, RunAction};
-use crate::{leader, queue, restore, searches, settings, theme};
+use crate::{leader, marks, queue, restore, searches, settings, theme};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
@@ -272,10 +272,12 @@ impl MainView {
                     self.look_now(cx);
                 }
             }
-            "queue.mark-waiting" => self.mark(Some("waiting-for-author"), cx),
-            "queue.mark-blocked" => self.mark(Some("blocked"), cx),
-            "queue.mark-testing" => self.mark(Some("needs-testing"), cx),
-            "queue.unmark" => self.mark(None, cx),
+            "queue.mark-waiting" => self.toggle_mark("waiting-for-author", cx),
+            "queue.mark-blocked" => self.toggle_mark("blocked", cx),
+            "queue.mark-testing" => self.toggle_mark("needs-testing", cx),
+            "queue.mark-reviewed" => self.toggle_mark("reviewed", cx),
+            "queue.mark-other" => self.ask_mark(window, cx),
+            "queue.unmark" => self.unmark_all(cx),
             "app.leader" => {
                 self.leader.open();
                 cx.notify();
@@ -483,11 +485,38 @@ impl MainView {
         );
     }
 
-    /// Puts your mark on the selected pull request, or with none, takes it off.
-    fn mark(&mut self, mark: Option<&str>, cx: &mut Context<Self>) {
+    /// Puts `mark` on the selected pull request, or takes it off if it's on already.
+    fn toggle_mark(&mut self, mark: &str, cx: &mut Context<Self>) {
         if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
-            queue.update(cx, |queue, cx| queue.mark(&item.pull.key(), mark, cx));
+            queue.update(cx, |queue, cx| {
+                queue.toggle_mark(&item.pull.key(), mark, cx)
+            });
         }
+    }
+
+    /// Takes every mark off the selected pull request.
+    fn unmark_all(&mut self, cx: &mut Context<Self>) {
+        if let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) {
+            queue.update(cx, |queue, cx| queue.unmark_all(&item.pull.key(), cx));
+        }
+    }
+
+    /// Asks for a word of your own to mark the selected pull request with.
+    fn ask_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(item), Some(queue)) = (self.selected_item(cx), queue::get(cx)) else {
+            return;
+        };
+        let used = queue
+            .read(cx)
+            .lists
+            .marks()
+            .into_iter()
+            .map(|(mark, _)| mark)
+            .collect();
+        let key = item.pull.key();
+        marks::ask(item.marks, used, window, cx, move |mark, _, cx| {
+            queue.update(cx, |queue, cx| queue.toggle_mark(&key, &mark, cx));
+        });
     }
 
     /// Notes the selected pull request as seen now, as on opening it in the browser.
@@ -747,8 +776,10 @@ impl MainView {
                     .when(!asked.is_empty(), |facts| {
                         facts.child(fact(t!("Asked").into_owned(), asked.join(", ")))
                     })
-                    .when_some(item.mark.as_deref(), |facts, mark| {
-                        facts.child(fact(t!("Marked").into_owned(), mark_said(mark)))
+                    .when(!item.marks.is_empty(), |facts| {
+                        let said: Vec<String> =
+                            item.marks.iter().map(|mark| mark_said(mark)).collect();
+                        facts.child(fact(t!("Marked").into_owned(), said.join(", ")))
                     })
                     .when_some(item.stack.as_ref(), |facts, stack| {
                         let order: Vec<String> = stack
@@ -899,9 +930,7 @@ impl MainView {
                                     .child(format!("{}#{}", pull.repo, pull.number)),
                             )
                             .child(div().min_w_0().truncate().child(item.status()))
-                            .when_some(item.mark.as_deref(), |line, mark| {
-                                line.child(mark_chip(mark, theme))
-                            })
+                            .children(item.marks.iter().map(|mark| mark_chip(mark, theme)))
                             .children(pull.labels.iter().take(4).map(label_chip))
                             .child(div().flex_1()),
                     ),
@@ -1001,7 +1030,7 @@ fn filter_kinds() -> Vec<Kind> {
     ]
 }
 
-/// What each filter can be: the repositories and authors in the lists, and the states.
+/// What each filter can be: the repositories, authors and marks in the lists, and the states.
 fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
     match key {
         "repo" | "author" | "label" | "topic" => queue::get(cx)
@@ -1010,9 +1039,11 @@ fn filter_choices(key: &str, cx: &App) -> Vec<Choice> {
             .into_iter()
             .map(Choice::plain)
             .collect(),
-        "mark" => MARKS
-            .iter()
-            .map(|(value, said)| Choice::new(*value, *said))
+        "mark" => queue::get(cx)
+            .map(|queue| queue.read(cx).lists.marks())
+            .unwrap_or_else(|| Lists::default().marks())
+            .into_iter()
+            .map(|(value, said)| Choice::new(value, said))
             .collect(),
         "is" => IS
             .iter()
@@ -1540,29 +1571,55 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn m_marks_a_pull_and_m_x_takes_it_off(cx: &mut TestAppContext) {
+    fn m_puts_marks_on_beside_one_another_again_takes_one_off_and_m_x_takes_all(
+        cx: &mut TestAppContext,
+    ) {
         let (view, cx) = showing_three(cx);
-        let mark = |cx: &mut VisualTestContext| {
+        let marks = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, cx| {
-                view.selected_item(cx).and_then(|item| item.mark)
+                view.selected_item(cx)
+                    .map(|item| item.marks)
+                    .unwrap_or_default()
             })
         };
         cx.simulate_keystrokes("j m w");
-        assert_eq!(mark(cx).as_deref(), Some("waiting-for-author"));
+        assert_eq!(marks(cx), ["waiting-for-author"]);
+        cx.simulate_keystrokes("m b m r");
+        assert_eq!(marks(cx), ["waiting-for-author", "blocked", "reviewed"]);
         cx.simulate_keystrokes("m b");
-        assert_eq!(mark(cx).as_deref(), Some("blocked"));
+        assert_eq!(marks(cx), ["waiting-for-author", "reviewed"]);
         cx.simulate_keystrokes("m x");
-        assert_eq!(mark(cx), None);
+        assert!(marks(cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn mark_asks_for_a_word_of_your_own(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j m m");
+        // The box takes focus when the dialog's first drawn.
+        cx.run_until_parked();
+        cx.simulate_input("Follow up");
+        cx.simulate_keystrokes("enter");
+        let marks = view.read_with(cx, |view, cx| {
+            view.selected_item(cx)
+                .map(|item| item.marks)
+                .unwrap_or_default()
+        });
+        assert_eq!(marks, ["follow-up"]);
+        let open = cx.update(gpui_kit::component::WindowExt::has_active_dialog);
+        assert!(!open, "Return closes it");
     }
 
     #[gpui_kit::test]
     fn the_leader_runs_a_command_and_escape_closes_it(cx: &mut TestAppContext) {
         let (view, cx) = showing_three(cx);
         cx.simulate_keystrokes("j , p m w");
-        let mark = view.read_with(cx, |view, cx| {
-            view.selected_item(cx).and_then(|item| item.mark)
+        let marks = view.read_with(cx, |view, cx| {
+            view.selected_item(cx)
+                .map(|item| item.marks)
+                .unwrap_or_default()
         });
-        assert_eq!(mark.as_deref(), Some("waiting-for-author"));
+        assert_eq!(marks, ["waiting-for-author"]);
         cx.simulate_keystrokes("space g");
         assert!(
             view.read_with(cx, |view, _| view.leader.menu().is_some()),

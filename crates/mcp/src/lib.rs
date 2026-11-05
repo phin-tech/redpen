@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const FILTER_HELP: &str = "Narrows the list as Red Pen's filter bar does: repo:owner/name, author:login, \
-label:name (or +name), topic:name, mark:waiting-for-author|blocked|needs-testing, is:direct|return|team|mine|your-move|waiting|draft|following|changed|bot|\
+label:name (or +name), topic:name, mark:waiting-for-author|blocked|needs-testing|reviewed, is:direct|return|team|mine|your-move|waiting|draft|following|changed|bot|\
 stacked|failing|pending|passing|conflicts, and words to find in the title, repository, author or branch. -x, !x or \
 NOT x leaves x out; \"a phrase\" stays together.";
 
@@ -252,8 +252,9 @@ fn row(item: &Item) -> String {
             .collect();
         line.push_str(&format!(" [{}]", labels.join(", ")));
     }
-    if let Some(mark) = &item.mark {
-        line.push_str(&format!(" — marked {}", mark_said(mark)));
+    if !item.marks.is_empty() {
+        let said: Vec<String> = item.marks.iter().map(|mark| mark_said(mark)).collect();
+        line.push_str(&format!(" — marked {}", said.join(", ")));
     }
     if !item.changes.is_empty() {
         line.push_str(&format!(" — since last looked: {}", changes(item)));

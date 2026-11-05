@@ -3,6 +3,7 @@
 pub mod crash;
 pub mod database;
 mod files;
+pub mod hooks;
 mod links;
 pub mod lists;
 mod locale;
@@ -12,9 +13,10 @@ mod settings;
 mod state;
 
 pub use files::{move_files, write_atomically};
+pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
 pub use links::{link_target, path_from_file_url, repo_to_follow};
 pub use lists::{
-    Hold, IS, Item, Lists, MARKS, Narrow, Section, SnoozeFor, Stack, mark_said, stacks,
+    Hold, IS, Item, Lists, MARKS, Narrow, Section, SnoozeFor, Stack, mark_said, mark_word, stacks,
 };
 pub use locale::best_locale;
 pub use pull::{

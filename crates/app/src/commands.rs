@@ -31,6 +31,8 @@ pub const COMMANDS: &[&str] = &[
     "queue.filter",
     "queue.full",
     "queue.mark-blocked",
+    "queue.mark-other",
+    "queue.mark-reviewed",
     "queue.mark-testing",
     "queue.mark-waiting",
     "queue.next",

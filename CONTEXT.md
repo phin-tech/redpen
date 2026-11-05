@@ -58,8 +58,8 @@ request that concerns you is in the Review Queue or Your Pulls instead, wherever
 _Avoid_: watching, subscribed (the Forge's own words, for its notifications)
 
 **Mark**:
-A word of your own on a pull request, such as "waiting for author", "blocked" or "needs testing", kept in Red Pen; the
-Forge never knows. Unlike a Snooze or a Dismiss, it hides nothing.
+A word of your own on a pull request, such as "waiting for author", "blocked", "reviewed" or any you type, kept in Red
+Pen; the Forge never knows. A pull request can have several. Unlike a Snooze or a Dismiss, it hides nothing.
 _Avoid_: status (Red Pen's word for where a pull request stands), tag, label (the Forge's)
 
 **Saved Search**:
@@ -85,6 +85,11 @@ _Avoid_: done, archive, mute, ignore
 **Command**:
 Something the app does, by name (`queue.open`), which a menu item, a key or the palette runs.
 _Avoid_: action, which is GPUI's word for the message that carries one
+
+**Hook**:
+A program of your own that Red Pen runs when something happens on a pull request, such as your reviewing it. Listed
+in `hooks.toml`, beside the Settings, not in them.
+_Avoid_: script, plugin, extension, action
 
 **Settings**:
 What you've chosen in the Settings window, kept between runs.

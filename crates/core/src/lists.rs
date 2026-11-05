@@ -67,8 +67,8 @@ pub struct Item {
     pub changes: Vec<Change>,
     /// The stack it's in, if its base is another open pull request's branch, or another's base is its.
     pub stack: Option<Stack>,
-    /// Your mark on it, from [`MARKS`].
-    pub mark: Option<String>,
+    /// Your marks on it, in the order they went on: from [`MARKS`], or words of your own.
+    pub marks: Vec<String>,
 }
 
 /// Pull requests stacked on one another: each one's base is the branch of the one below.
@@ -187,11 +187,27 @@ pub fn stacks(pulls: &[Pull]) -> HashMap<String, Stack> {
 }
 
 /// The marks you can put on a pull request: what's written, and what's shown.
-pub const MARKS: [(&str, &str); 3] = [
+pub const MARKS: [(&str, &str); 4] = [
     ("waiting-for-author", "waiting for author"),
     ("blocked", "blocked"),
     ("needs-testing", "needs testing"),
+    // Done with it, as far as you're concerned, whatever the Forge has; a `marked` hook can log it.
+    ("reviewed", "reviewed"),
 ];
+
+/// A word typed as a mark, as it's kept: lowercase, with a dash for each run of spaces, since the filter bar reads
+/// `mark:` up to the next space. None if nothing's left of it.
+pub fn mark_word(typed: &str) -> Option<String> {
+    let word = typed
+        .trim()
+        .trim_start_matches(['-', '!', '+'])
+        .replace('"', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase();
+    (!word.is_empty()).then_some(word)
+}
 
 /// How a mark is shown: its words, or itself if it's none of [`MARKS`].
 pub fn mark_said(mark: &str) -> String {
@@ -303,7 +319,7 @@ impl Lists {
         pulls: Vec<Pull>,
         holds: &HashMap<String, Hold>,
         seen: &HashMap<String, Seen>,
-        marks: &HashMap<String, String>,
+        marks: &HashMap<String, Vec<String>>,
         now: Timestamp,
     ) -> Lists {
         let stacks = stacks(&pulls);
@@ -334,13 +350,13 @@ impl Lists {
             };
             let changes = changes(&pull, seen.get(&pull.key()));
             let stack = stacks.get(&pull.key()).cloned();
-            let mark = marks.get(&pull.key()).cloned();
+            let marks = marks.get(&pull.key()).cloned().unwrap_or_default();
             into.push(Item {
                 pull,
                 place,
                 changes,
                 stack,
-                mark,
+                marks,
             });
         }
         // What's waited longest on you comes first; your own, most recently active first.
@@ -495,7 +511,7 @@ impl Narrow {
             "author" => same(&pull.author),
             "label" => pull.labels.iter().any(|label| same(&label.name)),
             "topic" => pull.topics.iter().any(|topic| same(topic)),
-            "mark" => item.mark.as_deref().is_some_and(same),
+            "mark" => item.marks.iter().any(|mark| same(mark)),
             "is" => match value {
                 "direct" => item.place == Place::Review(Waiting::Direct),
                 "return" => item.place == Place::Review(Waiting::Return),
@@ -574,6 +590,25 @@ impl Lists {
         }
     }
 
+    /// The marks the filter bar offers, as what's written and what's shown: the usual ones, then any other on a pull
+    /// request in the lists, so a mark of your own can be picked as well as typed.
+    pub fn marks(&self) -> Vec<(String, String)> {
+        let mut marks: Vec<(String, String)> = MARKS
+            .iter()
+            .map(|(mark, said)| (mark.to_string(), said.to_string()))
+            .collect();
+        for mark in self.values("mark") {
+            if !marks
+                .iter()
+                .any(|(known, _)| known.eq_ignore_ascii_case(&mark))
+            {
+                let said = mark_said(&mark);
+                marks.push((mark, said));
+            }
+        }
+        marks
+    }
+
     /// Every value of `key` (`repo`, `author`, `label` or `topic`) in the lists, sorted, for the filter bar to offer.
     pub fn values(&self, key: &str) -> Vec<String> {
         let mut values: Vec<String> = self
@@ -585,7 +620,7 @@ impl Lists {
                     "author" => vec![pull.author.clone()],
                     "label" => pull.labels.iter().map(|label| label.name.clone()).collect(),
                     "topic" => pull.topics.clone(),
-                    "mark" => item.mark.iter().cloned().collect(),
+                    "mark" => item.marks.clone(),
                     _ => vec![],
                 }
             })
@@ -790,9 +825,23 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_mark_is_one_lowercase_word() {
+        use super::mark_word;
+        assert_eq!(
+            mark_word("  Follow Up  later").as_deref(),
+            Some("follow-up-later")
+        );
+        assert_eq!(mark_word("-\"Logged\"").as_deref(), Some("logged"));
+        assert_eq!(mark_word("  "), None);
+    }
+
+    #[test]
     fn a_mark_shows_on_its_row_and_narrows_the_lists() {
         use super::{Narrow, mark_said};
-        let marks = HashMap::from([(asked(1).key(), "waiting-for-author".to_string())]);
+        let marks = HashMap::from([(
+            asked(1).key(),
+            vec!["waiting-for-author".to_string(), "logged".to_string()],
+        )]);
         let lists = Lists::make_seen(
             vec![asked(1), asked(2)],
             &HashMap::new(),
@@ -800,7 +849,13 @@ mod tests {
             &marks,
             at("12:00"),
         );
-        assert_eq!(lists.review[0].mark.as_deref(), Some("waiting-for-author"));
+        assert_eq!(lists.review[0].marks, ["waiting-for-author", "logged"]);
+        let logged: Vec<u64> = lists
+            .narrowed(&Narrow::parse("mark:logged"))
+            .rows()
+            .map(|item| item.pull.number)
+            .collect();
+        assert_eq!(logged, [1], "any of its marks will do");
         let marked = Narrow::parse("mark:waiting-for-author");
         let numbers: Vec<u64> = lists
             .narrowed(&marked)
@@ -816,7 +871,38 @@ mod tests {
             .collect();
         assert_eq!(numbers, [2]);
         assert_eq!(mark_said("blocked"), "blocked");
-        assert_eq!(lists.values("mark"), ["waiting-for-author"]);
+        assert_eq!(lists.values("mark"), ["logged", "waiting-for-author"]);
+    }
+
+    #[test]
+    fn the_filter_bar_offers_the_usual_marks_and_any_other_in_the_lists() {
+        let marks = HashMap::from([
+            (asked(1).key(), vec!["logged".to_string()]),
+            (asked(2).key(), vec!["blocked".to_string()]),
+        ]);
+        let lists = Lists::make_seen(
+            vec![asked(1), asked(2)],
+            &HashMap::new(),
+            &HashMap::new(),
+            &marks,
+            at("12:00"),
+        );
+        let offered: Vec<String> = lists.marks().into_iter().map(|(mark, _)| mark).collect();
+        assert_eq!(
+            offered,
+            [
+                "waiting-for-author",
+                "blocked",
+                "needs-testing",
+                "reviewed",
+                "logged"
+            ]
+        );
+        assert_eq!(
+            Lists::default().marks().len(),
+            super::MARKS.len(),
+            "the usual ones, with nothing marked"
+        );
     }
 
     #[test]

@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use gpui_kit::*;
 use jiff::Timestamp;
-use redpen_core::{Account, Comment, Forge, Hold, Item, Lists, Pull, TokenSource};
+use redpen_core::{Account, Comment, Event, Forge, Hold, Item, Lists, Pull, TokenSource, Watch};
 
-use crate::{database, menu_bar, settings};
+use crate::{database, hooks, menu_bar, settings};
 
 pub struct Queue {
     /// The latest from every Account; an Account that couldn't be reached keeps what it had.
@@ -23,6 +23,8 @@ pub struct Queue {
     undo: Vec<String>,
     /// What's been said on each pull request previewed, by `Pull::key`, as of its `activity` then.
     conversations: HashMap<String, (Timestamp, Talk)>,
+    /// What's been noted of each pull request, to tell at a refresh what's new for the hooks.
+    watch: Watch,
 }
 
 /// A pull request's conversation, as far as it's been fetched.
@@ -57,10 +59,18 @@ pub fn init(cx: &mut App) {
         refreshing: false,
         undo: vec![],
         conversations: HashMap::new(),
+        watch: Watch::default(),
     });
     cx.set_global(Shared(queue.clone()));
     // The lists from what was cached, so a launch shows them at once rather than nothing until the forges answer.
-    queue.update(cx, |queue, cx| queue.rebuild(cx));
+    queue.update(cx, |queue, cx| {
+        // What's happened since the cache was fetched, even with Red Pen closed, is news at the first refresh.
+        if let Some(fetched) = queue.refreshed {
+            let accounts: Vec<i64> = queue.accounts.iter().map(|account| account.id).collect();
+            queue.watch.start(&accounts, &queue.pulls, fetched);
+        }
+        queue.rebuild(cx);
+    });
     // Captures show made-up pull requests, and tests what they're given: never anyone's own.
     if showing_sample() {
         // As if you'd looked at some before, and some had changed since, and one were new.
@@ -71,7 +81,7 @@ pub fn init(cx: &mut App) {
         database::note_unseen(&pulls[1..2], false, cx);
         database::note_unseen(&pulls, true, cx);
         if let Some(waiting) = pulls.iter().find(|pull| pull.number == 4790) {
-            database::mark(&waiting.key(), Some("waiting-for-author"), cx);
+            database::mark(&waiting.key(), "waiting-for-author", cx);
         }
         queue.update(cx, |queue, cx| queue.show(pulls, cx));
         return;
@@ -192,9 +202,14 @@ impl Queue {
         self.errors.clear();
         // The first time, everything's as you'd expect it; after that, a pull request Red Pen hasn't met is new.
         let first = database::seen(cx).is_empty();
+        let marks = database::marks(cx);
         for (account, result) in results {
             match result {
                 Ok(pulls) => {
+                    for (event, pull) in self.watch.news(account.id, &pulls, Timestamp::now()) {
+                        let on = marks.get(&pull.key()).map(Vec::as_slice).unwrap_or(&[]);
+                        hooks::fire(&event, &pull, on);
+                    }
                     self.pulls.retain(|pull| pull.account != account.id);
                     database::cache_pulls(account.id, &pulls, cx);
                     database::note_unseen(&pulls, first, cx);
@@ -251,10 +266,36 @@ impl Queue {
         }
     }
 
-    /// Puts your `mark` on the pull request `key` names, or with none, takes it off.
-    pub fn mark(&mut self, key: &str, mark: Option<&str>, cx: &mut Context<Self>) {
-        database::mark(key, mark, cx);
+    /// Puts `mark` on the pull request `key` names, or takes it off if it's on already.
+    pub fn toggle_mark(&mut self, key: &str, mark: &str, cx: &mut Context<Self>) {
+        let on = database::marks(cx).remove(key).unwrap_or_default();
+        let event = if on.iter().any(|kept| kept == mark) {
+            database::unmark(key, Some(mark), cx);
+            Event::Unmarked(mark.to_string())
+        } else {
+            database::mark(key, mark, cx);
+            Event::Marked(mark.to_string())
+        };
+        self.fire(&event, key, cx);
         self.rebuild(cx);
+    }
+
+    /// Takes every mark off the pull request `key` names.
+    pub fn unmark_all(&mut self, key: &str, cx: &mut Context<Self>) {
+        let on = database::marks(cx).remove(key).unwrap_or_default();
+        database::unmark(key, None, cx);
+        for mark in on {
+            self.fire(&Event::Unmarked(mark), key, cx);
+        }
+        self.rebuild(cx);
+    }
+
+    /// Runs the hooks for `event` on the pull request `key` names, with its marks as they are now.
+    fn fire(&self, event: &Event, key: &str, cx: &App) {
+        if let Some(pull) = self.pulls.iter().find(|pull| pull.key() == key) {
+            let marks = database::marks(cx).remove(key).unwrap_or_default();
+            hooks::fire(event, pull, &marks);
+        }
     }
 
     /// Snoozes `item` until `until`, or with none, Dismisses it.
@@ -266,6 +307,11 @@ impl Queue {
             place: item.place.key().to_string(),
         };
         database::hold(&key, &hold, cx);
+        let event = match until {
+            Some(until) => Event::Snoozed(until),
+            None => Event::Dismissed,
+        };
+        hooks::fire(&event, &item.pull, &item.marks);
         self.undo.push(key);
         self.rebuild(cx);
     }

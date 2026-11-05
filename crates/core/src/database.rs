@@ -61,6 +61,15 @@ const MIGRATIONS: &[&str] = &[
         account INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
         at TEXT NOT NULL
     );",
+    // 7: several marks on one pull request, each a row, kept in the order they were put on.
+    "CREATE TABLE marked (
+        key TEXT NOT NULL,
+        mark TEXT NOT NULL,
+        PRIMARY KEY (key, mark)
+    );
+    INSERT INTO marked (key, mark) SELECT key, mark FROM marks;
+    DROP TABLE marks;
+    ALTER TABLE marked RENAME TO marks;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -323,18 +332,36 @@ impl Database {
         Ok(())
     }
 
-    /// Your marks on pull requests, by `Pull::key`.
-    pub fn marks(&self) -> Result<HashMap<String, String>, DatabaseError> {
-        let mut statement = self.connection.prepare("SELECT key, mark FROM marks")?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+    /// Your marks on pull requests, by `Pull::key`, each pull request's in the order they were put on.
+    pub fn marks(&self) -> Result<HashMap<String, Vec<String>>, DatabaseError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT key, mark FROM marks ORDER BY rowid")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut marks: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (key, mark) = row?;
+            marks.entry(key).or_default().push(mark);
+        }
+        Ok(marks)
     }
 
-    /// Marks the pull request `key` names, or with none, takes its mark off.
-    pub fn mark(&self, key: &str, mark: Option<&str>) -> Result<(), DatabaseError> {
+    /// Puts `mark` on the pull request `key` names, beside any others. One it has already stays where it was.
+    pub fn mark(&self, key: &str, mark: &str) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO marks (key, mark) VALUES (?1, ?2)",
+            params![key, mark],
+        )?;
+        Ok(())
+    }
+
+    /// Takes `mark` off the pull request `key` names, or with none, every mark.
+    pub fn unmark(&self, key: &str, mark: Option<&str>) -> Result<(), DatabaseError> {
         match mark {
             Some(mark) => self.connection.execute(
-                "INSERT OR REPLACE INTO marks (key, mark) VALUES (?1, ?2)",
+                "DELETE FROM marks WHERE key = ?1 AND mark = ?2",
                 params![key, mark],
             )?,
             None => self
@@ -390,7 +417,7 @@ impl Database {
         for pull in holds.keys().filter(|pull| !open.contains(pull)) {
             self.release(pull)?;
         }
-        let mut statement = self.connection.prepare("SELECT key FROM marks")?;
+        let mut statement = self.connection.prepare("SELECT DISTINCT key FROM marks")?;
         let marked: Vec<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -559,16 +586,43 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_is_kept_changed_and_taken_off() {
+    fn a_pull_keeps_several_marks_in_the_order_they_went_on() {
         let database = Database::in_memory().unwrap();
-        database.mark("1:a/b#1", Some("blocked")).unwrap();
-        database.mark("1:a/b#1", Some("needs-testing")).unwrap();
-        assert_eq!(database.marks().unwrap()["1:a/b#1"], "needs-testing");
-        database.mark("1:a/b#1", None).unwrap();
+        database.mark("1:a/b#1", "blocked").unwrap();
+        database.mark("1:a/b#1", "needs-testing").unwrap();
+        database.mark("1:a/b#1", "blocked").unwrap();
+        assert_eq!(
+            database.marks().unwrap()["1:a/b#1"],
+            ["blocked", "needs-testing"]
+        );
+        database.unmark("1:a/b#1", Some("blocked")).unwrap();
+        assert_eq!(database.marks().unwrap()["1:a/b#1"], ["needs-testing"]);
+        database.mark("1:a/b#1", "logged").unwrap();
+        database.unmark("1:a/b#1", None).unwrap();
         assert!(database.marks().unwrap().is_empty());
-        database.mark("1:a/b#2", Some("blocked")).unwrap();
+        database.mark("1:a/b#2", "blocked").unwrap();
+        database.mark("1:a/b#2", "logged").unwrap();
         database.forget_holds_except(&[]).unwrap();
         assert!(database.marks().unwrap().is_empty(), "gone once it closes");
+    }
+
+    #[test]
+    fn a_mark_from_before_several_were_allowed_is_kept() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..6] {
+            connection.execute_batch(sql).unwrap();
+        }
+        connection
+            .execute(
+                "INSERT INTO marks (key, mark) VALUES ('1:a/b#1', 'blocked')",
+                [],
+            )
+            .unwrap();
+        connection.pragma_update(None, "user_version", 6).unwrap();
+        let database = Database::migrate(connection).unwrap();
+        assert_eq!(database.marks().unwrap()["1:a/b#1"], ["blocked"]);
+        database.mark("1:a/b#1", "logged").unwrap();
+        assert_eq!(database.marks().unwrap()["1:a/b#1"], ["blocked", "logged"]);
     }
 
     #[test]
