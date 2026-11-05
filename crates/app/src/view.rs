@@ -10,12 +10,12 @@ use redpen_core::{
     SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
-use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
+use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters, Kind};
 
 use crate::commands::{self, COMMANDS};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
-use crate::{leader, marks, queue, restore, searches, settings, theme};
+use crate::{leader, marks, queue, restore, searches, settings, theme, when};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
@@ -85,6 +85,8 @@ pub struct MainView {
     show_bots: bool,
     /// The leader menu behind `,`, and where its keys have got to.
     leader: Leader,
+    /// The date prompt, over the lists, while it asks when a Snooze or an exclusion ends.
+    date_prompt: Option<(Entity<DatePrompt>, Subscription)>,
     /// A word on what the last Command did, in the footer, such as a command copied.
     said: Option<String>,
     preview_scroll: ScrollHandle,
@@ -159,6 +161,7 @@ impl MainView {
             looking: None,
             show_bots: false,
             leader: Leader::new(leader::tree()),
+            date_prompt: None,
             said: None,
             preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
@@ -188,14 +191,69 @@ impl MainView {
         }
     }
 
+    /// Asks when to snooze the selected pull request, or exclude its repository, until: a day on a calendar, or
+    /// typed as `fri 3pm`, `+2h` or `next mon`. The prompt sits over the lists and takes the keys until it's done.
+    fn ask_until(&mut self, what: Until, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.selected_item(cx) else {
+            return;
+        };
+        let now = Zoned::now();
+        let title = match what {
+            Until::Snooze => t!("Snooze until"),
+            Until::Exclude => t!("Exclude %{repo} until", repo = item.pull.repo),
+        };
+        let from = when::moment(&now);
+        let zone = now.time_zone().clone();
+        let prompt = cx.new(|cx| DatePrompt::new(&title, from, from, false, window, cx));
+        let events = cx.subscribe_in(
+            &prompt,
+            window,
+            move |this, _, event: &DateEvent, window, cx| {
+                this.date_prompt = None;
+                this.chose_until(what, *event, &zone, window, cx);
+                cx.notify();
+            },
+        );
+        self.date_prompt = Some((prompt, events));
+        cx.notify();
+    }
+
+    /// Snoozes or excludes until what the date prompt chose, unless it was dismissed or chose a time gone by.
+    fn chose_until(
+        &mut self,
+        what: Until,
+        event: DateEvent,
+        zone: &jiff::tz::TimeZone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        let DateEvent::Chosen(chosen) = event else {
+            return;
+        };
+        match when::timestamp(chosen, zone) {
+            Some(until) if until > Timestamp::now() => match what {
+                Until::Snooze => self.hold_until(Some(until), cx),
+                Until::Exclude => self.exclude_until(Some(until), cx),
+            },
+            _ => self.say(t!("That time's already gone.").into_owned(), cx),
+        }
+    }
+
     /// Excludes the selected pull request's repository for `how_long`, keeping the selection where it was.
     fn exclude(&mut self, how_long: ExcludeFor, cx: &mut Context<Self>) {
+        let until = how_long.until(&Zoned::now());
+        self.exclude_until(until, cx);
+    }
+
+    /// Excludes the selected pull request's repository until `until`, or with none for good, keeping the selection
+    /// where it was.
+    fn exclude_until(&mut self, until: Option<Timestamp>, cx: &mut Context<Self>) {
         let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
             return;
         };
         let at = self.position(&self.lists(cx)).unwrap_or(0) as isize;
         let now = Zoned::now();
-        let until = how_long.until(&now);
         let repo = item.pull.repo.clone();
         queue.update(cx, |queue, cx| queue.exclude(&repo, until, cx));
         let said = match until {
@@ -260,11 +318,17 @@ impl MainView {
 
     /// Holds the selected pull request, keeping the selection where it was in the list.
     fn hold(&mut self, until: Option<SnoozeFor>, cx: &mut Context<Self>) {
+        let until = until.map(|choice| choice.until(&Zoned::now()));
+        self.hold_until(until, cx);
+    }
+
+    /// Snoozes the selected pull request until `until`, or with none, Dismisses it, keeping the selection where it
+    /// was in the list.
+    fn hold_until(&mut self, until: Option<Timestamp>, cx: &mut Context<Self>) {
         let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
             return;
         };
         let at = self.position(&self.lists(cx)).unwrap_or(0) as isize;
-        let until = until.map(|choice| choice.until(&Zoned::now()));
         queue.update(cx, |queue, cx| queue.hold(&item, until, cx));
         self.selected = None;
         self.select(at, cx);
@@ -363,6 +427,8 @@ impl MainView {
             "queue.snooze-tomorrow" => self.hold(Some(SnoozeFor::Tomorrow), cx),
             "queue.snooze-monday" => self.hold(Some(SnoozeFor::Monday), cx),
             "queue.dismiss" => self.hold(None, cx),
+            "queue.snooze-until" => self.ask_until(Until::Snooze, window, cx),
+            "queue.exclude-until" => self.ask_until(Until::Exclude, window, cx),
             "queue.exclude-day" => self.exclude(ExcludeFor::Day, cx),
             "queue.exclude-week" => self.exclude(ExcludeFor::Week, cx),
             "queue.exclude-month" => self.exclude(ExcludeFor::Month, cx),
@@ -1108,6 +1174,13 @@ fn filter_kinds() -> Vec<Kind> {
     ]
 }
 
+/// What a time chosen in the date prompt is for.
+#[derive(Clone, Copy)]
+enum Until {
+    Snooze,
+    Exclude,
+}
+
 /// How many headings come before row `to` among the list's children: each section's, and with the lists `grouped`
 /// by repository, each repository's in it, so scrolling to a row counts them.
 fn headings_before(lists: &Lists, to: usize, grouped: bool) -> usize {
@@ -1292,7 +1365,8 @@ impl Render for MainView {
                     .child(self.preview_pane(&item, true, cx))
             });
         let theme = cx.theme();
-        v_flex()
+        let prompt = self.date_prompt.as_ref().map(|(prompt, _)| prompt.clone());
+        let main = v_flex()
             .size_full()
             .track_focus(&self.focus)
             // With the leader menu open, the list's keys are off, so none waits for a second key of its own.
@@ -1384,7 +1458,25 @@ impl Render for MainView {
                     .menu()
                     .map(|menu| which_key_for(leader::KEY, &menu, Placement::Bottom, cx)),
             )
-            .child(self.footer(cx))
+            .child(self.footer(cx));
+        // The date prompt is beside the list, not in it, so the list's keys (f, s, Escape) don't reach past it.
+        div()
+            .size_full()
+            .child(main)
+            .when_some(prompt, |this, prompt| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .justify_center()
+                        .items_start()
+                        .pt(px(72.))
+                        .child(prompt),
+                )
+            })
     }
 }
 
@@ -1847,6 +1939,45 @@ mod tests {
         assert_eq!(headings_before(&lists, 0, true), 2, "and a/a's");
         assert_eq!(headings_before(&lists, 1, true), 2);
         assert_eq!(headings_before(&lists, 2, true), 3, "and b/b's");
+    }
+
+    #[gpui_kit::test]
+    fn s_s_snoozes_until_a_time_typed_into_the_date_prompt(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j s s");
+        cx.run_until_parked();
+        // The prompt reads keys as they're pressed.
+        cx.simulate_keystrokes("f r i space 3 p m enter");
+        cx.run_until_parked();
+        let (held, full) = view.read_with(cx, |view, cx| {
+            (queue::get(cx).unwrap().read(cx).lists.held, view.full)
+        });
+        assert_eq!(held, 1, "snoozed");
+        assert!(!full, "the f in fri was typed, not a key for the list");
+        let open = cx.update(gpui_kit::component::WindowExt::has_active_dialog);
+        assert!(!open, "the prompt closed");
+    }
+
+    #[gpui_kit::test]
+    fn x_t_excludes_until_a_time_typed_and_escape_changes_nothing(cx: &mut TestAppContext) {
+        let (_view, cx) = showing_three(cx);
+        cx.update(|_, cx| settings::in_memory(cx));
+        cx.simulate_keystrokes("j x t");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| settings::current(cx).excluded.is_empty()));
+        cx.simulate_keystrokes("x t");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("+ 3 d enter");
+        cx.run_until_parked();
+        let excluded = cx.update(|_, cx| settings::current(cx).excluded);
+        assert_eq!(excluded.len(), 1);
+        let left = excluded[0].until.unwrap().duration_since(Timestamp::now());
+        assert!(
+            left > jiff::SignedDuration::from_hours(24 * 2),
+            "about three days: {left:?}"
+        );
     }
 
     #[gpui_kit::test]

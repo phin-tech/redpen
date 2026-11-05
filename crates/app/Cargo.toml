@@ -25,6 +25,8 @@ redpen-core.workspace = true
 redpen-forges.workspace = true
 redpen-mcp.workspace = true
 typecase.workspace = true
+# What the date prompt chooses: a day, and maybe a time, as typed.
+typecase-dates.workspace = true
 futures = "0.3"
 # The menu bar extra and its shortcut, and decoding its icon.
 tray-icon = "0.26"

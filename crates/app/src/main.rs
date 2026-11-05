@@ -25,6 +25,7 @@ mod theme;
 mod update;
 mod view;
 mod welcome;
+mod when;
 
 use gpui_kit::assets::AllAssets;
 

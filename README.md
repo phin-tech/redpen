@@ -26,8 +26,10 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `g r` | open its repository in the browser |
 | `y` | copy the link |
 | `s l` `s t` `s m` | snooze for 3 hours, until tomorrow, until Monday |
+| `s s` | snooze until a time you pick on a calendar or type: `fri 3pm`, `+2h`, `next mon`, `in two weeks` |
 | `d` | dismiss until something happens |
 | `x d` `x w` `x m` `x x` | exclude the repository for a day, a week, a month, for good (Settings › Excluded Repositories brings one back) |
+| `x t` | exclude the repository until a time you pick or type, as `s s` does |
 | `u` | undo the last snooze, dismiss or exclude |
 | `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
 | `f` | show the pull request over the whole window |
