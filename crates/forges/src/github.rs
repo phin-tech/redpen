@@ -1,4 +1,4 @@
-//! GitHub, through its GraphQL API: one query asks three searches at once, with everything Red Pen needs of each
+//! GitHub, through its GraphQL API: three searches, each asked a page at a time, with everything Red Pen needs of each
 //! pull request.
 
 use anyhow::{Context as _, bail};
@@ -12,21 +12,25 @@ use serde_json::json;
 
 use crate::{agent, latest};
 
-const SEARCHES: &str = r#"
-query($requested: String!, $reviewed: String!, $mine: String!) {
+/// One page of one search. GitHub gives a query about ten seconds and answers 502 past that, and each pull request
+/// here is costly (`mergeable` is worked out as it's asked for), so a busy account's searches go a page at a time
+/// rather than all at once.
+const SEARCH: &str = r#"
+query($query: String!, $first: Int!, $after: String) {
   viewer { login }
-  requested: search(query: $requested, type: ISSUE, first: 50) { nodes { ...pull } }
-  reviewed: search(query: $reviewed, type: ISSUE, first: 50) { nodes { ...pull } }
-  mine: search(query: $mine, type: ISSUE, first: 50) { nodes { ...pull } }
+  search(query: $query, type: ISSUE, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ...pull }
+  }
 }
 "#;
 
-/// Followed repositories, asked apart, so a busy one that's slow to answer can't take the rest with it.
-const FOLLOWED: &str = r#"
-query($followed: String!) {
-  followed: search(query: $followed, type: ISSUE, first: 30) { nodes { ...pull } }
-}
-"#;
+/// How many pull requests a page asks for, and the fewer each try asks for after GitHub was too slow.
+const PAGES: [u32; 3] = [20, 8, 3];
+
+/// The most pull requests each of your own searches brings, and a followed repository's, which asks nothing of you.
+const MOST: usize = 100;
+const MOST_FOLLOWED: usize = 30;
 
 const FRAGMENT: &str = r#"
 fragment pull on PullRequest {
@@ -86,18 +90,34 @@ pub fn viewer(host: &str, token: &str) -> anyhow::Result<String> {
 }
 
 pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
-    let data: Data = ask(
-        &account.host,
-        token,
-        &format!("{SEARCHES}{FRAGMENT}"),
-        json!({
-            "requested": format!("{OPEN} review-requested:@me"),
-            "reviewed": format!("{OPEN} reviewed-by:@me -author:@me"),
-            "mine": format!("{OPEN} author:@me"),
-        }),
-    )?;
-    let viewer = data.viewer.login.clone();
-    let mut pulls = data.pulls(account.id);
+    let host = &account.host;
+    let ask_page = |query: &str, first: u32, after: Option<&str>| -> anyhow::Result<Searched> {
+        ask(
+            host,
+            token,
+            &format!("{SEARCH}{FRAGMENT}"),
+            json!({ "query": query, "first": first, "after": after }),
+        )
+    };
+    let mut viewer = String::new();
+    let mut pulls = vec![];
+    for (what, query) in [
+        ("asked of you", format!("{OPEN} review-requested:@me")),
+        (
+            "you've reviewed",
+            format!("{OPEN} reviewed-by:@me -author:@me"),
+        ),
+        ("yours", format!("{OPEN} author:@me")),
+    ] {
+        let (login, nodes) = search(|first, after| ask_page(&query, first, after), MOST)
+            .with_context(|| format!("the pull requests {what}"))?;
+        viewer = login;
+        pulls.extend(
+            nodes
+                .into_iter()
+                .map(|node| node.into_pull(account.id, &viewer)),
+        );
+    }
     if !account.follows.is_empty() {
         // Several `repo:` qualifiers find pull requests in any of them.
         let repos: Vec<String> = account
@@ -105,17 +125,12 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
             .iter()
             .map(|repo| format!("repo:{repo}"))
             .collect();
-        let followed: anyhow::Result<Followed> = ask(
-            &account.host,
-            token,
-            &format!("{FOLLOWED}{FRAGMENT}"),
-            json!({ "followed": format!("{OPEN} {}", repos.join(" ")) }),
-        );
-        match followed {
-            Ok(followed) => pulls.extend(
-                followed
-                    .followed
-                    .into_pulls()
+        let query = format!("{OPEN} {}", repos.join(" "));
+        // Apart, so a busy one that's slow to answer can't take the rest with it.
+        match search(|first, after| ask_page(&query, first, after), MOST_FOLLOWED) {
+            Ok((_, nodes)) => pulls.extend(
+                nodes
+                    .into_iter()
                     .map(|node| node.into_pull(account.id, &viewer)),
             ),
             Err(error) => tracing::warn!("followed repositories: {error:#}"),
@@ -123,6 +138,55 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
     }
     attach_stacks(&account.host, token, &mut pulls);
     Ok(pulls)
+}
+
+/// Whether GitHub gave up on a query for taking too long, as it does with a 502, or with an error that says so.
+fn too_slow(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::StatusCode(502..=504))
+        ) || cause.to_string().contains("timeout")
+    })
+}
+
+/// Every pull request a search finds, up to `most`, a page at a time from `page` (asked for how many, and after
+/// which cursor), with who's asking. A page GitHub is too slow with is asked again for fewer; only when the
+/// fewest is too slow too does the search fail, rather than give some of what it found as though it were all.
+fn search(
+    mut page: impl FnMut(u32, Option<&str>) -> anyhow::Result<Searched>,
+    most: usize,
+) -> anyhow::Result<(String, Vec<Node>)> {
+    let mut viewer = String::new();
+    let mut found = vec![];
+    let mut after: Option<String> = None;
+    let mut size = 0;
+    while found.len() < most {
+        let first = PAGES[size].min((most - found.len()) as u32);
+        let mut answer = match page(first, after.as_deref()) {
+            Ok(answer) => answer,
+            Err(error) if too_slow(&error) && size + 1 < PAGES.len() => {
+                tracing::info!("GitHub was too slow with {first} at once; asking for fewer");
+                size += 1;
+                continue;
+            }
+            Err(error) if too_slow(&error) => {
+                return Err(error.context("GitHub took too long to answer, even a few at a time"));
+            }
+            Err(error) => return Err(error),
+        };
+        viewer = answer.viewer.login;
+        found.extend(answer.search.take_pulls());
+        match answer.search.page_info {
+            PageInfo {
+                has_next_page: true,
+                end_cursor: Some(cursor),
+            } => after = Some(cursor),
+            _ => break,
+        }
+    }
+    found.truncate(most);
+    Ok((viewer, found))
 }
 
 const CONVERSATION: &str = r#"
@@ -340,6 +404,22 @@ struct Error {
     message: String,
 }
 
+/// One page of a search, and who asked.
+#[derive(Deserialize)]
+struct Searched {
+    viewer: Login,
+    search: Search,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// The three searches as one answer, as `tests/github.json` has them.
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Data {
     viewer: Login,
@@ -348,17 +428,13 @@ struct Data {
     mine: Search,
 }
 
-#[derive(Deserialize)]
-struct Followed {
-    followed: Search,
-}
-
+#[cfg(test)]
 impl Data {
     fn pulls(self, account: i64) -> Vec<Pull> {
         let viewer = self.viewer.login;
         [self.requested, self.reviewed, self.mine]
             .into_iter()
-            .flat_map(Search::into_pulls)
+            .flat_map(|mut search| search.take_pulls())
             .map(|node| node.into_pull(account, &viewer))
             .collect()
     }
@@ -366,16 +442,20 @@ impl Data {
 
 #[derive(Deserialize)]
 struct Search {
+    #[serde(rename = "pageInfo", default)]
+    page_info: PageInfo,
     nodes: Vec<Found>,
 }
 
 impl Search {
     /// Its pull requests: a search can turn up an issue, which has none of a pull request's fields.
-    fn into_pulls(self) -> impl Iterator<Item = Node> {
-        self.nodes.into_iter().filter_map(|node| match node {
-            Found::Pull(node) => Some(*node),
-            Found::Other(_) => None,
-        })
+    fn take_pulls(&mut self) -> impl Iterator<Item = Node> + use<> {
+        std::mem::take(&mut self.nodes)
+            .into_iter()
+            .filter_map(|node| match node {
+                Found::Pull(node) => Some(*node),
+                Found::Other(_) => None,
+            })
     }
 }
 
@@ -721,6 +801,100 @@ mod tests {
         assert_eq!(github.url, "https://github.com/phin-tech/redpen/stack/7");
         assert_eq!(github.numbers, [10, 12, 14]);
         assert_eq!(github.merged, [10]);
+    }
+
+    /// A page of `count` pull requests, as GitHub answers a search, with a cursor for the next if there's more.
+    fn page(count: usize, more: Option<&str>) -> super::Searched {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/github.json")).unwrap();
+        let pull = sample["mine"]["nodes"][0].clone();
+        serde_json::from_value(serde_json::json!({
+            "viewer": { "login": "me" },
+            "search": {
+                "pageInfo": { "hasNextPage": more.is_some(), "endCursor": more },
+                "nodes": vec![pull; count],
+            }
+        }))
+        .unwrap()
+    }
+
+    fn bad_gateway() -> anyhow::Error {
+        anyhow::Error::new(ureq::Error::StatusCode(502)).context("github.com didn't answer")
+    }
+
+    #[test]
+    fn a_search_goes_a_page_at_a_time_up_to_its_most() {
+        let mut asked = vec![];
+        let (viewer, found) = super::search(
+            |first, after| {
+                asked.push((first, after.map(str::to_string)));
+                Ok(page(first as usize, Some("next")))
+            },
+            50,
+        )
+        .unwrap();
+        assert_eq!(viewer, "me");
+        assert_eq!(found.len(), 50);
+        assert_eq!(
+            asked,
+            [
+                (20, None),
+                (20, Some("next".to_string())),
+                (10, Some("next".to_string()))
+            ],
+            "the last page asks only for what's left"
+        );
+        let (_, all) = super::search(|_, _| Ok(page(4, None)), 50).unwrap();
+        assert_eq!(all.len(), 4, "a search with no more stops there");
+    }
+
+    #[test]
+    fn a_page_github_is_too_slow_with_is_asked_again_for_fewer() {
+        let mut asked = vec![];
+        let (_, found) = super::search(
+            |first, _| {
+                asked.push(first);
+                if first > 8 {
+                    Err(bad_gateway())
+                } else {
+                    Ok(page(first as usize, None))
+                }
+            },
+            100,
+        )
+        .unwrap();
+        assert_eq!(asked, [20, 8]);
+        assert_eq!(found.len(), 8);
+    }
+
+    #[test]
+    fn a_search_too_slow_even_a_few_at_a_time_fails_rather_than_give_part() {
+        let mut tries = 0;
+        let error = super::search(
+            |first, after| {
+                tries += 1;
+                match after {
+                    None => Ok(page(first as usize, Some("next"))),
+                    Some(_) => Err(bad_gateway()),
+                }
+            },
+            100,
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(tries, 4, "the first page, then three tries at the second");
+        assert_eq!(
+            format!("{error:#}"),
+            "GitHub took too long to answer, even a few at a time: github.com didn't answer: http status: 502"
+        );
+        let other = super::search(|_, _| Err(anyhow::anyhow!("Bad credentials")), 100)
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            other.to_string(),
+            "Bad credentials",
+            "only slowness is tried again"
+        );
     }
 
     #[test]
