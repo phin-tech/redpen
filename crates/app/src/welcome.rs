@@ -392,9 +392,50 @@ impl Render for WelcomeView {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEYS, hotkey_said};
+    use super::{KEYS, hotkey_said, open_if_new};
     use crate::commands::COMMANDS;
     use crate::shortcuts::key_for;
+    use crate::{database, queue, restore, settings, theme};
+    use gpui_kit::TestAppContext;
+    use redpen_core::{Forge, TokenSource};
+
+    fn launch(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            settings::in_memory(cx);
+            restore::in_memory(cx);
+            database::init(cx);
+            queue::init(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn welcome_opens_at_the_first_launch_and_not_again(cx: &mut TestAppContext) {
+        launch(cx);
+        cx.update(open_if_new);
+        assert_eq!(cx.windows().len(), 1, "Welcome opened");
+        assert!(cx.update(|cx| restore::welcomed(cx)));
+        cx.update(|cx| cx.windows()[0].update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(open_if_new);
+        assert_eq!(cx.windows().len(), 0, "not again");
+    }
+
+    #[gpui_kit::test]
+    fn someone_with_accounts_already_is_not_welcomed_on_updating(cx: &mut TestAppContext) {
+        launch(cx);
+        cx.update(|cx| {
+            database::add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh, cx);
+            open_if_new(cx);
+        });
+        assert_eq!(cx.windows().len(), 0);
+        assert!(
+            cx.update(|cx| restore::welcomed(cx)),
+            "nor at the launch after, if they remove them"
+        );
+    }
 
     #[test]
     fn every_key_welcome_shows_is_a_bound_command() {

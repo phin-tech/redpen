@@ -33,6 +33,15 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// Nothing remembered, and kept nowhere, for a test.
+#[cfg(test)]
+pub fn in_memory(cx: &mut App) {
+    cx.set_global(Remembered {
+        state: State::default(),
+        path: None,
+    });
+}
+
 /// Whether Welcome has been shown, or wasn't needed.
 pub fn welcomed(cx: &App) -> bool {
     cx.try_global::<Remembered>()
