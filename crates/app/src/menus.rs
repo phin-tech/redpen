@@ -95,6 +95,7 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                 run(t!("Actual Text Size"), "view.actual-text"),
                 MenuItem::separator(),
                 run(t!("Dark Mode"), "view.dark"),
+                run(t!("Group by Repository"), "view.group-repo"),
                 // macOS adds Enter Full Screen here itself; ⌃⌘F stays bound to window.fullscreen for it.
             ],
         ),
@@ -115,7 +116,18 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                 run(t!("Snooze until Tomorrow"), "queue.snooze-tomorrow"),
                 run(t!("Snooze until Monday"), "queue.snooze-monday"),
                 run(t!("Dismiss until Something Happens"), "queue.dismiss"),
-                run(t!("Undo Snooze or Dismiss"), "queue.undo"),
+                run(t!("Undo Snooze, Dismiss or Exclude"), "queue.undo"),
+                MenuItem::separator(),
+                run(t!("Exclude the Repository for a Day"), "queue.exclude-day"),
+                run(
+                    t!("Exclude the Repository for a Week"),
+                    "queue.exclude-week",
+                ),
+                run(
+                    t!("Exclude the Repository for a Month"),
+                    "queue.exclude-month",
+                ),
+                run(t!("Exclude the Repository for Good"), "queue.exclude-good"),
                 MenuItem::separator(),
                 run(t!("Mark Waiting for Author"), "queue.mark-waiting"),
                 run(t!("Mark Blocked"), "queue.mark-blocked"),

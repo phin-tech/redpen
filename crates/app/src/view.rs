@@ -6,8 +6,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
 use redpen_core::{
-    Change, Checks, CommentKind, IS, Item, Label, Lists, Narrow, Reviewer, Section, SnoozeFor,
-    Verdict, mark_said,
+    Change, Checks, CommentKind, ExcludeFor, IS, Item, Label, Lists, Narrow, Reviewer, Section,
+    SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
 use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
@@ -176,10 +176,42 @@ impl MainView {
     }
 
     fn lists(&self, cx: &App) -> Lists {
-        self.queue
+        let lists = self
+            .queue
             .as_ref()
             .map(|queue| queue.read(cx).lists.narrowed(&self.narrow))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if settings::current(cx).group_by_repo {
+            lists.grouped_by_repo()
+        } else {
+            lists
+        }
+    }
+
+    /// Excludes the selected pull request's repository for `how_long`, keeping the selection where it was.
+    fn exclude(&mut self, how_long: ExcludeFor, cx: &mut Context<Self>) {
+        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
+            return;
+        };
+        let at = self.position(&self.lists(cx)).unwrap_or(0) as isize;
+        let now = Zoned::now();
+        let until = how_long.until(&now);
+        let repo = item.pull.repo.clone();
+        queue.update(cx, |queue, cx| queue.exclude(&repo, until, cx));
+        let said = match until {
+            Some(until) => t!(
+                "Excluded %{repo} until %{when} (u to undo).",
+                repo = repo,
+                when = until
+                    .to_zoned(now.time_zone().clone())
+                    .strftime("%a %-d %b, %-H:%M")
+                    .to_string()
+            ),
+            None => t!("Excluded %{repo} for good (u to undo).", repo = repo),
+        };
+        self.selected = None;
+        self.select(at, cx);
+        self.say(said.into_owned(), cx);
     }
 
     /// Where the selection is among every row, the first row if it's on none.
@@ -210,18 +242,9 @@ impl MainView {
         }
         let to = to.clamp(0, count as isize - 1) as usize;
         self.selected = lists.rows().nth(to).map(|item| item.pull.key());
-        // Each section's heading is a child of the list too, before its rows.
-        let headings = Section::ALL
-            .iter()
-            .scan(0, |before, section| {
-                let rows = lists.section(*section).len();
-                let start = *before;
-                *before += rows;
-                Some((start, rows))
-            })
-            .filter(|(start, rows)| *rows > 0 && *start <= to)
-            .count();
-        self.scroll.scroll_to_item(to + headings);
+        let grouped = settings::current(cx).group_by_repo;
+        self.scroll
+            .scroll_to_item(to + headings_before(&lists, to, grouped));
         // Each pull request's description starts at its top.
         self.preview_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -340,6 +363,15 @@ impl MainView {
             "queue.snooze-tomorrow" => self.hold(Some(SnoozeFor::Tomorrow), cx),
             "queue.snooze-monday" => self.hold(Some(SnoozeFor::Monday), cx),
             "queue.dismiss" => self.hold(None, cx),
+            "queue.exclude-day" => self.exclude(ExcludeFor::Day, cx),
+            "queue.exclude-week" => self.exclude(ExcludeFor::Week, cx),
+            "queue.exclude-month" => self.exclude(ExcludeFor::Month, cx),
+            "queue.exclude-good" => self.exclude(ExcludeFor::Good, cx),
+            "view.group-repo" => {
+                let on = !settings::current(cx).group_by_repo;
+                settings::set_group_by_repo(on, window, cx);
+                self.selected = None;
+            }
             "queue.preview" => {
                 self.preview = !self.preview;
                 self.in_preview &= self.preview;
@@ -989,7 +1021,7 @@ impl MainView {
 
     fn footer(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
-        let (refreshing, refreshed, errors, held, step) = match &self.queue {
+        let (refreshing, refreshed, errors, held, step, excluded) = match &self.queue {
             Some(queue) => {
                 let queue = queue.read(cx);
                 (
@@ -998,9 +1030,10 @@ impl MainView {
                     queue.errors.clone(),
                     queue.lists.held,
                     queue.steps.last().cloned(),
+                    queue.excluded,
                 )
             }
-            None => (false, None, vec![], 0, None),
+            None => (false, None, vec![], 0, None, 0),
         };
         let mut said: Vec<String> = self.said.iter().cloned().collect();
         if refreshing {
@@ -1013,6 +1046,9 @@ impl MainView {
         }
         if held > 0 {
             said.push(t!("%{count} snoozed or dismissed (u to undo)", count = held).into_owned());
+        }
+        if excluded > 0 {
+            said.push(t!("%{count} in excluded repositories", count = excluded).into_owned());
         }
         v_flex()
             .px_3()
@@ -1070,6 +1106,35 @@ fn filter_kinds() -> Vec<Kind> {
         Kind::new("mark", "Your Mark"),
         Kind::new("is", "State"),
     ]
+}
+
+/// How many headings come before row `to` among the list's children: each section's, and with the lists `grouped`
+/// by repository, each repository's in it, so scrolling to a row counts them.
+fn headings_before(lists: &Lists, to: usize, grouped: bool) -> usize {
+    let mut headings = 0;
+    let mut row = 0;
+    for section in Section::ALL {
+        let items = lists.section(section);
+        if items.is_empty() {
+            continue;
+        }
+        if row > to {
+            break;
+        }
+        headings += 1;
+        let mut repo: Option<&str> = None;
+        for item in items {
+            if row > to {
+                break;
+            }
+            if grouped && repo != Some(item.pull.repo.as_str()) {
+                repo = Some(item.pull.repo.as_str());
+                headings += 1;
+            }
+            row += 1;
+        }
+    }
+    headings
 }
 
 /// What each filter can be: the repositories, authors and marks in `queue`'s lists, and the states.
@@ -1159,6 +1224,7 @@ impl Render for MainView {
         let theme = cx.theme();
         let mut children: Vec<AnyElement> = vec![];
         let mut index = 0;
+        let grouped = settings::current(cx).group_by_repo;
         for section in Section::ALL {
             let items = lists.section(section);
             if items.is_empty() {
@@ -1175,7 +1241,21 @@ impl Render for MainView {
                     .child(format!("{} · {}", t!(section.title()), items.len()))
                     .into_any_element(),
             );
+            let mut repo: Option<&str> = None;
             for item in items {
+                if grouped && repo != Some(item.pull.repo.as_str()) {
+                    repo = Some(item.pull.repo.as_str());
+                    children.push(
+                        div()
+                            .px_4()
+                            .pt_2()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(item.pull.repo.clone())
+                            .into_any_element(),
+                    );
+                }
                 children.push(self.row(item, at == Some(index), cx));
                 index += 1;
             }
@@ -1700,6 +1780,73 @@ mod tests {
         assert!(yours.is_empty(), "nothing kept in your database: {yours:?}");
         let held = cx.update(|_, cx| queue::get(cx).unwrap().read(cx).lists.held);
         assert_eq!(held, 0, "nothing of yours dismissed");
+    }
+
+    #[gpui_kit::test]
+    fn x_w_excludes_the_repository_for_a_week_and_u_brings_it_back(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.update(|_, cx| settings::in_memory(cx));
+        let rows = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| view.lists(cx).rows().count())
+        };
+        assert_eq!(rows(cx), 3);
+        cx.simulate_keystrokes("j x w");
+        assert_eq!(rows(cx), 0, "all three are in that repository");
+        let excluded = cx.update(|_, cx| settings::current(cx).excluded);
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0].repo, "phin-tech/redpen");
+        let week = excluded[0]
+            .until
+            .unwrap()
+            .duration_since(jiff::Timestamp::now());
+        assert!(
+            week > jiff::SignedDuration::from_hours(24 * 6),
+            "about a week: {week:?}"
+        );
+        let counted = cx.update(|_, cx| queue::get(cx).unwrap().read(cx).excluded);
+        assert_eq!(counted, 3);
+        cx.simulate_keystrokes("u");
+        assert_eq!(rows(cx), 3);
+        assert!(cx.update(|_, cx| settings::current(cx).excluded.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn excluding_among_the_examples_keeps_to_them(cx: &mut TestAppContext) {
+        let (_yours, cx) = showing_three(cx);
+        cx.update(|_, cx| settings::in_memory(cx));
+        let examples = cx.update(|_, cx| queue::examples(cx)).unwrap();
+        let (_, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
+            let main = cx.new(|cx| MainView::over(Some(examples.clone()), window, cx));
+            Root::new(main, window, cx)
+        });
+        let before = examples.read_with(cx, |queue, _| queue.lists.rows().count());
+        cx.simulate_keystrokes("j x x");
+        let after = examples.read_with(cx, |queue, _| queue.lists.rows().count());
+        assert!(after < before, "{before} then {after}");
+        assert!(
+            cx.update(|_, cx| settings::current(cx).excluded.is_empty()),
+            "yours untouched"
+        );
+    }
+
+    #[test]
+    fn grouped_by_repository_each_repository_has_a_heading_to_scroll_past() {
+        use super::headings_before;
+        let pull = |number: u64, repo: &str| Pull {
+            repo: repo.to_string(),
+            ..asked(number)
+        };
+        let lists = redpen_core::Lists::make(
+            vec![pull(1, "a/a"), pull(2, "a/a"), pull(3, "b/b")],
+            &std::collections::HashMap::new(),
+            Timestamp::now(),
+        )
+        .grouped_by_repo();
+        assert_eq!(headings_before(&lists, 0, false), 1, "the section's");
+        assert_eq!(headings_before(&lists, 2, false), 1);
+        assert_eq!(headings_before(&lists, 0, true), 2, "and a/a's");
+        assert_eq!(headings_before(&lists, 1, true), 2);
+        assert_eq!(headings_before(&lists, 2, true), 3, "and b/b's");
     }
 
     #[gpui_kit::test]

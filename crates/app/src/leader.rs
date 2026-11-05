@@ -51,6 +51,18 @@ pub fn tree() -> Binding {
                 ),
             ),
             (
+                'x',
+                group(
+                    "exclude repository",
+                    vec![
+                        ('d', action("for a day", "queue.exclude-day")),
+                        ('w', action("for a week", "queue.exclude-week")),
+                        ('m', action("for a month", "queue.exclude-month")),
+                        ('x', action("for good", "queue.exclude-good")),
+                    ],
+                ),
+            ),
+            (
                 's',
                 group(
                     "stack",
@@ -70,6 +82,7 @@ pub fn tree() -> Binding {
                         ('i', action("into the preview", "queue.switch-pane")),
                         ('b', action("bots' comments", "queue.bots")),
                         ('d', action("dark mode", "view.dark")),
+                        ('r', action("group by repository", "view.group-repo")),
                         ('+', action("bigger text", "view.bigger-text")),
                         ('-', action("smaller text", "view.smaller-text")),
                     ],

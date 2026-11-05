@@ -125,6 +125,34 @@ fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     cx.refresh_windows();
 }
 
+/// Changes the repositories excluded, saves them, and redraws every window: from the queue, with no window to hand.
+/// The caller makes the lists again.
+pub fn change_excluded(cx: &mut App, edit: impl FnOnce(&mut Vec<redpen_core::Excluded>)) {
+    if !cx.has_global::<Prefs>() {
+        return;
+    }
+    let prefs = cx.global_mut::<Prefs>();
+    edit(&mut prefs.settings.excluded);
+    if let Some(path) = &prefs.path
+        && let Err(error) = prefs.settings.save(path)
+    {
+        tracing::warn!("settings not saved to {}: {error}", path.display());
+    }
+    cx.refresh_windows();
+}
+
+/// Makes the lists again, as after the repositories excluded change from here.
+fn rebuild_lists(cx: &mut App) {
+    if let Some(queue) = queue::get(cx) {
+        queue.update(cx, |queue, cx| queue.rebuild(cx));
+    }
+}
+
+/// Groups each list's pull requests by repository, or stops.
+pub fn set_group_by_repo(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.group_by_repo = on);
+}
+
 /// Asks every Account again this often.
 pub fn set_refresh_minutes(minutes: u32, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.refresh_minutes = minutes);
@@ -218,6 +246,8 @@ pub struct SettingsView {
     repo: Entity<InputState>,
     follow_through: usize,
     hotkey: Entity<InputState>,
+    /// A repository to exclude for good, as typed.
+    exclude: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
     orgs: std::collections::HashMap<i64, Entity<InputState>>,
     _inputs: Vec<Subscription>,
@@ -236,6 +266,9 @@ impl SettingsView {
         let repo = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
         });
+        let exclude = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
+        });
         let shortcut = current(cx).hotkey;
         let hotkey = cx.new(|cx| InputState::new(window, cx).default_value(shortcut));
         let inputs = vec![
@@ -249,6 +282,15 @@ impl SettingsView {
                     this.follow(window, cx);
                 }
             }),
+            cx.subscribe_in(
+                &exclude,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.exclude(window, cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &hotkey,
                 window,
@@ -279,6 +321,7 @@ impl SettingsView {
             follow_through: 0,
             hotkey,
             orgs: std::collections::HashMap::new(),
+            exclude,
             _inputs: inputs,
         }
     }
@@ -552,6 +595,82 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// Excludes the repository typed, for good, from every Account.
+    fn exclude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.exclude.read(cx).value().trim().to_string();
+        let Some((_, repo)) = repo_to_follow(&typed) else {
+            return self.say(
+                false,
+                t!("That isn't owner/name, or a repository's address.").into_owned(),
+                cx,
+            );
+        };
+        change_excluded(cx, |excluded| {
+            redpen_core::exclude(excluded, &repo, None, jiff::Timestamp::now());
+        });
+        rebuild_lists(cx);
+        self.exclude
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.say(true, t!("Excluded %{repo}.", repo = repo).into_owned(), cx);
+    }
+
+    fn excluded_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let now = jiff::Timestamp::now();
+        let zone = jiff::tz::TimeZone::system();
+        let excluded: Vec<redpen_core::Excluded> = current(cx)
+            .excluded
+            .into_iter()
+            .filter(|excluded| excluded.until.is_none_or(|until| now < until))
+            .collect();
+        v_flex()
+            .gap_3()
+            .child(div().text_xs().text_color(muted).child(
+                t!("Their pull requests aren't shown, from any account. x d, x w, x m and x x exclude the selected one's repository for a day, a week, a month or for good.").into_owned(),
+            ))
+            .child(v_flex().gap_1().children(excluded.into_iter().map(|excluded| {
+                let id = SharedString::from(format!("include-{}", excluded.repo));
+                let until = match excluded.until {
+                    Some(until) => t!(
+                        "until %{when}",
+                        when = until.to_zoned(zone.clone()).strftime("%a %-d %b, %-H:%M").to_string()
+                    ),
+                    None => t!("for good"),
+                };
+                let repo = excluded.repo.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(excluded.repo))
+                    .child(div().text_sm().text_color(muted).child(until.into_owned()))
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .small()
+                            .label(t!("Include Again").into_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                change_excluded(cx, |excluded| {
+                                    excluded.retain(|kept| !kept.repo.eq_ignore_ascii_case(&repo));
+                                });
+                                rebuild_lists(cx);
+                                cx.notify();
+                            })),
+                    )
+            })))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.exclude)))
+                    .child(
+                        Button::new("exclude")
+                            .outline()
+                            .label(t!("Exclude").into_owned())
+                            .on_click(cx.listener(|this, _, window, cx| this.exclude(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn following_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -696,6 +815,7 @@ impl Render for SettingsView {
         let (danger, muted) = (theme.danger, theme.muted_foreground);
         let accounts = self.accounts_section(window, cx);
         let following = self.following_section(cx);
+        let excluded = self.excluded_section(cx);
         let theme = cx.theme();
         let sparkle = update::available();
         v_flex()
@@ -725,6 +845,7 @@ impl Render for SettingsView {
                     })
                     .child(section(t!("Accounts"), accounts))
                     .child(section(t!("Following"), following))
+                    .child(section(t!("Excluded Repositories"), excluded))
                     .child(section(t!("Saved Searches"), searches_section(&settings.searches, muted)))
                     .child(section(
                         t!("Refresh Every"),

@@ -5,9 +5,47 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use jiff::{Timestamp, ToSpan as _, Zoned};
 use serde::{Deserialize, Serialize};
 
 use crate::files::write_atomically;
+
+/// A repository whose pull requests are kept out of the lists, for a time or for good. Unlike a Snooze, nothing new
+/// on them ends it: it's the repository you've no time for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excluded {
+    /// `owner/name`.
+    pub repo: String,
+    /// When it comes back; none for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+}
+
+/// How long to exclude a repository for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExcludeFor {
+    Day,
+    Week,
+    Month,
+    Good,
+}
+
+impl ExcludeFor {
+    /// When it ends, from `now`: none for good.
+    pub fn until(self, now: &Zoned) -> Option<Timestamp> {
+        let span = match self {
+            ExcludeFor::Day => 1.day(),
+            ExcludeFor::Week => 1.week(),
+            ExcludeFor::Month => 1.month(),
+            ExcludeFor::Good => return None,
+        };
+        Some(
+            now.checked_add(span)
+                .unwrap_or_else(|_| now.clone())
+                .timestamp(),
+        )
+    }
+}
 
 /// The light or dark look: following the system, or fixed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +91,11 @@ pub struct Settings {
     /// Whether Sparkle offers betas, which come before a release. A beta starts with them on, so it keeps getting
     /// them until they're switched off; a tester moves on to the release that follows, since builds only go up.
     pub beta_updates: bool,
+    /// Each list's pull requests under a heading for each repository.
+    pub group_by_repo: bool,
+    /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
+    /// are still fetched and kept, so including one again shows them at once.
+    pub excluded: Vec<Excluded>,
     /// The Saved Searches, in the order they're listed and numbered for ⌘1 to ⌘9. Last, since TOML puts tables
     /// after plain values.
     pub searches: Vec<SavedSearch>,
@@ -66,6 +109,8 @@ impl Default for Settings {
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
             beta_updates: crate::VERSION.contains("-beta"),
+            group_by_repo: false,
+            excluded: vec![],
             searches: vec![],
         }
     }
@@ -87,6 +132,23 @@ pub fn step_text_scale(current: f32, steps: isize) -> f32 {
 }
 
 impl Settings {
+    /// Whether `repo` (`owner/name`, in any case) is excluded at `now`.
+    pub fn excludes(&self, repo: &str, now: Timestamp) -> bool {
+        excludes(&self.excluded, repo, now)
+    }
+
+    /// Excludes `repo` until `until` (none for good), in place of any time it had, forgetting those that have ended
+    /// by `now`.
+    pub fn exclude(&mut self, repo: &str, until: Option<Timestamp>, now: Timestamp) {
+        exclude(&mut self.excluded, repo, until, now);
+    }
+
+    /// Includes `repo` again.
+    pub fn include(&mut self, repo: &str) {
+        self.excluded
+            .retain(|excluded| !excluded.repo.eq_ignore_ascii_case(repo));
+    }
+
     /// Keeps `query` as a Saved Search called `name`, in place of one already called that (in any case), or else
     /// after the rest.
     pub fn save_search(&mut self, name: &str, query: &str) {
@@ -126,9 +188,28 @@ impl Settings {
     }
 }
 
+/// Whether `excluded` keeps `repo` (`owner/name`, in any case) out at `now`.
+pub fn excludes(excluded: &[Excluded], repo: &str, now: Timestamp) -> bool {
+    excluded.iter().any(|excluded| {
+        excluded.repo.eq_ignore_ascii_case(repo) && excluded.until.is_none_or(|until| now < until)
+    })
+}
+
+/// Excludes `repo` in `excluded` until `until`, in place of any time it had, forgetting those ended by `now`.
+pub fn exclude(excluded: &mut Vec<Excluded>, repo: &str, until: Option<Timestamp>, now: Timestamp) {
+    excluded.retain(|kept| {
+        !kept.repo.eq_ignore_ascii_case(repo) && kept.until.is_none_or(|until| now < until)
+    });
+    excluded.push(Excluded {
+        repo: repo.to_string(),
+        until,
+    });
+    excluded.sort_by_key(|kept| kept.repo.to_lowercase());
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, SavedSearch, Settings, TEXT_SCALES, step_text_scale};
+    use super::{Appearance, Excluded, SavedSearch, Settings, TEXT_SCALES, step_text_scale};
     use std::fs;
     use std::path::PathBuf;
 
@@ -147,6 +228,11 @@ mod tests {
             hotkey: "ctrl+alt+super+KeyN".to_string(),
             refresh_minutes: 10,
             beta_updates: true,
+            group_by_repo: true,
+            excluded: vec![Excluded {
+                repo: "acme/legacy".to_string(),
+                until: Some("2026-12-01T09:00:00Z".parse().unwrap()),
+            }],
             searches: vec![SavedSearch {
                 name: "Failing".to_string(),
                 query: "is:failing -label:\"good first issue\"".to_string(),
@@ -164,6 +250,8 @@ mod tests {
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
             beta_updates: false,
+            group_by_repo: false,
+            excluded: vec![],
             searches: vec![SavedSearch {
                 name: "Platform".to_string(),
                 query: "repo:acme/api repo:acme/web".to_string(),
@@ -176,11 +264,47 @@ mod tests {
         hotkey = "ctrl+alt+super+Space"
         refresh_minutes = 3
         beta_updates = false
+        group_by_repo = false
+        excluded = []
 
         [[searches]]
         name = "Platform"
         query = "repo:acme/api repo:acme/web"
         "#);
+    }
+
+    #[test]
+    fn a_repository_is_excluded_until_its_time_or_for_good() {
+        use super::ExcludeFor;
+        let now: jiff::Zoned = "2026-11-04T15:00[America/New_York]".parse().unwrap();
+        let at = now.timestamp();
+        let mut settings = Settings::default();
+        settings.exclude("acme/web", ExcludeFor::Day.until(&now), at);
+        settings.exclude("Acme/API", ExcludeFor::Good.until(&now), at);
+        settings.exclude("acme/web", ExcludeFor::Week.until(&now), at);
+        assert_eq!(
+            settings.excluded.len(),
+            2,
+            "once each, the latest time kept"
+        );
+        assert!(settings.excludes("acme/api", at), "in any case");
+        let later = |days: i64| at + jiff::SignedDuration::from_hours(24 * days);
+        assert!(settings.excludes("acme/web", later(6)));
+        assert!(
+            !settings.excludes("acme/web", later(7)),
+            "back after a week"
+        );
+        assert!(settings.excludes("acme/api", later(400)), "for good");
+        settings.exclude("acme/infra", None, later(8));
+        assert_eq!(settings.excluded.len(), 2, "an ended one is forgotten");
+        settings.include("ACME/api");
+        assert!(!settings.excludes("acme/api", at));
+        let month = ExcludeFor::Month.until(&now).unwrap();
+        assert_eq!(
+            month.to_string(),
+            "2026-12-04T20:00:00Z",
+            "a calendar month"
+        );
     }
 
     #[test]

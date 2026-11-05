@@ -374,6 +374,22 @@ impl Lists {
         lists
     }
 
+    /// The lists with each one's pull requests together by repository, the repositories in order of name and each
+    /// one's pull requests in the order the list had them.
+    pub fn grouped_by_repo(mut self) -> Lists {
+        for list in [
+            &mut self.review,
+            &mut self.team,
+            &mut self.your_move,
+            &mut self.waiting,
+            &mut self.drafts,
+            &mut self.following,
+        ] {
+            list.sort_by_key(|item| item.pull.repo.to_lowercase());
+        }
+        self
+    }
+
     pub fn section(&self, section: Section) -> &[Item] {
         match section {
             Section::Review => &self.review,
@@ -917,6 +933,32 @@ mod tests {
             Lists::default().marks().len(),
             super::MARKS.len(),
             "the usual ones, with nothing marked"
+        );
+    }
+
+    #[test]
+    fn grouped_by_repository_each_list_keeps_its_order_within_a_repository() {
+        let in_repo = |number: u64, repo: &str, opened: &str| {
+            let mut pull = asked(number);
+            pull.repo = repo.to_string();
+            pull.opened = at(opened);
+            pull
+        };
+        let pulls = vec![
+            in_repo(1, "acme/web", "08:00"),
+            in_repo(2, "acme/api", "09:00"),
+            in_repo(3, "acme/web", "07:00"),
+            in_repo(4, "Acme/API", "06:00"),
+        ];
+        let lists = Lists::make(pulls, &HashMap::new(), at("12:00"));
+        let numbers = |lists: &Lists| -> Vec<u64> {
+            lists.review.iter().map(|item| item.pull.number).collect()
+        };
+        assert_eq!(numbers(&lists), [4, 3, 1, 2], "longest waiting first");
+        assert_eq!(
+            numbers(&lists.grouped_by_repo()),
+            [4, 2, 3, 1],
+            "by repository, in any case, longest waiting first in each"
         );
     }
 

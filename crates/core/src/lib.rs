@@ -24,7 +24,10 @@ pub use pull::{
     TokenSource, Verdict, conversation, looks_like_bot, orgs_from,
 };
 pub use seen::{Change, Seen, changes};
-pub use settings::{Appearance, SavedSearch, Settings, TEXT_SCALES, step_text_scale};
+pub use settings::{
+    Appearance, ExcludeFor, Excluded, SavedSearch, Settings, TEXT_SCALES, exclude, excludes,
+    step_text_scale,
+};
 pub use state::{Frame, Screen, State};
 
 /// The app's version: the first `version` in the workspace's Cargo.toml.

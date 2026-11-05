@@ -9,7 +9,9 @@ use futures::channel::mpsc::unbounded;
 use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
-use redpen_core::{Account, Comment, Event, Forge, Hold, Item, Lists, Pull, TokenSource, Watch};
+use redpen_core::{
+    Account, Comment, Event, Excluded, Forge, Hold, Item, Lists, Pull, TokenSource, Watch,
+};
 use redpen_forges::{Search, Step};
 use rust_i18n::t;
 
@@ -27,8 +29,12 @@ pub struct Queue {
     /// What the refresh under way has done so far, said plainly, latest last, so there's more to see than a spinner
     /// while it waits: signing in, each search and how many it's found, a Forge being slow.
     pub steps: Vec<String>,
-    /// Pull requests held, latest last, for Undo.
-    undo: Vec<String>,
+    /// What Undo takes back, latest last.
+    undo: Vec<Undo>,
+    /// How many pull requests the lists leave out for being in an excluded repository.
+    pub excluded: usize,
+    /// The examples' excluded repositories, kept here rather than in your Settings.
+    examples_excluded: Vec<Excluded>,
     /// What's been said on each pull request previewed, by `Pull::key`, as of its `activity` then.
     conversations: HashMap<String, (Timestamp, Talk)>,
     /// What's been noted of each pull request, to tell at a refresh what's new for the hooks.
@@ -36,6 +42,14 @@ pub struct Queue {
     /// For the examples: made-up pull requests, with a database of their own in memory for what's done to them, so
     /// trying things out never touches yours, asks a Forge, runs a hook or changes the menu bar's count.
     examples: Option<Database>,
+}
+
+/// Something Undo can take back.
+enum Undo {
+    /// A Snooze or a Dismiss, on the pull request this `Pull::key` names.
+    Hold(String),
+    /// A repository excluded, and how it was excluded before, if it was.
+    Exclude(String, Option<Excluded>),
 }
 
 /// A pull request's conversation, as far as it's been fetched.
@@ -70,6 +84,8 @@ pub fn init(cx: &mut App) {
         refreshing: false,
         steps: vec![],
         undo: vec![],
+        excluded: 0,
+        examples_excluded: vec![],
         conversations: HashMap::new(),
         watch: Watch::default(),
         examples: None,
@@ -142,6 +158,8 @@ pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
         refreshing: false,
         steps: vec![],
         undo: vec![],
+        excluded: 0,
+        examples_excluded: vec![],
         conversations: HashMap::new(),
         watch: Watch::default(),
         examples: Some(database),
@@ -355,7 +373,12 @@ impl Queue {
         for (account, result) in results {
             match result {
                 Ok(pulls) => {
+                    let excluded = self.excluded_repos(cx);
                     for (event, pull) in self.watch.news(account.id, &pulls, Timestamp::now()) {
+                        // An excluded repository's news is none of yours for now, hooks included.
+                        if redpen_core::excludes(&excluded, &pull.repo, Timestamp::now()) {
+                            continue;
+                        }
                         let on = marks.get(&pull.key()).map(Vec::as_slice).unwrap_or(&[]);
                         hooks::fire(&event, &pull, on);
                     }
@@ -389,8 +412,16 @@ impl Queue {
 
     /// Makes the lists again from what's been fetched and what's held.
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let now = Timestamp::now();
+        let excluded = self.excluded_repos(cx);
+        let (pulls, left): (Vec<Pull>, Vec<Pull>) = self
+            .pulls
+            .iter()
+            .cloned()
+            .partition(|pull| !redpen_core::excludes(&excluded, &pull.repo, now));
+        self.excluded = left.len();
         self.lists = Lists::make_seen(
-            self.pulls.clone(),
+            pulls,
             &self.data(cx, "no holds", Database::holds),
             &self.data(cx, "nothing seen", Database::seen),
             &self.marks(cx),
@@ -468,7 +499,7 @@ impl Queue {
             None => Event::Dismissed,
         };
         self.fire(&event, &key, cx);
-        self.undo.push(key);
+        self.undo.push(Undo::Hold(key));
         self.rebuild(cx);
     }
 
@@ -528,14 +559,53 @@ impl Queue {
         .detach();
     }
 
-    /// Takes off the latest hold. False if there's none to take off.
+    /// Takes back the latest Snooze, Dismiss or repository excluded. False if there's none to take back.
     pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(key) = self.undo.pop() else {
-            return false;
-        };
-        self.data(cx, "not released", |database| database.release(&key));
+        match self.undo.pop() {
+            None => return false,
+            Some(Undo::Hold(key)) => {
+                self.data(cx, "not released", |database| database.release(&key));
+            }
+            Some(Undo::Exclude(repo, before)) => {
+                self.change_excluded(cx, |excluded| {
+                    excluded.retain(|kept| !kept.repo.eq_ignore_ascii_case(&repo));
+                    excluded.extend(before);
+                });
+            }
+        }
         self.rebuild(cx);
         true
+    }
+
+    /// The repositories excluded: the examples' own, or yours from Settings.
+    pub fn excluded_repos(&self, cx: &App) -> Vec<Excluded> {
+        if self.is_examples() {
+            self.examples_excluded.clone()
+        } else {
+            settings::current(cx).excluded
+        }
+    }
+
+    /// Changes the repositories excluded, the examples' or yours.
+    fn change_excluded(&mut self, cx: &mut App, edit: impl FnOnce(&mut Vec<Excluded>)) {
+        if self.is_examples() {
+            edit(&mut self.examples_excluded);
+        } else {
+            settings::change_excluded(cx, edit);
+        }
+    }
+
+    /// Excludes `repo` until `until` (none for good), for Undo to take back.
+    pub fn exclude(&mut self, repo: &str, until: Option<Timestamp>, cx: &mut Context<Self>) {
+        let before = self
+            .excluded_repos(cx)
+            .into_iter()
+            .find(|kept| kept.repo.eq_ignore_ascii_case(repo));
+        self.change_excluded(cx, |excluded| {
+            redpen_core::exclude(excluded, repo, until, Timestamp::now());
+        });
+        self.undo.push(Undo::Exclude(repo.to_string(), before));
+        self.rebuild(cx);
     }
 }
 

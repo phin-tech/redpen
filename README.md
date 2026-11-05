@@ -27,7 +27,8 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `y` | copy the link |
 | `s l` `s t` `s m` | snooze for 3 hours, until tomorrow, until Monday |
 | `d` | dismiss until something happens |
-| `u` | undo the last snooze or dismiss |
+| `x d` `x w` `x m` `x x` | exclude the repository for a day, a week, a month, for good (Settings › Excluded Repositories brings one back) |
+| `u` | undo the last snooze, dismiss or exclude |
 | `Tab` | move the keys into the preview (`j` `k` `g g` `G` scroll it) and back |
 | `f` | show the pull request over the whole window |
 | `b` | show or hide bots' comments in the conversation |
@@ -36,6 +37,7 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `J` `K` | next, previous pull request, even in the preview |
 | `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
 | `/` or `⌘F` | filter: `repo:`, `org:`, `author:`, `+label`, `topic:`, `mark:`, `is:` (`is:stacked`, `is:changed`, `is:bot`…), or words; `-` leaves out |
+| `Space v r` | group each list by repository (View › Group by Repository) |
 | `Space` or `,` | the leader menu: every command in groups, with a panel saying what each next key does |
 | `g s` | open the stack on GitHub (`, s l` copies `gh stack link` for it, `, s m` copies `gh stack merge`) |
 | `r` | refresh |

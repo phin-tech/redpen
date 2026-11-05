@@ -82,6 +82,11 @@ To hide a pull request from your lists until something new happens on it: new co
 for your review. Kept in Red Pen; the Forge never knows.
 _Avoid_: done, archive, mute, ignore
 
+**Exclude**:
+To keep a repository's pull requests out of your lists for a day, a week, a month or for good, from every Account.
+Unlike a Snooze, nothing new on them ends it early. Kept in Settings; the Forge never knows.
+_Avoid_: hide, ignore, mute, block
+
 **Command**:
 Something the app does, by name (`queue.open`), which a menu item, a key or the palette runs.
 _Avoid_: action, which is GPUI's word for the message that carries one
