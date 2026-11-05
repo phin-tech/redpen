@@ -184,7 +184,10 @@ impl WelcomeView {
     fn sign_in(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let accounts = database::accounts(cx);
-        let refreshing = queue::get(cx).is_some_and(|queue| queue.read(cx).refreshing);
+        let (refreshing, step) = queue::get(cx).map_or((false, None), |queue| {
+            let queue = queue.read(cx);
+            (queue.refreshing, queue.steps.last().cloned())
+        });
         v_flex()
             .gap_4()
             .child(paragraph(t!(
@@ -233,6 +236,9 @@ impl WelcomeView {
                             .on_click(|_, _, cx| settings::open(cx)),
                     ),
             )
+            .when_some(step.filter(|_| refreshing), |this, step| {
+                this.child(div().text_sm().text_color(muted).child(step))
+            })
             .into_any_element()
     }
 

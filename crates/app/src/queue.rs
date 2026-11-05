@@ -4,10 +4,14 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::channel::mpsc::unbounded;
 use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
 use redpen_core::{Account, Comment, Event, Forge, Hold, Item, Lists, Pull, TokenSource, Watch};
+use redpen_forges::{Search, Step};
+use rust_i18n::t;
 
 use crate::{database, hooks, menu_bar, settings};
 
@@ -20,6 +24,9 @@ pub struct Queue {
     pub errors: Vec<String>,
     pub refreshed: Option<Timestamp>,
     pub refreshing: bool,
+    /// What the refresh under way has done so far, said plainly, latest last, so there's more to see than a spinner
+    /// while it waits: signing in, each search and how many it's found, a Forge being slow.
+    pub steps: Vec<String>,
     /// Pull requests held, latest last, for Undo.
     undo: Vec<String>,
     /// What's been said on each pull request previewed, by `Pull::key`, as of its `activity` then.
@@ -61,6 +68,7 @@ pub fn init(cx: &mut App) {
             database::fetched(cx)
         },
         refreshing: false,
+        steps: vec![],
         undo: vec![],
         conversations: HashMap::new(),
         watch: Watch::default(),
@@ -132,6 +140,7 @@ pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
         errors: vec![],
         refreshed: None,
         refreshing: false,
+        steps: vec![],
         undo: vec![],
         conversations: HashMap::new(),
         watch: Watch::default(),
@@ -139,6 +148,44 @@ pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
     });
     queue.update(cx, |queue, cx| queue.show_sample(cx));
     Some(queue)
+}
+
+/// A step a fetch from `host` has taken, as the window says it.
+fn step_said(host: &str, step: Step) -> String {
+    let what = |search: Search| match search {
+        Search::AskedOfYou => t!("pull requests asked of you"),
+        Search::Reviewed => t!("pull requests you've reviewed"),
+        Search::Yours => t!("your own pull requests"),
+        Search::Followed => t!("pull requests in repositories you follow"),
+    };
+    match step {
+        Step::Searching { search, found: 0 } => {
+            t!(
+                "Asking %{host} for %{what}…",
+                host = host,
+                what = what(search)
+            )
+        }
+        Step::Searching { search, found } => t!(
+            "Asking %{host} for %{what}: %{found} so far…",
+            host = host,
+            what = what(search),
+            found = found
+        ),
+        Step::Fewer(count) => t!(
+            "%{host} is slow to answer, so asking for %{count} at a time…",
+            host = host,
+            count = count
+        ),
+        Step::Checking { done, of } => t!(
+            "Looking at each pull request on %{host}: %{done} of %{of}…",
+            host = host,
+            done = done + 1,
+            of = of
+        ),
+        Step::Stacks => t!("Asking %{host} which are in stacks…", host = host),
+    }
+    .into_owned()
 }
 
 /// What a refresh found.
@@ -209,28 +256,69 @@ impl Queue {
             return;
         }
         self.refreshing = true;
+        self.steps.clear();
         cx.notify();
         let accounts = database::accounts(cx);
         let known = self.pulls.clone();
+        let (said, mut hear) = unbounded::<String>();
         let task = cx.background_spawn(async move {
+            let say = |line: String| {
+                tracing::info!("{line}");
+                let _ = said.unbounded_send(line);
+            };
             if accounts.is_empty() {
+                say(t!("Looking for a GitHub sign-in in gh…").into_owned());
                 let login = redpen_forges::token::gh("github.com")
                     .and_then(|token| redpen_forges::github_viewer("github.com", &token));
                 return match login {
-                    Ok(login) => Found::Gh(login),
-                    Err(error) => Found::Pulls(vec![]).with_error(error),
+                    Ok(login) => {
+                        say(t!(
+                            "Signed in to GitHub as %{login}, through gh.",
+                            login = login
+                        )
+                        .into_owned());
+                        Found::Gh(login)
+                    }
+                    Err(error) => {
+                        say(t!("gh isn't signed in to GitHub.").into_owned());
+                        Found::Pulls(vec![]).with_error(error)
+                    }
                 };
             }
             Found::Pulls(
                 accounts
                     .into_iter()
                     .map(|account| {
-                        let pulls = redpen_forges::fetch(&account, &known);
+                        let host = account.host.clone();
+                        let pulls = redpen_forges::fetch(&account, &known, &|step| {
+                            say(step_said(&host, step))
+                        });
+                        say(match &pulls {
+                            Ok(pulls) => t!(
+                                "%{host}: %{count} pull requests.",
+                                host = host,
+                                count = pulls.len()
+                            )
+                            .into_owned(),
+                            Err(error) => format!("{host}: {error:#}"),
+                        });
                         (account, pulls)
                     })
                     .collect(),
             )
         });
+        cx.spawn(async move |this, cx| {
+            while let Some(line) = hear.next().await {
+                let heard = this.update(cx, |queue, cx| {
+                    queue.steps.push(line);
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let _ = this.update(cx, |queue, cx| {
@@ -245,7 +333,10 @@ impl Queue {
                             TokenSource::Gh,
                             cx,
                         );
+                        // Signing in comes before the fetch it leads to, in what's said.
+                        let signing_in = std::mem::take(&mut queue.steps);
                         queue.refresh(cx);
+                        queue.steps.splice(0..0, signing_in);
                     }
                     Found::Pulls(results) => queue.take(results, cx),
                 }
@@ -680,5 +771,38 @@ mod sample {
                 )
             },
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_said;
+    use redpen_forges::{Search, Step};
+
+    #[test]
+    fn a_refresh_says_what_it_is_doing_as_it_goes() {
+        let said: Vec<String> = [
+            Step::Searching {
+                search: Search::AskedOfYou,
+                found: 0,
+            },
+            Step::Searching {
+                search: Search::Yours,
+                found: 20,
+            },
+            Step::Fewer(8),
+            Step::Checking { done: 0, of: 12 },
+            Step::Stacks,
+        ]
+        .into_iter()
+        .map(|step| step_said("github.com", step))
+        .collect();
+        insta::assert_snapshot!(said.join("\n"), @r"
+        Asking github.com for pull requests asked of you…
+        Asking github.com for your own pull requests: 20 so far…
+        github.com is slow to answer, so asking for 8 at a time…
+        Looking at each pull request on github.com: 1 of 12…
+        Asking github.com which are in stacks…
+        ");
     }
 }

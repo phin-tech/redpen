@@ -13,7 +13,7 @@ use redpen_core::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::{agent, latest};
+use crate::{Search, Step, agent, latest};
 
 struct Api<'a> {
     base: String,
@@ -113,14 +113,27 @@ pub fn viewer(host: &str, token: &str) -> anyhow::Result<String> {
     Ok(api.get::<User>("/user")?.login)
 }
 
-pub fn fetch(account: &Account, token: &str, known: &[Pull]) -> anyhow::Result<Vec<Pull>> {
+pub fn fetch(
+    account: &Account,
+    token: &str,
+    known: &[Pull],
+    say: &dyn Fn(Step),
+) -> anyhow::Result<Vec<Pull>> {
     let api = api(account, token);
     let viewer: User = api.get("/user")?;
     // By `owner/name#number`, so a pull request two searches find is asked about once.
     let mut found = BTreeMap::new();
     // `review_requested` takes in teams you're on. A query (`q`) would send the search to the indexer, which loses
     // them, so there's none.
-    for filter in ["review_requested=true", "reviewed=true", "created=true"] {
+    for (search, filter) in [
+        (Search::AskedOfYou, "review_requested=true"),
+        (Search::Reviewed, "reviewed=true"),
+        (Search::Yours, "created=true"),
+    ] {
+        say(Step::Searching {
+            search,
+            found: found.len(),
+        });
         let issues: Vec<Issue> = api.get(&format!(
             "/repos/issues/search?type=pulls&state=open&limit=50&{filter}"
         ))?;
@@ -134,6 +147,12 @@ pub fn fetch(account: &Account, token: &str, known: &[Pull]) -> anyhow::Result<V
     let mut pulls = vec![];
     // A followed repository's pull requests as its list gives them, without a call apiece: they ask nothing of you,
     // so their reviews and checks can wait for a preview.
+    if !account.follows.is_empty() {
+        say(Step::Searching {
+            search: Search::Followed,
+            found: 0,
+        });
+    }
     for repo in &account.follows {
         let open: Vec<Detail> = match api.get(&format!("/repos/{repo}/pulls?state=open&limit=50")) {
             Ok(open) => open,
@@ -161,7 +180,9 @@ pub fn fetch(account: &Account, token: &str, known: &[Pull]) -> anyhow::Result<V
             ));
         }
     }
-    for issue in found.into_values() {
+    let of = found.len();
+    for (done, issue) in found.into_values().enumerate() {
+        say(Step::Checking { done, of });
         let before = known.iter().find(|pull| {
             pull.account == account.id
                 && pull.repo == issue.repository.full_name

@@ -10,7 +10,7 @@ use redpen_core::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{agent, latest};
+use crate::{Search as Which, Step, agent, latest};
 
 /// One page of one search. GitHub gives a query about ten seconds and answers 502 past that, and each pull request
 /// here is costly (`mergeable` is worked out as it's asked for), so a busy account's searches go a page at a time
@@ -89,7 +89,7 @@ pub fn viewer(host: &str, token: &str) -> anyhow::Result<String> {
     Ok(data.viewer.login)
 }
 
-pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
+pub fn fetch(account: &Account, token: &str, say: &dyn Fn(Step)) -> anyhow::Result<Vec<Pull>> {
     let host = &account.host;
     let ask_page = |query: &str, first: u32, after: Option<&str>| -> anyhow::Result<Searched> {
         ask(
@@ -101,16 +101,20 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
     };
     let mut viewer = String::new();
     let mut pulls = vec![];
-    for (what, query) in [
-        ("asked of you", format!("{OPEN} review-requested:@me")),
+    let searches = [
+        (Which::AskedOfYou, "asked of you", "review-requested:@me"),
         (
+            Which::Reviewed,
             "you've reviewed",
-            format!("{OPEN} reviewed-by:@me -author:@me"),
+            "reviewed-by:@me -author:@me",
         ),
-        ("yours", format!("{OPEN} author:@me")),
-    ] {
-        let (login, nodes) = search(|first, after| ask_page(&query, first, after), MOST)
-            .with_context(|| format!("the pull requests {what}"))?;
+        (Which::Yours, "yours", "author:@me"),
+    ];
+    for (which, what, qualifiers) in searches {
+        let query = format!("{OPEN} {qualifiers}");
+        let page = |first, after: Option<&str>| ask_page(&query, first, after);
+        let (login, nodes) =
+            search(which, page, MOST, say).with_context(|| format!("the pull requests {what}"))?;
         viewer = login;
         pulls.extend(
             nodes
@@ -126,8 +130,9 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
             .map(|repo| format!("repo:{repo}"))
             .collect();
         let query = format!("{OPEN} {}", repos.join(" "));
+        let page = |first, after: Option<&str>| ask_page(&query, first, after);
         // Apart, so a busy one that's slow to answer can't take the rest with it.
-        match search(|first, after| ask_page(&query, first, after), MOST_FOLLOWED) {
+        match search(Which::Followed, page, MOST_FOLLOWED, say) {
             Ok((_, nodes)) => pulls.extend(
                 nodes
                     .into_iter()
@@ -136,6 +141,7 @@ pub fn fetch(account: &Account, token: &str) -> anyhow::Result<Vec<Pull>> {
             Err(error) => tracing::warn!("followed repositories: {error:#}"),
         }
     }
+    say(Step::Stacks);
     attach_stacks(&account.host, token, &mut pulls);
     Ok(pulls)
 }
@@ -150,12 +156,15 @@ fn too_slow(error: &anyhow::Error) -> bool {
     })
 }
 
-/// Every pull request a search finds, up to `most`, a page at a time from `page` (asked for how many, and after
-/// which cursor), with who's asking. A page GitHub is too slow with is asked again for fewer; only when the
-/// fewest is too slow too does the search fail, rather than give some of what it found as though it were all.
+/// Every pull request the search `which` finds, up to `most`, a page at a time from `page` (asked for how many, and
+/// after which cursor), with who's asking, saying each page and retry to `say`. A page GitHub is too slow with is
+/// asked again for fewer; only when the fewest is too slow too does the search fail, rather than give some of what
+/// it found as though it were all.
 fn search(
+    which: Which,
     mut page: impl FnMut(u32, Option<&str>) -> anyhow::Result<Searched>,
     most: usize,
+    say: &dyn Fn(Step),
 ) -> anyhow::Result<(String, Vec<Node>)> {
     let mut viewer = String::new();
     let mut found = vec![];
@@ -163,11 +172,16 @@ fn search(
     let mut size = 0;
     while found.len() < most {
         let first = PAGES[size].min((most - found.len()) as u32);
+        say(Step::Searching {
+            search: which,
+            found: found.len(),
+        });
         let mut answer = match page(first, after.as_deref()) {
             Ok(answer) => answer,
             Err(error) if too_slow(&error) && size + 1 < PAGES.len() => {
                 tracing::info!("GitHub was too slow with {first} at once; asking for fewer");
                 size += 1;
+                say(Step::Fewer(PAGES[size]));
                 continue;
             }
             Err(error) if too_slow(&error) => {
@@ -746,6 +760,7 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
+    use crate::{Search, Step};
     use redpen_core::{Checks, CommentKind, Reviewer, Verdict};
 
     use super::Data;
@@ -826,11 +841,13 @@ mod tests {
     fn a_search_goes_a_page_at_a_time_up_to_its_most() {
         let mut asked = vec![];
         let (viewer, found) = super::search(
+            Search::Yours,
             |first, after| {
                 asked.push((first, after.map(str::to_string)));
                 Ok(page(first as usize, Some("next")))
             },
             50,
+            &|_| {},
         )
         .unwrap();
         assert_eq!(viewer, "me");
@@ -844,14 +861,16 @@ mod tests {
             ],
             "the last page asks only for what's left"
         );
-        let (_, all) = super::search(|_, _| Ok(page(4, None)), 50).unwrap();
+        let (_, all) = super::search(Search::Yours, |_, _| Ok(page(4, None)), 50, &|_| {}).unwrap();
         assert_eq!(all.len(), 4, "a search with no more stops there");
     }
 
     #[test]
     fn a_page_github_is_too_slow_with_is_asked_again_for_fewer() {
         let mut asked = vec![];
+        let said = std::cell::RefCell::new(vec![]);
         let (_, found) = super::search(
+            Search::Reviewed,
             |first, _| {
                 asked.push(first);
                 if first > 8 {
@@ -861,16 +880,27 @@ mod tests {
                 }
             },
             100,
+            &|step| said.borrow_mut().push(step),
         )
         .unwrap();
         assert_eq!(asked, [20, 8]);
         assert_eq!(found.len(), 8);
+        let asking = Step::Searching {
+            search: Search::Reviewed,
+            found: 0,
+        };
+        assert_eq!(
+            *said.borrow(),
+            [asking, Step::Fewer(8), asking],
+            "each try, and why it's for fewer"
+        );
     }
 
     #[test]
     fn a_search_too_slow_even_a_few_at_a_time_fails_rather_than_give_part() {
         let mut tries = 0;
         let error = super::search(
+            Search::Yours,
             |first, after| {
                 tries += 1;
                 match after {
@@ -879,6 +909,7 @@ mod tests {
                 }
             },
             100,
+            &|_| {},
         )
         .map(|_| ())
         .unwrap_err();
@@ -887,9 +918,14 @@ mod tests {
             format!("{error:#}"),
             "GitHub took too long to answer, even a few at a time: github.com didn't answer: http status: 502"
         );
-        let other = super::search(|_, _| Err(anyhow::anyhow!("Bad credentials")), 100)
-            .map(|_| ())
-            .unwrap_err();
+        let other = super::search(
+            Search::Yours,
+            |_, _| Err(anyhow::anyhow!("Bad credentials")),
+            100,
+            &|_| {},
+        )
+        .map(|_| ())
+        .unwrap_err();
         assert_eq!(
             other.to_string(),
             "Bad credentials",

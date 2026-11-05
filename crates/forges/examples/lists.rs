@@ -21,7 +21,7 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_default(),
     };
     let lists = Lists::make(
-        redpen_forges::fetch(&account, &[])?,
+        redpen_forges::fetch(&account, &[], &|step| eprintln!("{step:?}"))?,
         &HashMap::new(),
         jiff::Timestamp::now(),
     );

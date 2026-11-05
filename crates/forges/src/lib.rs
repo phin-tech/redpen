@@ -19,14 +19,38 @@ pub fn viewer(forge: Forge, host: &str, token: &str) -> anyhow::Result<String> {
     }
 }
 
+/// Which of a fetch's searches a [`Step`] is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    AskedOfYou,
+    Reviewed,
+    Yours,
+    Followed,
+}
+
+/// What a fetch is doing, said as it goes, so the app can show more than a spinner while it waits, and the log says
+/// how far a slow one got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Asking for a search's pull requests, with how many it's found so far.
+    Searching { search: Search, found: usize },
+    /// The Forge was too slow with a page, so it's asked again for this many.
+    Fewer(u32),
+    /// Asking about each pull request in turn, as Forgejo and Gitea take a call apiece.
+    Checking { done: usize, of: usize },
+    /// Asking which pull requests are in stacks GitHub keeps.
+    Stacks,
+}
+
 /// Every open pull request that might concern you on `account`: asked of you or a team, reviewed by you, or yours.
 /// Which list each goes in is `Pull::place`'s to say. `known` is what was fetched last time, which a Forge that
-/// takes a call per pull request uses in place of asking again about one that hasn't changed.
-pub fn fetch(account: &Account, known: &[Pull]) -> anyhow::Result<Vec<Pull>> {
+/// takes a call per pull request uses in place of asking again about one that hasn't changed. `say` hears each
+/// [`Step`] as it's taken.
+pub fn fetch(account: &Account, known: &[Pull], say: &dyn Fn(Step)) -> anyhow::Result<Vec<Pull>> {
     let token = token::get(account)?;
     let mut pulls = match account.forge {
-        Forge::GitHub => github::fetch(account, &token)?,
-        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token, known)?,
+        Forge::GitHub => github::fetch(account, &token, say)?,
+        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token, known, say)?,
     };
     // However a pull request was found, it's in a followed repository if its repository is followed.
     for pull in &mut pulls {

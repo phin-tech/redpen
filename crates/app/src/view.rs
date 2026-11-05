@@ -989,7 +989,7 @@ impl MainView {
 
     fn footer(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
-        let (refreshing, refreshed, errors, held) = match &self.queue {
+        let (refreshing, refreshed, errors, held, step) = match &self.queue {
             Some(queue) => {
                 let queue = queue.read(cx);
                 (
@@ -997,13 +997,14 @@ impl MainView {
                     queue.refreshed,
                     queue.errors.clone(),
                     queue.lists.held,
+                    queue.steps.last().cloned(),
                 )
             }
-            None => (false, None, vec![], 0),
+            None => (false, None, vec![], 0, None),
         };
         let mut said: Vec<String> = self.said.iter().cloned().collect();
         if refreshing {
-            said.push(t!("Refreshing…").into_owned());
+            said.push(step.unwrap_or_else(|| t!("Refreshing…").into_owned()));
         } else if let Some(at) = refreshed {
             said.push(match age(at).as_str() {
                 "now" => t!("Refreshed just now").into_owned(),
@@ -1146,9 +1147,14 @@ impl Render for MainView {
         let lists = self.lists(cx);
         let at = self.selected.as_ref().and(self.position(&lists));
         let examples = self.examples(cx);
-        let (accounts, asked) = self.queue.as_ref().map_or((0, false), |queue| {
+        let (accounts, asked, steps) = self.queue.as_ref().map_or((0, false, vec![]), |queue| {
             let queue = queue.read(cx);
-            (queue.accounts.len(), queue.refreshed.is_some())
+            let steps = if queue.refreshing {
+                queue.steps.clone()
+            } else {
+                vec![]
+            };
+            (queue.accounts.len(), queue.refreshed.is_some(), steps)
         });
         let theme = cx.theme();
         let mut children: Vec<AnyElement> = vec![];
@@ -1252,8 +1258,22 @@ impl Render for MainView {
                     .flex_1()
                     .items_center()
                     .justify_center()
+                    .gap_3()
                     .text_color(theme.muted_foreground)
                     .child(empty)
+                    // While the first fetch is under way, each step so far, so a slow one is seen to be moving.
+                    .when(!steps.is_empty(), |this| {
+                        let last = steps.len() - 1;
+                        this.child(v_flex().gap_1().items_center().text_sm().children(
+                            steps.into_iter().enumerate().skip(last.saturating_sub(5)).map(
+                                |(at, step)| {
+                                    div()
+                                        .when(at == last, |line| line.text_color(theme.foreground))
+                                        .child(step)
+                                },
+                            ),
+                        ))
+                    })
                     .into_any_element(),
                 None => h_flex()
                     .relative()
