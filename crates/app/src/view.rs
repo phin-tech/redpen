@@ -1073,7 +1073,10 @@ impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lists = self.lists(cx);
         let at = self.selected.as_ref().and(self.position(&lists));
-        let accounts = queue::get(cx).map_or(0, |queue| queue.read(cx).accounts.len());
+        let (accounts, asked) = queue::get(cx).map_or((0, false), |queue| {
+            let queue = queue.read(cx);
+            (queue.accounts.len(), queue.refreshed.is_some())
+        });
         let theme = cx.theme();
         let mut children: Vec<AnyElement> = vec![];
         let mut index = 0;
@@ -1100,6 +1103,9 @@ impl Render for MainView {
         }
         let empty = if accounts == 0 && children.is_empty() {
             Some(t!("No accounts yet. Sign in with `gh auth login`, then press r.").into_owned())
+        } else if children.is_empty() && !asked {
+            // Nothing cached, and the forges haven't answered yet: it's too soon to say nothing's waiting.
+            Some(t!("Asking for your pull requests…").into_owned())
         } else if children.is_empty() && !self.narrow.is_empty() {
             Some(t!("Nothing matches the filter.").into_owned())
         } else if children.is_empty() {
@@ -1352,6 +1358,37 @@ mod tests {
         assert_eq!(shown(cx), [2]);
         cx.simulate_keystrokes("j");
         assert_eq!(selected(&view, cx), Some(2), "escape went back to the list");
+    }
+
+    #[gpui_kit::test]
+    fn a_launch_shows_what_was_cached_before_the_forges_answer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            database::init(cx);
+            database::add_account(
+                redpen_core::Forge::GitHub,
+                "github.com",
+                "me",
+                redpen_core::TokenSource::Gh,
+                cx,
+            );
+            let account = database::accounts(cx)[0].id;
+            let cached: Vec<Pull> = [1, 2]
+                .map(|number| Pull {
+                    account,
+                    ..asked(number)
+                })
+                .into();
+            database::cache_pulls(account, &cached, cx);
+            queue::init(cx);
+        });
+        let (view, cx) = open(cx);
+        let shown = view.read_with(cx, |view, cx| {
+            view.lists(cx)
+                .rows()
+                .map(|item| item.pull.number)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(shown, [1, 2]);
     }
 
     #[gpui_kit::test]

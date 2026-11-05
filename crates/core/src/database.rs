@@ -56,6 +56,11 @@ const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         mark TEXT NOT NULL
     );",
+    // 6: when each Account's pull requests were last fetched, so a launch soon after needn't ask again.
+    "CREATE TABLE fetched (
+        account INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+        at TEXT NOT NULL
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -204,9 +209,33 @@ impl Database {
         Ok(pulls)
     }
 
-    /// Keeps `pulls` as all of `account`'s, in place of what was kept before.
+    /// When the Account fetched longest ago last fetched its pull requests: how old the cache is. None if an Account
+    /// hasn't fetched yet, or there are none, since then there's nothing to go on.
+    pub fn fetched(&self) -> Result<Option<Timestamp>, DatabaseError> {
+        let mut statement = self.connection.prepare(
+            "SELECT fetched.at FROM accounts LEFT JOIN fetched ON fetched.account = accounts.id",
+        )?;
+        let times: Vec<Option<String>> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        // Compared as times, not text, since a timestamp's text varies in length with its fraction of a second.
+        let mut oldest: Option<Timestamp> = None;
+        for at in &times {
+            let Some(at) = at.as_deref().and_then(|at| at.parse().ok()) else {
+                return Ok(None);
+            };
+            oldest = Some(oldest.map_or(at, |oldest: Timestamp| oldest.min(at)));
+        }
+        Ok(oldest)
+    }
+
+    /// Keeps `pulls` as all of `account`'s, in place of what was kept before, fetched now.
     pub fn cache_pulls(&self, account: i64, pulls: &[Pull]) -> Result<(), DatabaseError> {
         let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO fetched (account, at) VALUES (?1, ?2)",
+            params![account, Timestamp::now().to_string()],
+        )?;
         transaction.execute("DELETE FROM pulls WHERE account = ?1", params![account])?;
         for pull in pulls {
             let json = serde_json::to_string(pull).unwrap_or_default();
@@ -472,6 +501,37 @@ mod tests {
         );
         database.cache_pulls(id, &[]).unwrap();
         assert!(database.cached_pulls().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_cache_is_as_old_as_the_account_fetched_longest_ago() {
+        let database = Database::in_memory().unwrap();
+        assert_eq!(database.fetched().unwrap(), None, "no accounts");
+        let work = database
+            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
+            .unwrap();
+        let home = database
+            .add_account(
+                Forge::Forgejo,
+                "git.example.com",
+                "me",
+                TokenSource::Keychain,
+            )
+            .unwrap();
+        let before = Timestamp::now();
+        database.cache_pulls(work, &[]).unwrap();
+        assert_eq!(database.fetched().unwrap(), None, "one hasn't fetched");
+        database.cache_pulls(home, &[]).unwrap();
+        let first = database.fetched().unwrap().expect("both have");
+        assert!(first >= before);
+        database.cache_pulls(home, &[]).unwrap();
+        assert_eq!(
+            database.fetched().unwrap(),
+            Some(first),
+            "the older one counts"
+        );
+        database.remove_account(work).unwrap();
+        assert!(database.fetched().unwrap().unwrap() >= first);
     }
 
     #[test]

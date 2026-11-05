@@ -48,12 +48,19 @@ pub fn init(cx: &mut App) {
         lists: Lists::default(),
         accounts: database::accounts(cx),
         errors: vec![],
-        refreshed: None,
+        // How old the cache is, so the footer says when it was really fetched and a launch knows whether to ask.
+        refreshed: if showing_sample() {
+            None
+        } else {
+            database::fetched(cx)
+        },
         refreshing: false,
         undo: vec![],
         conversations: HashMap::new(),
     });
     cx.set_global(Shared(queue.clone()));
+    // The lists from what was cached, so a launch shows them at once rather than nothing until the forges answer.
+    queue.update(cx, |queue, cx| queue.rebuild(cx));
     // Captures show made-up pull requests, and tests what they're given: never anyone's own.
     if showing_sample() {
         // As if you'd looked at some before, and some had changed since, and one were new.
@@ -72,18 +79,36 @@ pub fn init(cx: &mut App) {
     if cfg!(test) {
         return;
     }
-    queue.update(cx, |queue, cx| queue.refresh(cx));
     cx.spawn(async move |cx| {
         loop {
-            // As often as Settings says, read afresh each time round, so a change takes effect after the next.
-            let minutes = cx.update(|cx| settings::current(cx).refresh_minutes).max(1);
-            cx.background_executor()
-                .timer(Duration::from_secs(u64::from(minutes) * 60))
-                .await;
-            queue.update(cx, |queue, cx| queue.refresh(cx));
+            let wait = cx.update(|cx| until_due(queue.read(cx).refreshed, cx));
+            if wait.is_zero() {
+                queue.update(cx, |queue, cx| queue.refresh(cx));
+                // Time for the refresh to finish and say when it did, before looking again.
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+            } else {
+                // Woken then to look again, rather than to refresh: ⌘R may have refreshed meanwhile.
+                cx.background_executor().timer(wait).await;
+            }
         }
     })
     .detach();
+}
+
+/// How long until the lists, last fetched `refreshed`, are due to be fetched again, as often as Settings says: none
+/// if they've never been, so a launch with a fresh cache asks the forges nothing.
+fn until_due(refreshed: Option<Timestamp>, cx: &App) -> Duration {
+    let every = Duration::from_secs(u64::from(settings::current(cx).refresh_minutes.max(1)) * 60);
+    let Some(refreshed) = refreshed else {
+        return Duration::ZERO;
+    };
+    let since = Timestamp::now()
+        .duration_since(refreshed)
+        .try_into()
+        .unwrap_or(Duration::ZERO);
+    every.saturating_sub(since)
 }
 
 pub fn get(cx: &App) -> Option<Entity<Queue>> {

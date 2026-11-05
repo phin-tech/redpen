@@ -72,6 +72,11 @@ pub fn cached_pulls(cx: &App) -> Vec<Pull> {
     with(cx, "nothing cached", Database::cached_pulls)
 }
 
+/// When the cache was last brought up to date by every Account, if it has been.
+pub fn fetched(cx: &App) -> Option<Timestamp> {
+    with(cx, "no fetch time", Database::fetched)
+}
+
 pub fn cache_pulls(account: i64, pulls: &[Pull], cx: &App) {
     with(cx, "pull requests not cached", |database| {
         database.cache_pulls(account, pulls)
