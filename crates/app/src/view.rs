@@ -10,7 +10,7 @@ use redpen_core::{
     SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
-use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters, Kind};
+use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
 
 use crate::commands::{self, COMMANDS};
 use crate::queue::{Queue, Talk};
@@ -129,7 +129,7 @@ impl MainView {
         let choices = queue.clone();
         let filter = cx.new(|cx| {
             FilterBar::new(
-                filter_kinds(),
+                redpen_core::filter_kinds(),
                 move |key, cx| filter_choices(choices.as_ref(), key, cx),
                 t!("Filter by repo:, org:, author:, +label, is:, or words").into_owned(),
                 window,
@@ -139,7 +139,7 @@ impl MainView {
         let filter_events = cx.subscribe_in(&filter, window, |this, _, event, window, cx| {
             match event {
                 FilterBarEvent::Changed(filters) => {
-                    this.narrow = narrow(filters);
+                    this.narrow = Narrow::from_filters(filters);
                     this.selected = None;
                 }
                 FilterBarEvent::Dismissed => this.focus.focus(window, cx),
@@ -528,11 +528,11 @@ impl MainView {
                 cx,
             );
         };
-        let filters = Filters::from_query(&search.query, &filter_kinds());
+        let filters = Filters::from_query(&search.query, &redpen_core::filter_kinds());
         // The bar says nothing back when it's set, so the lists are narrowed here.
         self.filter
             .update(cx, |bar, cx| bar.set_filters(filters.clone(), window, cx));
-        self.narrow = narrow(&filters);
+        self.narrow = Narrow::from_filters(&filters);
         self.selected = None;
         self.focus.focus(window, cx);
         self.say(search.name, cx);
@@ -1161,19 +1161,6 @@ fn label_chip(label: &Label) -> impl IntoElement {
         .child(label.name.clone())
 }
 
-/// The filters the bar offers. `author:` takes anyone, not only those in the lists now.
-fn filter_kinds() -> Vec<Kind> {
-    vec![
-        Kind::new("repo", "Repository").alias("in"),
-        Kind::new("org", "Organization").alias("owner"),
-        Kind::new("author", "Author").alias("from").open(),
-        Kind::new("label", "Label").sigil('+'),
-        Kind::new("topic", "Topic"),
-        Kind::new("mark", "Your Mark"),
-        Kind::new("is", "State"),
-    ]
-}
-
 /// What a time chosen in the date prompt is for.
 #[derive(Clone, Copy)]
 enum Until {
@@ -1240,27 +1227,6 @@ fn changes_said(item: &Item) -> String {
         said.push(format!("{} more", item.changes.len() - 2));
     }
     said.join(", ")
-}
-
-fn narrow(filters: &Filters) -> Narrow {
-    let pair = |filter: &typecase::Filter| (filter.key.clone(), filter.value.clone());
-    let search = filters.search();
-    Narrow {
-        only: filters
-            .pills
-            .iter()
-            .filter(|pill| !pill.negated)
-            .map(pair)
-            .collect(),
-        not: filters
-            .pills
-            .iter()
-            .filter(|pill| pill.negated)
-            .map(pair)
-            .collect(),
-        words: search.words,
-        excluded: search.excluded,
-    }
 }
 
 /// How far `j` and `k` scroll the preview, in points.

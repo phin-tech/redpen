@@ -15,6 +15,8 @@ toml.workspace = true
 thiserror.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 serde_json = "1"
+# Reading the filter bar's text, as the filter bar itself does, so the two never disagree.
+typecase-query.workspace = true
 # SQLite compiled in, so the app needs nothing from the system's.
 rusqlite = { version = "0.41", features = ["bundled"] }
 

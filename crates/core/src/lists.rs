@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use jiff::{Timestamp, ToSpan as _, Zoned, civil::Weekday};
+use typecase_query::{Filters, Kind};
 
 use crate::pull::{Move, Place, Pull, Waiting, Yours};
 use crate::seen::{Change, Seen, changes};
@@ -428,6 +429,20 @@ pub struct Narrow {
     pub excluded: Vec<String>,
 }
 
+/// The filters the filter bar reads, with what each is called and written as: one list for the bar and for
+/// [`Narrow::parse`], which the MCP server reads with. `author:` takes anyone, not only those in the lists now.
+pub fn filter_kinds() -> Vec<Kind> {
+    vec![
+        Kind::new("repo", "Repository").alias("in"),
+        Kind::new("org", "Organization").alias("owner"),
+        Kind::new("author", "Author").alias("from").open(),
+        Kind::new("label", "Label").sigil('+'),
+        Kind::new("topic", "Topic"),
+        Kind::new("mark", "Your Mark"),
+        Kind::new("is", "State"),
+    ]
+}
+
 /// What `is:` can say of a pull request, and what each means.
 pub const IS: [(&str, &str); 15] = [
     ("direct", "Asked of you by name"),
@@ -455,69 +470,34 @@ impl Narrow {
             && self.excluded.is_empty()
     }
 
-    /// What a filter written as text says, as the filter bar reads it: `repo:x` (or `in:x`), `org:x` (or `owner:x`, the
-    /// part of the repository before the slash), `author:x` (or
-    /// `from:x`), `label:x` (or `+x`), `topic:x`, `is:x`; a `-`, `!` or `NOT` before one leaves it out; other words
-    /// are searched for, and a quoted phrase stays together.
+    /// What a filter written as text says, as the filter bar reads it, with [`filter_kinds`]: `repo:x` (or `in:x`),
+    /// `org:x` (or `owner:x`, the part of the repository before the slash), `author:x` (or `from:x`), `label:x` (or
+    /// `+x`), `topic:x`, `mark:x`, `is:x`; a `-`, `!` or `NOT` before one leaves it out; other words are searched
+    /// for, and a quoted phrase stays together.
     pub fn parse(text: &str) -> Narrow {
-        let mut narrow = Narrow::default();
-        let mut not = false;
-        let mut rest = text.trim();
-        while !rest.is_empty() {
-            let (negated, quoted) = match rest.strip_prefix(['-', '!']) {
-                Some(after) if after.starts_with('"') => (true, true),
-                _ => (false, rest.starts_with('"')),
-            };
-            let (negated, word, after) = if quoted {
-                let inner = rest.trim_start_matches(['-', '!']).trim_start_matches('"');
-                let end = inner.find('"').unwrap_or(inner.len());
-                (
-                    negated,
-                    inner[..end].to_string(),
-                    inner.get(end + 1..).unwrap_or(""),
-                )
-            } else {
-                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                let word = &rest[..end];
-                match word.strip_prefix(['-', '!']) {
-                    Some(bare) if !bare.is_empty() => (true, bare.to_string(), &rest[end..]),
-                    _ => (false, word.to_string(), &rest[end..]),
-                }
-            };
-            rest = after.trim_start();
-            if word == "NOT" && !negated && !quoted {
-                not = true;
-                continue;
-            }
-            let negated = negated || std::mem::take(&mut not);
-            let filter = if quoted {
-                None
-            } else if let Some(label) = word.strip_prefix('+') {
-                Some(("label", label.to_string()))
-            } else {
-                word.split_once(':').and_then(|(key, value)| {
-                    let key = match key.to_lowercase().as_str() {
-                        "repo" | "in" => "repo",
-                        "org" | "owner" => "org",
-                        "author" | "from" => "author",
-                        "label" => "label",
-                        "topic" => "topic",
-                        "mark" => "mark",
-                        "is" => "is",
-                        _ => return None,
-                    };
-                    (!value.is_empty()).then(|| (key, value.to_string()))
-                })
-            };
-            match filter {
-                Some((key, value)) if negated => narrow.not.push((key.to_string(), value)),
-                Some((key, value)) => narrow.only.push((key.to_string(), value)),
-                None if word.trim().is_empty() => {}
-                None if negated => narrow.excluded.push(word.to_lowercase()),
-                None => narrow.words.push(word.to_lowercase()),
-            }
+        Narrow::from_filters(&Filters::from_query(text, &filter_kinds()))
+    }
+
+    /// What the filter bar's filters narrow the lists to.
+    pub fn from_filters(filters: &Filters) -> Narrow {
+        let pair = |filter: &typecase_query::Filter| (filter.key.clone(), filter.value.clone());
+        let search = filters.search();
+        Narrow {
+            only: filters
+                .pills
+                .iter()
+                .filter(|pill| !pill.negated)
+                .map(pair)
+                .collect(),
+            not: filters
+                .pills
+                .iter()
+                .filter(|pill| pill.negated)
+                .map(pair)
+                .collect(),
+            words: search.words,
+            excluded: search.excluded,
         }
-        narrow
     }
 
     /// Whether `item` has `value` for `key`.
