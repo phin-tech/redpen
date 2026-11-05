@@ -6510,7 +6510,7 @@ dependencies = [
 
 [[package]]
 name = "redpen"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "futures",
@@ -6538,7 +6538,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "insta",
  "jiff",
@@ -6551,7 +6551,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "jiff",
@@ -6565,7 +6565,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-mcp"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "jiff",
  "redpen-core",
@@ -8209,7 +8209,7 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "gpui-kit",
  "typecase-leader",
@@ -8218,11 +8218,11 @@ dependencies = [
 
 [[package]]
 name = "typecase-leader"
-version = "0.6.0"
+version = "0.8.0"
 
 [[package]]
 name = "typecase-query"
-version = "0.6.0"
+version = "0.8.0"
 
 [[package]]
 name = "typenum"
