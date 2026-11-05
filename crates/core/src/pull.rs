@@ -58,6 +58,30 @@ pub struct Account {
     pub token: TokenSource,
     /// Repositories you follow through it, as `owner/name`.
     pub follows: Vec<String>,
+    /// The organizations (or users) whose repositories it brings pull requests from, as on a work machine that
+    /// should see only work; none for every one. Repositories it follows are brought whatever their owner.
+    pub orgs: Vec<String>,
+}
+
+impl Account {
+    /// Whether it brings pull requests from `repo` (`owner/name`): any, with no organizations named, or one an
+    /// organization it names owns.
+    pub fn brings(&self, repo: &str) -> bool {
+        let owner = repo.split('/').next().unwrap_or_default();
+        self.orgs.is_empty() || self.orgs.iter().any(|org| org.eq_ignore_ascii_case(owner))
+    }
+}
+
+/// Organizations as typed in Settings, as they're kept: each word, without an `@` or `org:` before it, once.
+pub fn orgs_from(typed: &str) -> Vec<String> {
+    let mut orgs: Vec<String> = vec![];
+    for word in typed.split(|c: char| c.is_whitespace() || c == ',') {
+        let org = word.trim_start_matches('@').trim_start_matches("org:");
+        if !org.is_empty() && !orgs.iter().any(|kept| kept.eq_ignore_ascii_case(org)) {
+            orgs.push(org.to_string());
+        }
+    }
+    orgs
 }
 
 /// Someone asked to review a pull request.
@@ -496,6 +520,25 @@ pub(crate) mod tests {
         );
         asked.reviews = vec![review("me", Verdict::Approved, "b")];
         assert_eq!(asked.place(), None);
+    }
+
+    #[test]
+    fn an_account_with_organizations_named_brings_only_theirs() {
+        let mut account = Account {
+            id: 1,
+            forge: Forge::GitHub,
+            host: "github.com".to_string(),
+            login: "me".to_string(),
+            token: TokenSource::Gh,
+            follows: vec![],
+            orgs: vec![],
+        };
+        assert!(account.brings("me/dotfiles"), "every one, with none named");
+        account.orgs = orgs_from("@PrefectHQ, org:prefect-labs  prefecthq");
+        assert_eq!(account.orgs, ["PrefectHQ", "prefect-labs"]);
+        assert!(account.brings("prefecthq/prefect"));
+        assert!(!account.brings("me/dotfiles"));
+        assert!(orgs_from("  ").is_empty());
     }
 
     #[test]

@@ -252,7 +252,8 @@ impl Queue {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing || self.made_up() {
+        // Tests are given their pull requests, and never ask a Forge, whatever Accounts they add.
+        if self.refreshing || self.made_up() || cfg!(test) {
             return;
         }
         self.refreshing = true;

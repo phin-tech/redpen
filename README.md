@@ -12,7 +12,9 @@ Red Pen keeps two lists: the **Review Queue** (pull requests waiting on your rev
 **Your Pulls** (yours, by whose move it is). [CONTEXT.md](CONTEXT.md) says exactly what each word means.
 
 The first launch opens Welcome, which walks through the lists, signing in and the keys, and offers made-up pull
-requests to try them on (both are in the Help menu after). It signs in to GitHub through `gh` the first time it runs, refreshes every three minutes, and counts what's waiting on
+requests to try them on (both are in the Help menu after). To see only some organizations (only work, on a work machine), name them under the account in Settings; `org:acme`
+in the filter bar narrows to one for a while, and a Saved Search keeps that. It signs in to GitHub through `gh` the
+first time it runs, refreshes every three minutes, and counts what's waiting on
 you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 
 | Keys | |

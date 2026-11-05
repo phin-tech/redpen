@@ -11,7 +11,7 @@ _Avoid_: host, provider, GitHub (when any forge is meant)
 
 **Account**:
 You, signed in to one Forge as one user. You can have any number of Accounts, two on the same Forge among them (work
-and personal GitHub, say).
+and personal GitHub, say). An Account can be kept to some organizations, so a work machine sees only work.
 _Avoid_: login, profile, connection
 
 **Group**:

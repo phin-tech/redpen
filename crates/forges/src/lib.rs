@@ -59,6 +59,8 @@ pub fn fetch(account: &Account, known: &[Pull], say: &dyn Fn(Step)) -> anyhow::R
             .iter()
             .any(|repo| repo.eq_ignore_ascii_case(&pull.repo));
     }
+    // Only the organizations named, for a Forge whose searches can't be narrowed to them, but whatever's followed.
+    pulls.retain(|pull| pull.followed || account.brings(&pull.repo));
     Ok(pulls)
 }
 

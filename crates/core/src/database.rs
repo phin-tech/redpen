@@ -70,6 +70,12 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO marked (key, mark) SELECT key, mark FROM marks;
     DROP TABLE marks;
     ALTER TABLE marked RENAME TO marks;",
+    // 8: the organizations an Account brings pull requests from, when it's not every one.
+    "CREATE TABLE orgs (
+        account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        org TEXT NOT NULL,
+        PRIMARY KEY (account, org)
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -137,18 +143,39 @@ impl Database {
                     TokenSource::Keychain
                 },
                 follows: vec![],
+                orgs: vec![],
             })
         })?;
         let mut accounts: Vec<Account> = rows.collect::<Result<_, _>>()?;
         let mut follows = self
             .connection
             .prepare("SELECT repo FROM follows WHERE account = ?1 ORDER BY repo")?;
+        let mut orgs = self
+            .connection
+            .prepare("SELECT org FROM orgs WHERE account = ?1 ORDER BY rowid")?;
         for account in &mut accounts {
             account.follows = follows
                 .query_map(params![account.id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
+            account.orgs = orgs
+                .query_map(params![account.id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
         }
         Ok(accounts)
+    }
+
+    /// Has an Account bring pull requests from only `orgs`' repositories, or with none, from every one.
+    pub fn set_orgs(&self, account: i64, orgs: &[String]) -> Result<(), DatabaseError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute("DELETE FROM orgs WHERE account = ?1", params![account])?;
+        for org in orgs {
+            transaction.execute(
+                "INSERT OR IGNORE INTO orgs (account, org) VALUES (?1, ?2)",
+                params![account, org],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Forgets an Account, and the repositories it follows.
@@ -583,6 +610,30 @@ mod tests {
         assert!(seen.looked && seen.head == "c");
         database.forget_holds_except(&[]).unwrap();
         assert!(database.seen().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_account_keeps_the_organizations_it_brings_until_they_change() {
+        let database = Database::in_memory().unwrap();
+        let id = database
+            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
+            .unwrap();
+        assert!(database.accounts().unwrap()[0].orgs.is_empty());
+        let work = ["PrefectHQ".to_string(), "prefect-labs".to_string()];
+        database.set_orgs(id, &work).unwrap();
+        assert_eq!(database.accounts().unwrap()[0].orgs, work);
+        database.set_orgs(id, &[]).unwrap();
+        assert!(
+            database.accounts().unwrap()[0].orgs.is_empty(),
+            "every one again"
+        );
+        database.set_orgs(id, &work).unwrap();
+        database.remove_account(id).unwrap();
+        let left: i64 = database
+            .connection
+            .query_row("SELECT count(*) FROM orgs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "gone with the Account");
     }
 
     #[test]

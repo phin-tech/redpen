@@ -23,6 +23,12 @@ pub fn init(cx: &mut App) {
     let database = opened
         .inspect_err(|error| tracing::error!("no database: {error}"))
         .ok();
+    // The made-up pull requests come through a made-up Account, so Settings has one to show too.
+    if queue::showing_sample()
+        && let Some(database) = &database
+    {
+        let _ = database.add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh);
+    }
     cx.set_global(Data(database));
 }
 
@@ -71,6 +77,12 @@ pub fn remove_account(id: i64, cx: &App) {
 pub fn follow(account: i64, repo: &str, cx: &App) {
     with(cx, "not followed", |database| {
         database.follow(account, repo)
+    });
+}
+
+pub fn set_orgs(account: i64, orgs: &[String], cx: &App) {
+    with(cx, "organizations not kept", |database| {
+        database.set_orgs(account, orgs)
     });
 }
 

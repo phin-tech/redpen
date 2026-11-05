@@ -218,6 +218,8 @@ pub struct SettingsView {
     repo: Entity<InputState>,
     follow_through: usize,
     hotkey: Entity<InputState>,
+    /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
+    orgs: std::collections::HashMap<i64, Entity<InputState>>,
     _inputs: Vec<Subscription>,
 }
 
@@ -276,6 +278,7 @@ impl SettingsView {
             repo,
             follow_through: 0,
             hotkey,
+            orgs: std::collections::HashMap::new(),
             _inputs: inputs,
         }
     }
@@ -407,22 +410,78 @@ impl SettingsView {
         queue::refresh(cx);
     }
 
-    fn accounts_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+    /// The box for the organizations Account `id` brings, made the first time it's shown, keeping what's typed
+    /// when Return is pressed or the box is left.
+    fn orgs_input(
+        &mut self,
+        id: i64,
+        orgs: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(input) = self.orgs.get(&id) {
+            return input.clone();
+        }
+        let typed = orgs.join(" ");
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("Every organization, or only these: acme acme-labs").into_owned())
+                .default_value(typed)
+        });
+        let kept = cx.subscribe_in(
+            &input,
+            window,
+            move |this, state, event: &InputEvent, _, cx| {
+                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    return;
+                }
+                let orgs = redpen_core::orgs_from(&state.read(cx).value());
+                let before = database::accounts(cx)
+                    .into_iter()
+                    .find(|account| account.id == id)
+                    .map(|account| account.orgs);
+                if before.as_ref() == Some(&orgs) {
+                    return;
+                }
+                database::set_orgs(id, &orgs, cx);
+                let said = if orgs.is_empty() {
+                    t!("Bringing pull requests from every organization.").into_owned()
+                } else {
+                    t!(
+                        "Bringing pull requests from %{orgs} only.",
+                        orgs = orgs.join(", ")
+                    )
+                    .into_owned()
+                };
+                this.say(true, said, cx);
+                queue::refresh(cx);
+            },
+        );
+        self._inputs.push(kept);
+        self.orgs.insert(id, input.clone());
+        input
+    }
+
+    fn accounts_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let accounts = database::accounts(cx);
+        let inputs: Vec<Entity<InputState>> = accounts
+            .iter()
+            .map(|account| self.orgs_input(account.id, &account.orgs, window, cx))
+            .collect();
+        let theme = cx.theme();
         let has_gh = accounts
             .iter()
             .any(|account| account.token == TokenSource::Gh);
         let muted = theme.muted_foreground;
         v_flex()
             .gap_3()
-            .child(v_flex().gap_1().children(accounts.iter().map(|account| {
+            .child(v_flex().gap_3().children(accounts.iter().zip(inputs).map(|(account, orgs)| {
                 let id = account.id;
                 let how = match account.token {
                     TokenSource::Gh => t!("through gh"),
                     TokenSource::Keychain => t!("token in the Keychain"),
                 };
-                h_flex()
+                let row = h_flex()
                     .gap_2()
                     .items_center()
                     .child(
@@ -441,12 +500,17 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .label(t!("Remove").into_owned())
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 database::remove_account(id, cx);
+                                this.orgs.remove(&id);
                                 queue::refresh(cx);
                                 cx.notify();
                             })),
-                    )
+                    );
+                v_flex()
+                    .gap_1()
+                    .child(row)
+                    .child(Input::new(&orgs).small().h(rems(1.75)))
             })))
             .when(accounts.is_empty(), |this| {
                 this.child(div().text_sm().text_color(muted).child(t!("No accounts yet.").into_owned()))
@@ -620,7 +684,7 @@ fn text_button(id: &'static str, label: std::borrow::Cow<str>, steps: isize) -> 
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let settings = current(cx);
         let appearance = settings.appearance;
@@ -630,7 +694,7 @@ impl Render for SettingsView {
             .position(|minutes| *minutes == settings.refresh_minutes);
         let said = self.said.clone();
         let (danger, muted) = (theme.danger, theme.muted_foreground);
-        let accounts = self.accounts_section(cx);
+        let accounts = self.accounts_section(window, cx);
         let following = self.following_section(cx);
         let theme = cx.theme();
         let sparkle = update::available();
@@ -791,11 +855,50 @@ impl Render for SettingsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, current, set_appearance};
-    use crate::theme;
+    use super::{Prefs, SettingsView, current, set_appearance};
+    use crate::{database, queue, theme};
+    use gpui_kit::base::Root;
     use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::{AppContext as _, Context, Focusable as _};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use redpen_core::{Appearance, Settings};
+
+    #[gpui_kit::test]
+    fn an_account_can_be_kept_to_some_organizations(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            super::in_memory(cx);
+            database::init(cx);
+            queue::init(cx);
+            database::add_account(
+                redpen_core::Forge::GitHub,
+                "github.com",
+                "me",
+                redpen_core::TokenSource::Gh,
+                cx,
+            );
+        });
+        let made = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (_, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
+            let settings = cx.new(|cx| SettingsView::new(window, cx));
+            *made.borrow_mut() = Some(settings.clone());
+            Root::new(settings, window, cx)
+        });
+        let settings = made.borrow_mut().take().unwrap();
+        cx.run_until_parked();
+        let input = cx.update(|_, cx| settings.read(cx).orgs.values().next().cloned().unwrap());
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value("@acme, acme-labs", window, cx)
+            });
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let orgs = cx.update(|_, cx| database::accounts(cx)[0].orgs.clone());
+        assert_eq!(orgs, ["acme", "acme-labs"]);
+    }
 
     #[gpui_kit::test]
     fn choosing_an_appearance_saves_it_and_changes_the_theme(cx: &mut TestAppContext) {

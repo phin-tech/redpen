@@ -110,8 +110,14 @@ pub fn fetch(account: &Account, token: &str, say: &dyn Fn(Step)) -> anyhow::Resu
         ),
         (Which::Yours, "yours", "author:@me"),
     ];
+    // Several `org:` qualifiers find pull requests in any of them, so a work account asks only for work's.
+    let orgs: String = account
+        .orgs
+        .iter()
+        .map(|org| format!(" org:{org}"))
+        .collect();
     for (which, what, qualifiers) in searches {
-        let query = format!("{OPEN} {qualifiers}");
+        let query = format!("{OPEN} {qualifiers}{orgs}");
         let page = |first, after: Option<&str>| ask_page(&query, first, after);
         let (login, nodes) =
             search(which, page, MOST, say).with_context(|| format!("the pull requests {what}"))?;
