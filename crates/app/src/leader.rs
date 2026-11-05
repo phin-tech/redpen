@@ -1,10 +1,10 @@
 //! The leader menu: every Command behind `,`, in groups, with a which-key panel saying what each next key does, as
-//! Microfiche's has. Space is the preview's, so the leader is vim's own comma.
+//! Microfiche's has. It's behind Space, as in Spacemacs, with Return for the preview; comma opens it too.
 
 use typecase::leader::Binding;
 
 /// What the panel calls the leader key.
-pub const KEY: &str = ",";
+pub const KEY: &str = "Space";
 
 pub fn tree() -> Binding {
     let action = Binding::action;
@@ -89,6 +89,17 @@ pub fn tree() -> Binding {
                 ),
             ),
             ('/', action("filter", "queue.filter")),
+            (
+                'f',
+                group(
+                    "saved searches",
+                    vec![
+                        ('/', action("filter", "queue.filter")),
+                        ('s', action("save this search", "search.save")),
+                        ('j', action("jump to one", "search.jump")),
+                    ],
+                ),
+            ),
             ('r', action("refresh", "queue.refresh")),
             (':', action("command palette", "app.palette")),
             (

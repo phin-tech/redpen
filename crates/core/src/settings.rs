@@ -32,6 +32,14 @@ impl Appearance {
     }
 }
 
+/// A filter kept under a name, to jump back to: the name it's listed by, and the filter as the filter bar writes it,
+/// such as `is:failing -label:wip`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -45,6 +53,9 @@ pub struct Settings {
     /// Whether Sparkle offers betas, which come before a release. A beta starts with them on, so it keeps getting
     /// them until they're switched off; a tester moves on to the release that follows, since builds only go up.
     pub beta_updates: bool,
+    /// The Saved Searches, in the order they're listed and numbered for ⌘1 to ⌘9. Last, since TOML puts tables
+    /// after plain values.
+    pub searches: Vec<SavedSearch>,
 }
 
 impl Default for Settings {
@@ -55,6 +66,7 @@ impl Default for Settings {
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
             beta_updates: crate::VERSION.contains("-beta"),
+            searches: vec![],
         }
     }
 }
@@ -75,6 +87,23 @@ pub fn step_text_scale(current: f32, steps: isize) -> f32 {
 }
 
 impl Settings {
+    /// Keeps `query` as a Saved Search called `name`, in place of one already called that (in any case), or else
+    /// after the rest.
+    pub fn save_search(&mut self, name: &str, query: &str) {
+        let search = SavedSearch {
+            name: name.trim().to_string(),
+            query: query.trim().to_string(),
+        };
+        match self
+            .searches
+            .iter_mut()
+            .find(|kept| kept.name.eq_ignore_ascii_case(&search.name))
+        {
+            Some(kept) => *kept = search,
+            None => self.searches.push(search),
+        }
+    }
+
     /// The settings in `path`, or the defaults if there's no file there or it doesn't parse.
     pub fn load(path: &Path) -> Settings {
         fs::read_to_string(path)
@@ -99,7 +128,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Settings, TEXT_SCALES, step_text_scale};
+    use super::{Appearance, SavedSearch, Settings, TEXT_SCALES, step_text_scale};
     use std::fs;
     use std::path::PathBuf;
 
@@ -118,6 +147,10 @@ mod tests {
             hotkey: "ctrl+alt+super+KeyN".to_string(),
             refresh_minutes: 10,
             beta_updates: true,
+            searches: vec![SavedSearch {
+                name: "Failing".to_string(),
+                query: "is:failing -label:\"good first issue\"".to_string(),
+            }],
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -131,6 +164,10 @@ mod tests {
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
             beta_updates: false,
+            searches: vec![SavedSearch {
+                name: "Platform".to_string(),
+                query: "repo:acme/api repo:acme/web".to_string(),
+            }],
         };
         let text = toml::to_string(&settings).unwrap();
         insta::assert_snapshot!(text, @r#"
@@ -139,7 +176,28 @@ mod tests {
         hotkey = "ctrl+alt+super+Space"
         refresh_minutes = 3
         beta_updates = false
+
+        [[searches]]
+        name = "Platform"
+        query = "repo:acme/api repo:acme/web"
         "#);
+    }
+
+    #[test]
+    fn saving_a_search_under_a_name_it_has_replaces_it() {
+        let mut settings = Settings::default();
+        settings.save_search("Failing", "is:failing");
+        settings.save_search(" Mine ", "is:mine ");
+        settings.save_search("failing", "is:failing -is:draft");
+        let kept: Vec<_> = settings
+            .searches
+            .iter()
+            .map(|search| (search.name.as_str(), search.query.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [("failing", "is:failing -is:draft"), ("Mine", "is:mine")]
+        );
     }
 
     #[test]

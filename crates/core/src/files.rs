@@ -30,9 +30,29 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Moves each file in the folder `from` into the folder `to`, unless `to` has one of that name already, then takes
+/// `from` away if that left it empty. For files that used to be kept somewhere else: what's been written in the new
+/// place wins over the old.
+pub fn move_files(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(entries) = fs::read_dir(from) else {
+        return Ok(());
+    };
+    fs::create_dir_all(to)?;
+    for entry in entries {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if !target.exists() {
+            fs::rename(entry.path(), target)?;
+        }
+    }
+    // Fails, harmlessly, if something was left behind.
+    let _ = fs::remove_dir(from);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::write_atomically;
+    use super::{move_files, write_atomically};
     use std::fs;
 
     #[test]
@@ -45,6 +65,35 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "two");
         let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn files_move_to_their_new_folder_without_replacing_any_there() {
+        let folder = std::env::temp_dir().join(format!("files-move-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let (old, new) = (folder.join("old"), folder.join("new"));
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("data.sqlite"), "old data").unwrap();
+        fs::write(old.join("settings.toml"), "old settings").unwrap();
+        fs::write(new.join("settings.toml"), "new settings").unwrap();
+        move_files(&old, &new).unwrap();
+        assert_eq!(
+            fs::read_to_string(new.join("data.sqlite")).unwrap(),
+            "old data"
+        );
+        assert_eq!(
+            fs::read_to_string(new.join("settings.toml")).unwrap(),
+            "new settings"
+        );
+        assert!(
+            old.join("settings.toml").exists(),
+            "the one not moved is left"
+        );
+        fs::remove_file(old.join("settings.toml")).unwrap();
+        move_files(&old, &new).unwrap();
+        assert!(!old.exists(), "an emptied folder is taken away");
+        move_files(&old, &new).unwrap();
     }
 
     #[test]

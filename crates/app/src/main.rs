@@ -16,6 +16,7 @@ mod queue;
 mod restore;
 #[cfg(feature = "screenshot")]
 mod screenshot;
+mod searches;
 mod settings;
 mod shortcuts;
 mod theme;
@@ -55,7 +56,7 @@ fn main() {
         #[cfg(feature = "devtools")]
         gpui_devtools::init(cx);
         // After the keys are bound, since the menus show them.
-        cx.set_menus(menus::menus());
+        cx.set_menus(menus::menus(&settings::current(cx).searches));
         // Not while capturing frames, which must leave nothing behind.
         if !cfg!(feature = "screenshot") {
             menu_bar::start(cx);

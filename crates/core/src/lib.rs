@@ -11,7 +11,7 @@ pub mod seen;
 mod settings;
 mod state;
 
-pub use files::write_atomically;
+pub use files::{move_files, write_atomically};
 pub use links::{link_target, path_from_file_url, repo_to_follow};
 pub use lists::{
     Hold, IS, Item, Lists, MARKS, Narrow, Section, SnoozeFor, Stack, mark_said, stacks,
@@ -22,7 +22,7 @@ pub use pull::{
     TokenSource, Verdict, conversation, looks_like_bot,
 };
 pub use seen::{Change, Seen, changes};
-pub use settings::{Appearance, Settings, TEXT_SCALES, step_text_scale};
+pub use settings::{Appearance, SavedSearch, Settings, TEXT_SCALES, step_text_scale};
 pub use state::{Frame, Screen, State};
 
 /// The app's version: the first `version` in the workspace's Cargo.toml.

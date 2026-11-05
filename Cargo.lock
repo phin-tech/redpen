@@ -8209,7 +8209,7 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gpui-kit",
  "typecase-leader",
@@ -8217,7 +8217,7 @@ dependencies = [
 
 [[package]]
 name = "typecase-leader"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "typenum"

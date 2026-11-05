@@ -5,8 +5,10 @@ use std::borrow::Cow;
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
+use redpen_core::SavedSearch;
 use rust_i18n::t;
 
+use crate::searches::SLOTS;
 use crate::shortcuts::RunAction;
 
 const APP: &str = "Red Pen";
@@ -27,7 +29,18 @@ fn menu(name: Cow<str>, items: Vec<MenuItem>) -> Menu {
     }
 }
 
-pub fn menus() -> Vec<Menu> {
+/// The menus, with the first nine of `searches` under View › Saved Searches, named as their owner named them.
+pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
+    let mut saved = vec![
+        run(t!("Save Search…"), "search.save"),
+        run(t!("Jump to Saved Search…"), "search.jump"),
+    ];
+    if !searches.is_empty() {
+        saved.push(MenuItem::separator());
+    }
+    for (search, slot) in searches.iter().zip(SLOTS) {
+        saved.push(run(search.name.clone().into(), slot));
+    }
     vec![
         menu(
             APP.into(),
@@ -72,6 +85,7 @@ pub fn menus() -> Vec<Menu> {
             vec![
                 run(t!("Refresh"), "queue.refresh"),
                 run(t!("Filter…"), "queue.filter"),
+                MenuItem::submenu(menu(t!("Saved Searches"), saved)),
                 MenuItem::separator(),
                 run(t!("Command Palette…"), "app.palette"),
                 run(t!("Leader Menu"), "app.leader"),

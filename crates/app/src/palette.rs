@@ -10,8 +10,9 @@ use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::*;
 use rust_i18n::t;
 
-use crate::menus;
 use crate::shortcuts::RunAction;
+use crate::{menus, settings};
+use redpen_core::SavedSearch;
 
 /// The palette's own Command, which it doesn't list.
 pub const NAME: &str = "app.palette";
@@ -25,8 +26,9 @@ pub struct Entry {
     pub name: &'static str,
 }
 
-/// Each Command in the menus, in menu order: the palette lists them, and Keys shows their keys.
-pub fn entries() -> Vec<Entry> {
+/// Each Command in the menus, with `searches` in View › Saved Searches, in menu order: the palette lists them, and
+/// Keys shows their keys.
+pub fn entries(searches: &[SavedSearch]) -> Vec<Entry> {
     fn walk(menu: &SharedString, items: Vec<MenuItem>, into: &mut Vec<Entry>) {
         for item in items {
             match item {
@@ -45,7 +47,7 @@ pub fn entries() -> Vec<Entry> {
         }
     }
     let mut entries = vec![];
-    for menu in menus::menus() {
+    for menu in menus::menus(searches) {
         walk(&menu.name, menu.items, &mut entries);
     }
     entries
@@ -53,7 +55,7 @@ pub fn entries() -> Vec<Entry> {
 
 /// Opens the palette over `window`. The chosen Command goes to whatever had focus before, as if from its menu.
 pub fn open(window: &mut Window, cx: &mut App) {
-    let entries: Vec<Entry> = entries()
+    let entries: Vec<Entry> = entries(&settings::current(cx).searches)
         .into_iter()
         .filter(|entry| entry.name != NAME)
         .collect();

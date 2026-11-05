@@ -1,4 +1,4 @@
-//! The app's data in SQLite: one file in Application Support, opened by the app, brought up to date by [`MIGRATIONS`].
+//! The app's data in SQLite: one file in `~/.config/redpen`, opened by the app, brought up to date by [`MIGRATIONS`].
 //! Each migration runs once, in order, recorded in SQLite's `user_version`, so a newer app upgrades an older file and
 //! an older app refuses a newer one rather than damage it.
 

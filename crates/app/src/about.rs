@@ -5,10 +5,11 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use redpen_core::version;
+use redpen_core::{SavedSearch, version};
 use rust_i18n::t;
 
 use crate::palette;
+use crate::searches::SLOTS;
 use crate::shortcuts::{self, SHORTCUTS};
 
 /// The logo, from `packaging/logo.png`, compiled in since a release carries only the binary.
@@ -46,9 +47,10 @@ pub fn about(window: &mut Window, cx: &mut App) {
 }
 
 /// The Commands that have keys, grouped by the menu they're in, with any that are in no menu at the end.
-pub fn key_groups() -> Vec<(SharedString, Vec<(String, String)>)> {
+/// A Saved Search's key is listed with it under its menu, and a key with no Saved Search behind it not at all.
+pub fn key_groups(searches: &[SavedSearch]) -> Vec<(SharedString, Vec<(String, String)>)> {
     let mut groups: Vec<(SharedString, Vec<(String, String)>)> = vec![];
-    let entries = palette::entries();
+    let entries = palette::entries(searches);
     for entry in &entries {
         let Some(key) = shortcuts::key_for(entry.name) else {
             continue;
@@ -65,7 +67,7 @@ pub fn key_groups() -> Vec<(SharedString, Vec<(String, String)>)> {
             .iter()
             .find(|(_, bound, _)| bound == name)
             .map(|(keys, _, _)| keys);
-        if !listed && first == Some(shortcut) {
+        if !listed && first == Some(shortcut) && !SLOTS.contains(name) {
             others.push((name.to_string(), shortcuts::symbols(shortcut)));
         }
     }
@@ -78,7 +80,7 @@ pub fn key_groups() -> Vec<(SharedString, Vec<(String, String)>)> {
 pub fn keys(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
-        let groups = key_groups();
+        let groups = key_groups(&crate::settings::current(cx).searches);
         // Taller than a small window, so it scrolls.
         dialog.w(px(420.)).title(t!("Keys").into_owned()).child(
             v_flex()
@@ -109,7 +111,7 @@ mod tests {
 
     #[test]
     fn keys_are_grouped_by_their_menu() {
-        let groups = key_groups();
+        let groups = key_groups(&[]);
         let file = groups
             .iter()
             .find(|(menu, _)| menu == "File")

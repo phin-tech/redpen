@@ -15,7 +15,7 @@ use typecase::{Choice, FilterBar, FilterBarEvent, Filters, Kind};
 use crate::commands::{self, COMMANDS};
 use crate::queue::Talk;
 use crate::shortcuts::{CONTEXT, RunAction};
-use crate::{leader, queue, restore, theme};
+use crate::{leader, queue, restore, searches, settings, theme};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
@@ -319,6 +319,39 @@ impl MainView {
                 let filter = self.filter.clone();
                 filter.update(cx, |bar, cx| bar.focus(window, cx));
             }
+            "search.save" => {
+                let query = self.filter.read(cx).filters().query();
+                if query.is_empty() {
+                    self.say(
+                        t!("Filter the lists first, then save that.").into_owned(),
+                        cx,
+                    );
+                } else {
+                    searches::save(query, window, cx);
+                }
+            }
+            "search.jump" => {
+                if settings::current(cx).searches.is_empty() {
+                    self.say(
+                        t!("No saved searches yet: filter the lists, then save that.").into_owned(),
+                        cx,
+                    );
+                } else {
+                    let view = cx.entity().downgrade();
+                    searches::pick(window, cx, move |index, window, cx| {
+                        let _ = view.update(cx, |view, cx| view.show_search(index, window, cx));
+                    });
+                }
+            }
+            "search.1" => self.show_search(0, window, cx),
+            "search.2" => self.show_search(1, window, cx),
+            "search.3" => self.show_search(2, window, cx),
+            "search.4" => self.show_search(3, window, cx),
+            "search.5" => self.show_search(4, window, cx),
+            "search.6" => self.show_search(5, window, cx),
+            "search.7" => self.show_search(6, window, cx),
+            "search.8" => self.show_search(7, window, cx),
+            "search.9" => self.show_search(8, window, cx),
             "queue.preview-down" => self.scroll_preview(PREVIEW_STEP, cx),
             "queue.preview-up" => self.scroll_preview(-PREVIEW_STEP, cx),
             "queue.undo" => {
@@ -348,6 +381,24 @@ impl MainView {
             queue.update(cx, |queue, cx| queue.look(&left, cx));
         }
         self.looking = reading;
+    }
+
+    /// Filters the lists as the Saved Search at `index` does, and goes back to them.
+    fn show_search(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = settings::current(cx).searches.get(index).cloned() else {
+            return self.say(
+                t!("There's no saved search %{number}.", number = index + 1).into_owned(),
+                cx,
+            );
+        };
+        let filters = Filters::from_query(&search.query, &filter_kinds());
+        // The bar says nothing back when it's set, so the lists are narrowed here.
+        self.filter
+            .update(cx, |bar, cx| bar.set_filters(filters.clone(), window, cx));
+        self.narrow = narrow(&filters);
+        self.selected = None;
+        self.focus.focus(window, cx);
+        self.say(search.name, cx);
     }
 
     fn say(&mut self, said: String, cx: &mut Context<Self>) {
@@ -1144,7 +1195,7 @@ mod tests {
     use super::MainView;
     use crate::commands::COMMANDS;
     use crate::shortcuts::SHORTCUTS;
-    use crate::{database, palette, queue, shortcuts, theme};
+    use crate::{database, palette, queue, settings, shortcuts, theme};
     use gpui_kit::base::Root;
     use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
     use jiff::Timestamp;
@@ -1255,10 +1306,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn space_shows_the_selected_pull_beside_the_lists(cx: &mut TestAppContext) {
+    fn return_shows_the_selected_pull_beside_the_lists(cx: &mut TestAppContext) {
         let (view, cx) = showing_three(cx);
         assert!(cx.debug_bounds("preview").is_none());
-        cx.simulate_keystrokes("space");
+        cx.simulate_keystrokes("enter");
         let preview = cx.debug_bounds("preview").expect("the preview is drawn");
         let row = cx.debug_bounds("1:phin-tech/redpen#1").unwrap();
         assert!(preview.left() >= row.right(), "{preview:?} beside {row:?}");
@@ -1267,7 +1318,7 @@ mod tests {
             Some(1),
             "opening it selects the first row"
         );
-        cx.simulate_keystrokes("j ctrl-d ctrl-u space");
+        cx.simulate_keystrokes("j ctrl-d ctrl-u enter");
         assert_eq!(selected(&view, cx), Some(2));
         assert!(cx.debug_bounds("preview").is_none());
     }
@@ -1301,6 +1352,52 @@ mod tests {
         assert_eq!(shown(cx), [2]);
         cx.simulate_keystrokes("j");
         assert_eq!(selected(&view, cx), Some(2), "escape went back to the list");
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_search_comes_back_with_its_key(cx: &mut TestAppContext) {
+        cx.update(settings::in_memory);
+        let (view, cx) = showing_three(cx);
+        let shown = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.lists(cx)
+                    .rows()
+                    .map(|item| item.pull.number)
+                    .collect::<Vec<_>>()
+            })
+        };
+        cx.simulate_keystrokes("cmd-shift-s");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| settings::current(cx).searches.is_empty()),
+            "nothing to save"
+        );
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("pull 2");
+        cx.simulate_keystrokes("enter escape cmd-shift-s");
+        cx.run_until_parked();
+        cx.simulate_input("Two");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let kept = cx.update(|_, cx| settings::current(cx).searches);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (kept[0].name.as_str(), kept[0].query.as_str()),
+            ("Two", "pull 2")
+        );
+        cx.update(|window, cx| {
+            let filter = view.read(cx).filter.clone();
+            filter.update(cx, |bar, cx| bar.clear(window, cx));
+        });
+        assert_eq!(shown(cx), [1, 2, 3]);
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(shown(cx), [2]);
+        cx.simulate_keystrokes("j");
+        assert_eq!(
+            selected(&view, cx),
+            Some(2),
+            "back in the list, not the bar"
+        );
     }
 
     #[gpui_kit::test]
@@ -1383,7 +1480,7 @@ mod tests {
             })
         };
         assert_eq!(changed(cx), [1]);
-        cx.simulate_keystrokes("space");
+        cx.simulate_keystrokes("enter");
         assert_eq!(changed(cx), [1], "still news while you read it");
         cx.simulate_keystrokes("j");
         assert_eq!(changed(cx), Vec::<u64>::new(), "seen once you move on");
@@ -1429,7 +1526,7 @@ mod tests {
             view.selected_item(cx).and_then(|item| item.mark)
         });
         assert_eq!(mark.as_deref(), Some("waiting-for-author"));
-        cx.simulate_keystrokes(", g");
+        cx.simulate_keystrokes("space g");
         assert!(
             view.read_with(cx, |view, _| view.leader.menu().is_some()),
             "a group stays open"
@@ -1491,7 +1588,7 @@ mod tests {
         for (_, name, _) in SHORTCUTS {
             assert!(COMMANDS.contains(name), "{name}");
         }
-        for entry in palette::entries() {
+        for entry in palette::entries(&[]) {
             assert!(
                 COMMANDS.contains(&entry.name),
                 "{}: {}",
@@ -1505,7 +1602,7 @@ mod tests {
     fn every_command_runs_and_can_be_reached(_: &mut TestAppContext) {
         // A debug_assert in `run` only catches a missing case when it's tried; this catches it in `cargo test`.
         let source = [include_str!("view.rs"), include_str!("commands.rs")].concat();
-        let in_menus: Vec<_> = palette::entries()
+        let in_menus: Vec<_> = palette::entries(&[])
             .into_iter()
             .map(|entry| entry.name)
             .collect();

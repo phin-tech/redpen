@@ -62,6 +62,11 @@ A word of your own on a pull request, such as "waiting for author", "blocked" or
 Forge never knows. Unlike a Snooze or a Dismiss, it hides nothing.
 _Avoid_: status (Red Pen's word for where a pull request stands), tag, label (the Forge's)
 
+**Saved Search**:
+A filter you've kept under a name of your own, such as "Failing" for `is:failing`, to jump back to from the View
+menu, ⌘1 to ⌘9 or the picker. Kept in Settings, as the text the filter bar reads.
+_Avoid_: view, smart list, bookmark
+
 **Stack**:
 Open pull requests built on one another: each one's base is the branch of the one below, down to the one that merges
 into the default branch.

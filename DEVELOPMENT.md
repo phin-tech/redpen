@@ -19,8 +19,10 @@ You need rustup (`rust-toolchain.toml` names the toolchain), `just`, `uv`, and X
 
 ## Settings
 
-The Settings window (⌘,) keeps its choices in `~/Library/Application Support/tech.phin.redpen/settings.toml`, through
-`Settings` in `crates/core`, which is where a new setting goes: a field with a default, so an old file still reads.
+The Settings window (⌘,) keeps its choices in `~/.config/redpen/settings.toml` (`$XDG_CONFIG_HOME/redpen` if that's
+set), through `Settings` in `crates/core`, which is where a new setting goes: a field with a default, so an old file
+still reads. The database, `data.sqlite`, is in the same folder. Versions up to 0.3.1 kept these in
+`~/Library/Application Support/tech.phin.redpen/`, and the first launch since moves them over.
 A file this version doesn't understand gives the defaults, and saving keeps keys it doesn't know. Captures use none.
 The main window's place is kept beside them, in `state.toml`, and put back unless its display has gone.
 

@@ -9,8 +9,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   view's own and hands it the rest. `shortcuts.rs`: keys. `menus.rs`: the menu bar, which the command palette
   (`palette.rs`, ⌘K) lists too. Tests hold every menu item and key to `COMMANDS`, and every Command to having a case in
   a `run` and a place in a menu or a key.
-- `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in Application Support.
-  `restore.rs` puts the main window back where it was (`state.toml`, beside the settings).
+- `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in `~/.config/redpen`, beside
+  the database (`data.sqlite`). `restore.rs` puts the main window back where it was (`state.toml`, beside the settings).
 - `language.rs` and `locales/app.toml`: the language, and translations keyed by the English text.
 - `crates/core/src/database.rs`: SQLite, with migrations; `crates/app/src/database.rs` opens it.
 - `login_item.rs`: Open at login, in Settings.

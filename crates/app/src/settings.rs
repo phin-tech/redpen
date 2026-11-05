@@ -1,5 +1,6 @@
 //! The Settings window (⌘,) and the settings behind it, which `redpen_core::Settings` keeps in
-//! `~/Library/Application Support/tech.phin.redpen/settings.toml`. `REDPEN_SETTINGS` points somewhere else.
+//! `~/.config/redpen/settings.toml` (`$XDG_CONFIG_HOME/redpen` when that's set). `REDPEN_SETTINGS` points somewhere
+//! else.
 
 use std::path::PathBuf;
 
@@ -37,9 +38,9 @@ struct Prefs {
 
 impl Global for Prefs {}
 
-/// A file the app keeps between runs, `name` in Application Support: `settings.toml`, `state.toml`. They go beside
-/// `REDPEN_SETTINGS` when that's set. Captures keep none otherwise, so a frame never depends on, or changes,
-/// what's kept.
+/// A file the app keeps between runs, `name` in `~/.config/redpen`: `settings.toml`, `state.toml`, `data.sqlite`.
+/// They go beside `REDPEN_SETTINGS` when that's set. Captures keep none otherwise, so a frame never depends on, or
+/// changes, what's kept.
 pub fn file(name: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("REDPEN_SETTINGS") {
         let path = PathBuf::from(path);
@@ -52,10 +53,24 @@ pub fn file(name: &str) -> Option<PathBuf> {
         return None;
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    Some(
-        home.join("Library/Application Support/tech.phin.redpen")
-            .join(name),
-    )
+    let folder = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|config| !config.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from)
+        .join("redpen");
+    // Red Pen kept these in Application Support up to 0.3.1; the first look here brings them over, before anything
+    // opens one, whether it's the app or the MCP server asking.
+    static MOVED: std::sync::Once = std::sync::Once::new();
+    MOVED.call_once(|| {
+        let old = home.join("Library/Application Support/tech.phin.redpen");
+        if let Err(error) = redpen_core::move_files(&old, &folder) {
+            tracing::warn!(
+                "couldn't move {} to {}: {error}",
+                old.display(),
+                folder.display()
+            );
+        }
+    });
+    Some(folder.join(name))
 }
 
 /// Reads the settings. Before any window opens, since the theme follows them.
@@ -66,6 +81,16 @@ pub fn init(cx: &mut App) {
     cx.set_global(Prefs {
         settings,
         path,
+        window: None,
+    });
+}
+
+/// Settings that start at the defaults and are kept nowhere, for a test that changes them.
+#[cfg(test)]
+pub fn in_memory(cx: &mut App) {
+    cx.set_global(Prefs {
+        settings: Settings::default(),
+        path: None,
         window: None,
     });
 }
@@ -111,6 +136,27 @@ pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App)
 pub fn set_beta_updates(on: bool, window: &mut Window, cx: &mut App) {
     update::set_beta(on);
     change(window, cx, |settings| settings.beta_updates = on);
+}
+
+/// Keeps `query` as the Saved Search called `name`, and puts it in the menus.
+pub fn save_search(name: &str, query: &str, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.save_search(name, query));
+    menus_again(cx);
+}
+
+/// Forgets the Saved Search at `index`; the ones after it move up a number.
+pub fn remove_search(index: usize, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| {
+        if index < settings.searches.len() {
+            settings.searches.remove(index);
+        }
+    });
+    menus_again(cx);
+}
+
+/// The menus name each Saved Search, so they're built again when one changes.
+fn menus_again(cx: &mut App) {
+    cx.set_menus(crate::menus::menus(&current(cx).searches));
 }
 
 /// Makes text a step bigger (1), smaller (-1), or with 0, its actual size.
@@ -509,6 +555,55 @@ impl SettingsView {
     }
 }
 
+/// The Saved Searches, numbered as ⌘1 to ⌘9 runs them, each with what it filters by.
+fn searches_section(searches: &[redpen_core::SavedSearch], muted: Hsla) -> AnyElement {
+    if searches.is_empty() {
+        return div()
+            .text_sm()
+            .text_color(muted)
+            .child(
+                t!("None yet. Filter the lists, then choose View › Saved Searches › Save Search….")
+                    .into_owned(),
+            )
+            .into_any_element();
+    }
+    v_flex()
+        .gap_1()
+        .children(searches.iter().enumerate().map(|(index, search)| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .w(rems(1.5))
+                        .text_sm()
+                        .text_color(muted)
+                        .when(index < 9, |this| this.child(format!("⌘{}", index + 1))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(search.name.clone())
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .truncate()
+                                .child(search.query.clone()),
+                        ),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("forget-search-{index}")))
+                        .ghost()
+                        .small()
+                        .label(t!("Remove").into_owned())
+                        .on_click(move |_, window, cx| remove_search(index, window, cx)),
+                )
+        }))
+        .into_any_element()
+}
+
 /// A titled part of the window.
 fn section(title: std::borrow::Cow<str>, body: impl IntoElement) -> impl IntoElement {
     v_flex()
@@ -566,6 +661,7 @@ impl Render for SettingsView {
                     })
                     .child(section(t!("Accounts"), accounts))
                     .child(section(t!("Following"), following))
+                    .child(section(t!("Saved Searches"), searches_section(&settings.searches, muted)))
                     .child(section(
                         t!("Refresh Every"),
                         RadioGroup::horizontal("refresh")

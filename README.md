@@ -18,7 +18,7 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 |---|---|
 | `j` `k` | down, up |
 | `g g` `G` | top, bottom |
-| `↩` or `Space` | show or hide the preview beside the lists |
+| `↩` | show or hide the preview beside the lists |
 | `o` or `g o` | open the pull request in the browser |
 | `g r` | open its repository in the browser |
 | `y` | copy the link |
@@ -32,7 +32,7 @@ you in the menu bar. ⌃⌥⌘Space brings it forward from anywhere.
 | `J` `K` | next, previous pull request, even in the preview |
 | `Ctrl-d` `Ctrl-u` | scroll the preview by half a page |
 | `/` or `⌘F` | filter: `repo:`, `author:`, `+label`, `topic:`, `mark:`, `is:` (`is:stacked`, `is:changed`, `is:bot`…), or words; `-` leaves out |
-| `,` | the leader menu: every command in groups, with a panel saying what each next key does |
+| `Space` or `,` | the leader menu: every command in groups, with a panel saying what each next key does |
 | `g s` | open the stack on GitHub (`, s l` copies `gh stack link` for it, `, s m` copies `gh stack merge`) |
 | `r` | refresh |
 | `q` or `⎋` | step out of the preview or sheet, or hide |
