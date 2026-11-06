@@ -8383,7 +8383,7 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "gpui-kit",
  "typecase-dates",
@@ -8393,15 +8393,15 @@ dependencies = [
 
 [[package]]
 name = "typecase-dates"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "typecase-leader"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "typecase-query"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "typenum"
