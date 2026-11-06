@@ -6524,7 +6524,7 @@ dependencies = [
 
 [[package]]
 name = "redpen"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -6553,7 +6553,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-core"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "insta",
  "jiff",
@@ -6567,7 +6567,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "jiff",
@@ -6581,7 +6581,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-mcp"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "insta",
  "jiff",
