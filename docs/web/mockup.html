@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snooze by Typing Stack</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+
+/* A pull request read like a proof: code down the page, the author's pencil and the reviewers' red pen in the margin. */
+:root {
+  --paper: #fafaf8;
+  --ink: #22252a;
+  --pencil: #686d75;
+  --rule: #e2e1dc;
+  --red: #c01f3c;
+  --blue: #2a5aa8;
+  --wash: #fff2bf;
+  --struck: #9a9da3;
+  --syn-str: #4f7334;
+  --syn-type: #7b4a83;
+  --syn-num: #8d5a12;
+  --display: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --body: "Newsreader", "Iowan Old Style", Georgia, serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --lh: 1.7rem;
+  --margin-w: 17.5rem;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #18191b;
+    --ink: #e7e5e0;
+    --pencil: #9ca0a8;
+    --rule: #2e3034;
+    --red: #ff6f84;
+    --blue: #86adf0;
+    --wash: rgba(255, 214, 90, 0.13);
+    --struck: #6f7279;
+    --syn-str: #a9c98a;
+    --syn-type: #cfa3d6;
+    --syn-num: #e0b070;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #18191b;
+  --ink: #e7e5e0;
+  --pencil: #9ca0a8;
+  --rule: #2e3034;
+  --red: #ff6f84;
+  --blue: #86adf0;
+  --wash: rgba(255, 214, 90, 0.13);
+  --struck: #6f7279;
+  --syn-str: #a9c98a;
+  --syn-type: #cfa3d6;
+  --syn-num: #e0b070;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: inherit; text-decoration-color: var(--rule); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: currentColor; }
+button {
+  font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 0.22em;
+}
+button:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; border-radius: 2px; }
+
+#v-review .page {
+  display: grid;
+  grid-template-columns: 13.5rem minmax(0, 1fr);
+  gap: 3.5rem;
+  max-width: 82rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.5rem 6rem;
+}
+
+/* The contents: the stack as chapters, and this chapter's reading order. */
+#v-review .contents { position: sticky; top: 2.5rem; align-self: start; display: grid; gap: 2.25rem; font-size: 0.95rem; }
+#v-review .contents h2 {
+  margin: 0 0 0.75rem; font-size: 0.78rem; font-weight: 500; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--pencil);
+}
+#v-review .contents ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.9rem; }
+#v-review .chapter { display: grid; grid-template-columns: 1.4rem 1fr; }
+#v-review .chapter .n { font-variant-numeric: oldstyle-nums; color: var(--pencil); }
+#v-review .chapter .t { line-height: 1.3; }
+#v-review .chapter .s { grid-column: 2; font-size: 0.85rem; color: var(--pencil); font-style: italic; }
+#v-review .chapter.here .t { font-weight: 600; }
+#v-review .chapter.here .s { color: var(--red); font-style: normal; }
+#v-review .contents .aside { margin: 0; font-size: 0.85rem; color: var(--pencil); font-style: italic; line-height: 1.4; }
+#v-review .tour li { display: grid; grid-template-columns: 1.4rem 1fr; line-height: 1.3; }
+#v-review .tour .n { color: var(--pencil); font-variant-numeric: oldstyle-nums; }
+#v-review .tour .s { grid-column: 2; font-size: 0.85rem; color: var(--pencil); font-style: italic; }
+
+/* The document. */
+#v-review .doc { min-width: 0; display: grid; gap: 3rem; }
+#v-review .masthead { display: grid; gap: 0.9rem; max-width: 44rem; }
+#v-review .where { margin: 0; font-size: 0.9rem; color: var(--pencil); display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; }
+#v-review h1 {
+  margin: 0; font-family: var(--display); font-weight: 500; font-size: clamp(2.1rem, 4vw, 2.9rem);
+  line-height: 1.08; letter-spacing: -0.012em; text-wrap: balance; font-variation-settings: "opsz" 72;
+}
+#v-review .byline { margin: 0; color: var(--pencil); font-style: italic; }
+#v-review .standing {
+  margin: 0.4rem 0 0; padding: 0.9rem 0 0; border-top: 1px solid var(--rule);
+  display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; align-items: baseline;
+}
+#v-review .standing p { margin: 0; }
+#v-review .standing .move { font-weight: 600; }
+#v-review .standing .red { color: var(--red); }
+#v-review .standing .actions { margin-left: auto; display: flex; gap: 1.25rem; font-size: 0.95rem; }
+#v-review .body { max-width: 40rem; display: grid; gap: 0.8rem; }
+#v-review .body p { margin: 0; }
+code { font-family: var(--mono); font-size: 0.86em; }
+
+/* A file: a heading, then rows of code, each with room in the margin. */
+#v-review .file { display: grid; gap: 0.75rem; }
+#v-review .file-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem;
+  align-items: baseline; border-bottom: 1px solid var(--ink); padding-bottom: 0.45rem;
+}
+#v-review .file-head h3 { margin: 0; font-family: var(--mono); font-weight: 500; font-size: 0.92rem; overflow-wrap: anywhere; }
+#v-review .file-head h3 .step { font-family: var(--body); font-weight: 400; font-size: 1rem; color: var(--pencil); font-style: italic; margin-right: 0.5rem; }
+#v-review .file-head .what { font-size: 0.88rem; color: var(--pencil); font-style: italic; }
+
+#v-review .code { font-family: var(--mono); font-size: 0.84rem; }
+#v-review .row { display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem; }
+#v-review .line { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr); min-height: var(--lh); line-height: var(--lh); }
+#v-review .line .no { color: var(--struck); text-align: right; padding-right: 1rem; font-variant-numeric: tabular-nums; user-select: none; font-size: 0.75rem; }
+#v-review .line .tx { white-space: pre-wrap; padding-left: 2.2ch; text-indent: -2.2ch; }
+#v-review .line.add .tx { background: var(--wash); }
+#v-review .line.del .tx { color: var(--struck); text-decoration: line-through; text-decoration-color: var(--struck); }
+#v-review .line .c { color: var(--pencil); font-style: italic; }
+#v-review .pen { text-decoration: underline wavy var(--red); text-decoration-thickness: 1.5px; text-underline-offset: 0.3em; text-decoration-skip-ink: none; }
+#v-review .pencil { text-decoration: underline dotted var(--pencil); text-decoration-thickness: 1.5px; text-underline-offset: 0.3em; }
+#v-review .gap .tx { color: var(--pencil); font-family: var(--body); font-style: italic; font-size: 0.95rem; }
+
+#v-review .margin { position: relative; }
+#v-review .note { position: absolute; inset: 0 0 auto 0; font-family: var(--body); font-size: 0.93rem; line-height: 1.38; display: grid; gap: 0.3rem; }
+#v-review .note .who { font-size: 0.74rem; letter-spacing: 0.08em; text-transform: uppercase; font-style: normal; }
+#v-review .note p { margin: 0; }
+#v-review .note.author { color: var(--pencil); font-style: italic; border-left: 1px solid var(--pencil); padding-left: 0.75rem; }
+#v-review .note.author .who { font-style: normal; }
+#v-review .note.finding { color: var(--red); border-left: 2px solid var(--red); padding-left: 0.75rem; }
+#v-review .note.finding p { color: var(--ink); }
+#v-review .note.finding .who { color: var(--red); }
+#v-review .note .do { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; font-size: 0.86rem; color: var(--pencil); padding-top: 0.15rem; }
+#v-review .note .do .send { color: var(--red); }
+#v-review .code.room { padding-bottom: 7.5rem; }
+
+/* A finding to consider is drawn lighter than one that says the code is wrong. */
+#v-review .pen-light { text-decoration: underline solid var(--red); text-decoration-thickness: 1px; text-underline-offset: 0.3em; }
+#v-review .note.finding.consider { border-left-width: 1px; }
+/* A fixed finding fades to pencil and leaves the count. */
+#v-review .note.resolved { color: var(--pencil); border-left: 1px dotted var(--pencil); padding-left: 0.75rem; }
+#v-review .note.resolved p { color: var(--pencil); }
+#v-review .note.resolved .fixed { font-size: 0.86rem; }
+/* The house: what the org knows about this code, whoever is changing it. */
+#v-review .house { text-decoration: underline solid var(--blue); text-decoration-thickness: 1px; text-underline-offset: 0.3em; }
+#v-review .note.house-note { color: var(--blue); border-left: 2px solid var(--blue); padding-left: 0.75rem; }
+#v-review .note.house-note p { color: var(--ink); }
+
+/* Syntax colour, off unless the reader turns it on. */
+#v-review .syntax .tk-kw { font-weight: 500; }
+#v-review .syntax .tk-str { color: var(--syn-str); }
+#v-review .syntax .tk-ty { color: var(--syn-type); }
+#v-review .syntax .tk-num { color: var(--syn-num); }
+#v-review .syntax .line.del .tx * { color: inherit; }
+
+#v-review .key { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; font-size: 0.9rem; line-height: 1.3; }
+#v-review .key li { display: grid; grid-template-columns: 1.4rem 1fr; align-items: baseline; }
+#v-review .key .ink { width: 0.9rem; height: 2px; display: inline-block; transform: translateY(-0.25em); }
+#v-review .key .ink.pencil-ink { background: var(--pencil); }
+#v-review .key .ink.red-ink { background: var(--red); }
+#v-review .key .ink.blue-ink { background: var(--blue); }
+#v-review .toggle { margin-top: 0.9rem; font-size: 0.9rem; }
+
+#v-review .skim {
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem;
+  color: var(--pencil); font-style: italic;
+}
+#v-review .skim p { margin: 0; }
+
+#v-review .colophon {
+  max-width: 44rem; border-top: 1px solid var(--rule); padding-top: 1rem; margin: 0;
+  font-size: 0.9rem; color: var(--pencil);
+}
+
+/* Narrower: the contents move above the page. */
+@media (max-width: 68rem) {
+  #v-review .page { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+  #v-review .contents { position: static; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.5rem 2.5rem; }
+}
+/* Narrower still: the margin folds in, and each note sits under its line. */
+@media (max-width: 52rem) {
+  #v-review .row, #v-review .file-head, #v-review .skim { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #v-review .margin:empty { display: none; }
+  #v-review .note { position: static; margin: 0.4rem 0 0.9rem 2.6rem; }
+  #v-review .file-head .what { padding-top: 0.2rem; }
+  #v-review .code.room { padding-bottom: 0; }
+  #v-review .standing .actions { margin-left: 0; }
+}
+@media (max-width: 26rem) {
+  #v-review .page { padding: 1.5rem 1rem 4rem; }
+  #v-review .line { grid-template-columns: 2rem minmax(0, 1fr); }
+  #v-review .note { margin-left: 2rem; }
+}
+
+#v-review .commits .sha { font-family: var(--mono); font-style: normal; font-size: 0.75rem; }
+#v-review .commits li.on a { font-weight: 600; text-decoration: none; }
+#v-review .reading { margin: 0; padding: 0.6rem 0.9rem; border-left: 2px solid var(--ink); display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; align-items: baseline; }
+#v-review .reading .sha { font-family: var(--mono); font-size: 0.85rem; }
+#v-review .reading .nav { display: flex; gap: 1rem; font-size: 0.95rem; color: var(--pencil); }
+#v-review .reading[hidden] { display: none; }
+#v-review .untouched-line { display: none; margin: 0; color: var(--pencil); font-style: italic; }
+/* Reading one commit: its lines keep their highlight, the chapter's other changes recede. */
+#v-review.filtering .row.other .line.add .tx { background: none; }
+#v-review.filtering .row.other .line { opacity: 0.42; }
+#v-review.filtering .row.other .note:not(.house-note) { display: none; }
+#v-review.filtering .file.untouched .code, #v-review.filtering .file.untouched .skim { display: none; }
+#v-review.filtering .file.untouched .untouched-line { display: block; }
+
+#v-split .page {
+  display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 3.5rem;
+  max-width: 82rem; margin: 0 auto; padding: 2.5rem 1.5rem 6rem;
+}
+#v-split .contents { position: sticky; top: 2.5rem; align-self: start; display: grid; gap: 2rem; font-size: 0.95rem; }
+#v-split .contents h2 {
+  margin: 0 0 0.6rem; font-size: 0.78rem; font-weight: 500; letter-spacing: 0.09em;
+  text-transform: uppercase; color: var(--pencil);
+}
+#v-split .contents p { margin: 0; line-height: 1.4; }
+#v-split .contents .aside { color: var(--pencil); font-style: italic; font-size: 0.9rem; }
+#v-split .contents ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.7rem; }
+#v-split .contents li { display: grid; grid-template-columns: 1.4rem 1fr; line-height: 1.3; }
+#v-split .contents li .n { color: var(--pencil); font-variant-numeric: oldstyle-nums; }
+#v-split .contents li .s { grid-column: 2; font-size: 0.85rem; color: var(--pencil); font-style: italic; }
+#v-split .contents li .s.red { color: var(--red); font-style: normal; }
+
+#v-split .doc { min-width: 0; display: grid; gap: 2.5rem; }
+#v-split .masthead { display: grid; gap: 0.9rem; max-width: 46rem; }
+#v-split .where { margin: 0; font-size: 0.9rem; color: var(--pencil); display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; }
+#v-split h1 {
+  margin: 0; font-family: var(--display); font-weight: 500; font-size: clamp(2.1rem, 4vw, 2.9rem);
+  line-height: 1.08; letter-spacing: -0.012em; text-wrap: balance; font-variation-settings: "opsz" 72;
+}
+#v-split .byline { margin: 0; color: var(--pencil); font-style: italic; }
+#v-split .standing {
+  margin: 0.4rem 0 0; padding: 0.9rem 0 0; border-top: 1px solid var(--rule);
+  display: flex; flex-wrap: wrap; gap: 0.5rem 1.75rem; align-items: baseline;
+}
+#v-split .standing p { margin: 0; }
+#v-split .standing .actions { margin-left: auto; display: flex; gap: 1.25rem; font-size: 0.95rem; }
+#v-split .standing .primary { font-weight: 600; }
+
+/* A chapter heading, set like one in a book. */
+#v-split .chapter { display: grid; gap: 0.25rem; }
+#v-split .chapter-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem;
+  align-items: end; padding-bottom: 0.5rem; border-bottom: 1px solid var(--ink);
+}
+#v-split .chapter-head .label { font-size: 0.78rem; letter-spacing: 0.09em; text-transform: uppercase; color: var(--pencil); }
+#v-split .chapter-head h2 {
+  margin: 0.15rem 0 0; font-family: var(--display); font-weight: 500; font-size: 1.6rem; line-height: 1.15;
+  text-wrap: balance; font-variation-settings: "opsz" 36;
+}
+#v-split .chapter-head h2.untitled { color: var(--pencil); font-style: italic; }
+#v-split .chapter-head .meta { font-size: 0.92rem; color: var(--pencil); font-style: italic; font-variant-numeric: tabular-nums; }
+#v-split .chapter-head .meta.red { color: var(--red); font-style: normal; }
+
+#v-split .row { display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem; }
+#v-split .commit {
+  display: grid; grid-template-columns: 5.2rem minmax(0, 1fr) auto; gap: 0.2rem 1rem;
+  padding: 0.85rem 0; border-bottom: 1px solid var(--rule); align-items: baseline;
+}
+#v-split .commit .sha { font-family: var(--mono); font-size: 0.8rem; color: var(--pencil); }
+#v-split .commit .msg { line-height: 1.3; }
+#v-split .commit .size { font-family: var(--mono); font-size: 0.78rem; color: var(--pencil); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#v-split .commit .files { grid-column: 2 / 4; font-family: var(--mono); font-size: 0.76rem; color: var(--pencil); overflow-wrap: anywhere; }
+#v-split .commit.moved .sha { color: var(--ink); }
+#v-split .commit.flagged .msg { text-decoration: underline wavy var(--red); text-decoration-thickness: 1.5px; text-underline-offset: 0.3em; text-decoration-skip-ink: none; }
+#v-split .commit.unbuilt .msg::after { content: "  · doesn’t build alone"; color: var(--pencil); font-style: italic; font-size: 0.9rem; }
+
+/* Between two commits: room for a break. */
+#v-split .slot { display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem; }
+#v-split .slot button {
+  justify-self: start; margin: 0.15rem 0 0.15rem 6.2rem; font-size: 0.82rem; color: var(--pencil);
+  font-style: italic; text-decoration: none; opacity: 0.55;
+}
+#v-split .slot button:hover, #v-split .slot button:focus-visible { opacity: 1; text-decoration: underline; }
+
+#v-split .break { display: grid; grid-template-columns: minmax(0, 1fr) var(--margin-w); gap: 2rem; padding: 1.6rem 0 1.2rem; }
+#v-split .break .mark { display: flex; align-items: center; gap: 0.9rem; color: var(--pencil); font-size: 0.86rem; font-style: italic; }
+#v-split .break .mark::before { content: ""; flex: 0 0 4.6rem; border-top: 1px dashed var(--pencil); }
+#v-split .break .mark::after { content: ""; flex: 1; border-top: 1px dashed var(--pencil); }
+
+#v-split .margin { min-width: 0; }
+#v-split .note { font-size: 0.93rem; line-height: 1.38; display: grid; gap: 0.3rem; padding-top: 0.85rem; }
+#v-split .break .note { padding-top: 0; }
+#v-split .note .who { font-size: 0.74rem; letter-spacing: 0.08em; text-transform: uppercase; font-style: normal; }
+#v-split .note p { margin: 0; }
+#v-split .note.author { color: var(--pencil); font-style: italic; border-left: 1px solid var(--pencil); padding-left: 0.75rem; }
+#v-split .note.finding { color: var(--red); border-left: 2px solid var(--red); padding-left: 0.75rem; }
+#v-split .note.finding p { color: var(--ink); }
+#v-split .note .do { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; font-size: 0.86rem; color: var(--pencil); padding-top: 0.15rem; font-style: normal; }
+#v-split .note .do .send { color: var(--red); }
+
+#v-split .rule-line {
+  max-width: 46rem; margin: 0; padding-top: 1rem; border-top: 1px solid var(--rule);
+  font-size: 0.92rem; color: var(--pencil);
+}
+
+@media (max-width: 68rem) {
+  #v-split .page { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+  #v-split .contents { position: static; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1.5rem 2.5rem; }
+}
+@media (max-width: 52rem) {
+  #v-split .row, #v-split .slot, #v-split .break, #v-split .chapter-head { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #v-split .margin:empty { display: none; }
+  #v-split .note { padding: 0.4rem 0 0.8rem 0.75rem; }
+  #v-split .standing .actions { margin-left: 0; }
+}
+@media (max-width: 26rem) {
+  #v-split .page { padding: 1.5rem 1rem 4rem; }
+  #v-split .commit { grid-template-columns: minmax(0, 1fr) auto; }
+  #v-split .commit .sha { grid-column: 1 / 3; }
+  #v-split .commit .files { grid-column: 1 / 3; }
+  #v-split .slot button { margin-left: 0; }
+}
+
+#v-split .commit a.sha { text-decoration: none; }
+#v-split .commit a.sha:hover { text-decoration: underline; }
+#v-split .chapter-head h2 a { text-decoration-color: var(--rule); }
+
+#v-chapter .page { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 3.5rem; max-width: 82rem; margin: 0 auto; padding: 2.5rem 1.5rem 6rem; }
+#v-chapter .contents { position: sticky; top: 2.5rem; align-self: start; display: grid; gap: 2rem; font-size: 0.95rem; }
+#v-chapter .contents h2 { margin: 0 0 0.6rem; font-size: 0.78rem; font-weight: 500; letter-spacing: 0.09em; text-transform: uppercase; color: var(--pencil); }
+#v-chapter .contents ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.9rem; }
+#v-chapter .contents li { display: grid; grid-template-columns: 1.4rem 1fr; line-height: 1.3; }
+#v-chapter .contents li .n { color: var(--pencil); }
+#v-chapter .contents li .s { grid-column: 2; font-size: 0.85rem; color: var(--pencil); font-style: italic; }
+#v-chapter .contents li.here .t { font-weight: 600; }
+#v-chapter .aside { margin: 0; font-size: 0.85rem; color: var(--pencil); font-style: italic; }
+#v-chapter .doc { min-width: 0; display: grid; gap: 2.5rem; align-content: start; }
+#v-chapter .masthead { display: grid; gap: 0.9rem; max-width: 44rem; }
+#v-chapter .where { margin: 0; font-size: 0.9rem; color: var(--pencil); display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; }
+#v-chapter h1 { margin: 0; font-family: var(--display); font-weight: 500; font-size: clamp(2.1rem, 4vw, 2.9rem); line-height: 1.08; text-wrap: balance; }
+#v-chapter .byline { margin: 0; color: var(--pencil); font-style: italic; }
+#v-chapter .standing { padding-top: 0.9rem; border-top: 1px solid var(--rule); }
+#v-chapter .standing p { margin: 0; font-weight: 600; }
+#v-chapter .cv-commits { max-width: 46rem; border-top: 1px solid var(--ink); }
+#v-chapter .cv-commit { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr) auto; gap: 0.2rem 1rem; padding: 0.85rem 0.6rem; border-bottom: 1px solid var(--rule); align-items: baseline; }
+#v-chapter .cv-commit.on { border-left: 2px solid var(--ink); background: color-mix(in srgb, var(--ink) 4%, transparent); }
+#v-chapter .cv-commit .sha { font-family: var(--mono); font-size: 0.8rem; color: var(--pencil); }
+#v-chapter .cv-commit .size { font-family: var(--mono); font-size: 0.78rem; color: var(--pencil); white-space: nowrap; }
+#v-chapter .cv-commit .files { grid-column: 2 / 4; font-family: var(--mono); font-size: 0.76rem; color: var(--pencil); overflow-wrap: anywhere; }
+#v-chapter .cv-aside { margin: 0; color: var(--pencil); font-style: italic; max-width: 44rem; }
+@media (max-width: 68rem) { #v-chapter .page { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; } #v-chapter .contents { position: static; } }
+@media (max-width: 26rem) { #v-chapter .page { padding: 1.5rem 1rem 4rem; } #v-chapter .cv-commit { grid-template-columns: minmax(0, 1fr) auto; } #v-chapter .cv-commit .sha, #v-chapter .cv-commit .files { grid-column: 1 / 3; } }
+
+</style>
+</head>
+<body>
+<div class="view" id="v-review">
+<div class="page">
+
+  <nav class="contents" aria-label="Contents">
+    <section>
+      <h2>Snooze by typing</h2>
+      <ol>
+        <li class="chapter"><span class="n">1</span><a class="t" href="#chapter-1">Snooze presets</a><span class="s">Merged on Tuesday</span></li>
+        <li class="chapter here" aria-current="page"><span class="n">2</span><a class="t" href="#chapter-2">Read times people type</a><span class="s">Waiting on you</span></li>
+        <li class="chapter"><span class="n">3</span><a class="t" href="#chapter-3">A calendar to pick from</a><span class="s">Waits for this one</span></li>
+      </ol>
+    </section>
+    <p class="aside">Split from one pull request of nine commits, at the places Claude suggested. <a href="#split">See all nine commits</a></p>
+    <section>
+      <h2>Reading order</h2>
+      <ol class="tour">
+        <li><span class="n">1</span><a href="#when">The parser</a><span class="s">where the thinking is</span></li>
+        <li><span class="n">2</span><a href="#snooze">Where the app calls it</a><span class="s">two lines</span></li>
+        <li><span class="n">3</span><a href="#tests">Tests</a><span class="s">skim</span></li>
+      </ol>
+    </section>
+    <section>
+      <h2>Commits</h2>
+      <ol class="tour commits" id="commit-list">
+        <li data-c=""><span class="n">·</span><a href="#chapter-2">All changes</a><span class="s">the chapter as one</span></li>
+        <li data-c="d2a6b71"><span class="n">1</span><a href="#commit-d2a6b71">Start a parser for typed times</a><span class="s sha">d2a6b71</span></li>
+        <li data-c="e93c4f0"><span class="n">2</span><a href="#commit-e93c4f0">Weekdays, unfinished</a><span class="s sha">e93c4f0</span></li>
+        <li data-c="0b8e7c3"><span class="n">3</span><a href="#commit-0b8e7c3">Relative times and the clock, with tests</a><span class="s sha">0b8e7c3</span></li>
+      </ol>
+    </section>
+    <section>
+      <h2>Inks</h2>
+      <ul class="key">
+        <li><span class="ink pencil-ink"></span><span>Pencil: what the author says</span></li>
+        <li><span class="ink red-ink"></span><span>Red: needs a decision from you</span></li>
+        <li><span class="ink blue-ink"></span><span>Blue: what your team knows about this code</span></li>
+      </ul>
+      <p class="toggle"><button type="button" id="syntax-toggle" aria-pressed="false">Colour the code</button></p>
+    </section>
+  </nav>
+
+  <main class="doc">
+    <header class="masthead">
+      <p class="where"><span>phin-tech / redpen</span><a href="#">#212 on GitHub</a></p>
+      <h1>Read times people type</h1>
+      <p class="byline">Opened by Claude for Sam, yesterday at 4:10 pm. Three commits.</p>
+      <p class="reading" id="reading" hidden></p>
+      <div class="standing">
+        <p class="move">Waiting on you</p>
+        <p class="red">Two things to fix and one to consider</p>
+        <p>Maya reviewed chapter 1</p>
+        <div class="actions"><button type="button">Approve</button><button type="button">Ask for changes</button></div>
+      </div>
+    </header>
+
+    <section class="body" aria-label="Description">
+      <p>Snoozing now takes a time you type as well as the presets. <code>fri 3pm</code>, <code>+2h</code>, <code>next mon</code> and <code>in two weeks</code> all work, and anything else says what it didn’t understand.</p>
+      <p>The parsing lives in the core so the Hooks and the MCP server read times the same way the app does. The calendar comes in the next chapter.</p>
+    </section>
+
+    <!-- File 1 -->
+    <section class="file" id="when" data-files="d2a6b71 e93c4f0 0b8e7c3">
+      <p class="untouched-line"> not changed in this commit</p>
+      <div class="file-head">
+        <h3><span class="step">1.</span>crates/core/src/when.rs</h3>
+        <span class="what">New file, 32 lines</span>
+      </div>
+      <div class="code room">
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">1</span><span class="tx">use jiff::{civil::Weekday, Span, Zoned};</span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">2</span><span class="tx"> </span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">3</span><span class="tx"><span class="c">/// Reads a time someone typed, such as `fri 3pm`, `+2h` or `next mon`.</span></span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">4</span><span class="tx"><span class="pencil">pub fn parse(text: &amp;str, now: &amp;Zoned)</span> -&gt; Result&lt;Zoned, WhenError&gt; {</span></div><div class="margin">
+          <aside class="note author"><span class="who">Why · Claude</span><p>It takes <code>now</code> rather than reading the clock, so every test can pin the day.</p></aside>
+        </div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">5</span><span class="tx">    let text = text.trim().to_lowercase();</span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">6</span><span class="tx">    if let Some(rest) = text.strip_prefix('+').or(text.strip_prefix("in ")) {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">7</span><span class="tx">        return relative(rest, now);</span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">8</span><span class="tx">    }</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">9</span><span class="tx">    let text = text.strip_prefix("next ").unwrap_or(&amp;text);</span></div><div class="margin">
+          <aside class="note resolved"><span class="who">Reviewer</span><p><code>next</code> was read as a day and failed.</p><span class="fixed">Fixed in a3f2b</span></aside>
+        </div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">10</span><span class="tx">    let (day, hour) = match text.split_once(' ') {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">11</span><span class="tx">        Some((day, hour)) =&gt; (day, Some(hour)),</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">12</span><span class="tx">        None =&gt; (text, None),</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">13</span><span class="tx">    };</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">14</span><span class="tx">    let weekday = weekday(day).ok_or(WhenError::UnknownDay(day.into()))?;</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">15</span><span class="tx">    let date = <span class="pencil">now.date().nth_weekday(1, weekday)?</span>;</span></div><div class="margin">
+          <aside class="note author"><span class="who">Unsure · Claude</span><p>Typed on a Friday, does <code>fri</code> mean today or next week? I chose next week, to match <code>next mon</code>.</p></aside>
+        </div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">16</span><span class="tx">    let hour = hour.map(clock).transpose()?.unwrap_or(9);</span></div><div class="margin"></div></div>
+        <div class="row" data-c="e93c4f0"><div class="line add"><span class="no">17</span><span class="tx">    Ok(date.at(hour, 0, 0, 0).to_zoned(now.time_zone().clone())?)</span></div><div class="margin"></div></div>
+        <div class="row" data-c="d2a6b71"><div class="line add"><span class="no">18</span><span class="tx">}</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">19</span><span class="tx"> </span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">20</span><span class="tx">fn relative(text: &amp;str, now: &amp;Zoned) -&gt; Result&lt;Zoned, WhenError&gt; {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">21</span><span class="tx">    let span: Span = <span class="pen">text.parse()?</span>;</span></div><div class="margin">
+          <aside class="note finding"><span class="who">Maya Okafor</span><p>The README promises <code>in two weeks</code>, but <code>Span</code> only reads digits, so this fails on “two”.</p><span class="do"><button class="send" type="button">Send to Claude</button><button type="button">Post to GitHub</button><button type="button">Reply</button></span></aside>
+        </div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">22</span><span class="tx">    Ok(now.checked_add(span)?)</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">23</span><span class="tx">}</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">24</span><span class="tx"> </span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">25</span><span class="tx">fn clock(text: &amp;str) -&gt; Result&lt;i8, WhenError&gt; {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">26</span><span class="tx">    let (digits, pm) = match text.strip_suffix("pm") {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">27</span><span class="tx">        Some(digits) =&gt; (digits, true),</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">28</span><span class="tx">        None =&gt; (text.strip_suffix("am").unwrap_or(text), false),</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">29</span><span class="tx">    };</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">30</span><span class="tx">    let hour: i8 = digits.parse().map_err(|_| WhenError::UnknownTime(text.into()))?;</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">31</span><span class="tx">    Ok(if pm { <span class="pen">hour + 12</span> } else { hour })</span></div><div class="margin">
+          <aside class="note finding"><span class="who">Reviewer · checked twice</span><p><code>12pm</code> becomes hour 24 and fails, and <code>12am</code> means noon. Both need 12 handled on its own.</p><span class="do"><button class="send" type="button">Send to Claude</button><button type="button">Post to GitHub</button><button type="button">Dismiss</button></span></aside>
+        </div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">32</span><span class="tx">}</span></div><div class="margin"></div></div>
+      </div>
+    </section>
+
+    <!-- File 2 -->
+    <section class="file" id="snooze" data-files="0b8e7c3">
+      <p class="untouched-line"> not changed in this commit</p>
+      <div class="file-head">
+        <h3><span class="step">2.</span>crates/app/src/snooze.rs</h3>
+        <span class="what">Four lines changed</span>
+      </div>
+      <div class="code room">
+        <div class="row gap"><div class="line"><span class="no"></span><span class="tx">Lines 1–47 unchanged</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">48</span><span class="tx">    fn snooze_until_typed(&amp;mut self, text: &amp;str, cx: &amp;mut Context&lt;Self&gt;) -&gt; Result&lt;()&gt; {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line del"><span class="no"></span><span class="tx">        let until = preset(text).context("Reading the snooze time")?;</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">49</span><span class="tx">        let until = when::parse(text, &amp;Zoned::now()).context("Reading the snooze time")?;</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">50</span><span class="tx">        if until &lt;= Zoned::now() {</span></div><div class="margin"></div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">51</span><span class="tx">            bail!(<span class="pen-light">t!("That time has already passed.")</span>);</span></div><div class="margin">
+          <aside class="note finding consider"><span class="who">Consider · Reviewer</span><p>Naming the time would help: “Friday at 3 pm has already passed.”</p><span class="do"><button class="send" type="button">Send to Claude</button><button type="button">Dismiss</button></span></aside>
+        </div></div>
+        <div class="row" data-c="0b8e7c3"><div class="line add"><span class="no">52</span><span class="tx">        }</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">53</span><span class="tx">        self.snooze(until, cx)</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">54</span><span class="tx">    }</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">55</span><span class="tx"> </span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">56</span><span class="tx">    fn snooze(&amp;mut self, until: Zoned, cx: &amp;mut Context&lt;Self&gt;) -&gt; Result&lt;()&gt; {</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">57</span><span class="tx">        <span class="house">self.database.snooze(&amp;self.selected, &amp;until)?</span>;</span></div><div class="margin">
+          <aside class="note house-note"><span class="who">House · Sam, in March</span><p>Every snooze goes through here so the Hooks hear about it. Don’t write snoozes to the database anywhere else.</p></aside>
+        </div></div>
+        <div class="row"><div class="line"><span class="no">58</span><span class="tx">        self.hooks.snoozed(&amp;self.selected, &amp;until, cx);</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">59</span><span class="tx">        Ok(())</span></div><div class="margin"></div></div>
+        <div class="row"><div class="line"><span class="no">60</span><span class="tx">    }</span></div><div class="margin"></div></div>
+      </div>
+    </section>
+
+    <!-- File 3 -->
+    <section class="file" id="tests" data-files="0b8e7c3">
+      <p class="untouched-line"> not changed in this commit</p>
+      <div class="file-head">
+        <h3><span class="step">3.</span>crates/core/tests/when.rs</h3>
+        <span class="what">New file, 61 lines</span>
+      </div>
+      <div class="skim">
+        <p>Folded, because Claude marked it to skim: one test for each form the README lists. <button type="button">Unfold</button></p>
+        <span></span>
+      </div>
+    </section>
+
+    <p class="colophon">Approvals and review comments go to GitHub, and replies there show up here. Claude’s notes and the reviewers’ findings stay on this page until someone posts one.</p>
+  </main>
+</div>
+</div>
+<div class="view" id="v-split" hidden>
+<div class="page">
+  <nav class="contents" aria-label="Contents">
+    <section>
+      <h2>Splitting</h2>
+      <p>Click between two commits to put a break there, or remove one Claude suggested. Each chapter becomes a pull request, built on the one before.</p>
+    </section>
+    <section>
+      <h2>Chapters</h2>
+      <ol id="toc"></ol>
+    </section>
+    <p class="aside" id="rewrite">Every commit stays as it is, so nothing is replayed.</p>
+  </nav>
+
+  <main class="doc">
+    <header class="masthead">
+      <p class="where"><span>phin-tech / redpen</span><a href="#chapter-2">Back to the review</a><a href="#">#209 on GitHub</a></p>
+      <h1>Snooze by typing</h1>
+      <p class="byline">Opened by Claude for Sam, yesterday at 3:42 pm. Nine commits, 435 lines changed.</p>
+      <div class="standing">
+        <p id="summary"></p>
+        <div class="actions"><button type="button" class="primary" id="open"></button><button type="button">Keep it as one</button></div>
+      </div>
+    </header>
+
+    <div id="chapters"></div>
+
+    <p class="rule-line">However you split it, the last chapter’s code is identical to #209’s. If it ever isn’t, nothing is opened. #209 itself becomes the last chapter, so its conversation and link stay.</p>
+  </main>
+</div>
+
+</div>
+
+<div class="view" id="v-chapter" hidden>
+<div class="page">
+  <nav class="contents" aria-label="Contents">
+    <section>
+      <h2>Snooze by typing</h2>
+      <ol id="cv-toc"></ol>
+    </section>
+    <p class="aside"><a href="#split">See all nine commits</a></p>
+  </nav>
+  <main class="doc">
+    <header class="masthead">
+      <p class="where"><span>phin-tech / redpen</span><a href="#" id="cv-gh"></a></p>
+      <h1 id="cv-title"></h1>
+      <p class="byline" id="cv-byline"></p>
+      <div class="standing"><p id="cv-standing"></p></div>
+    </header>
+    <section class="cv-commits" id="cv-commits"></section>
+    <p class="cv-aside">This mockup draws the code for chapter 2 only. <a href="#chapter-2">Go to chapter 2</a></p>
+  </main>
+</div>
+</div>
+<script>
+// The commits, oldest first, as Claude pushed them to #209.
+const COMMITS = {
+  a1c03e2: { msg: "Add snooze presets to the core", files: ["crates/core/src/snooze.rs"], add: 58, del: 0 },
+  b7e1149: { msg: "Snooze for 3 hours, until tomorrow, until Monday", files: ["crates/app/src/snooze.rs", "crates/app/src/shortcuts.rs"], add: 31, del: 2 },
+  c0f9d58: { msg: "Test the presets", files: ["crates/core/tests/snooze.rs"], add: 44, del: 0 },
+  d2a6b71: { msg: "Start a parser for typed times", files: ["crates/core/src/when.rs"], add: 40, del: 0 },
+  e93c4f0: { msg: "Weekdays, unfinished", files: ["crates/core/src/when.rs"], add: 18, del: 6, unbuilt: true },
+  f15d2aa: { msg: "Fix the “Until Monday” label", files: ["crates/app/src/snooze.rs"], add: 1, del: 1 },
+  "0b8e7c3": { msg: "Relative times and the clock, with tests", files: ["crates/core/src/when.rs", "crates/app/src/snooze.rs", "crates/core/tests/when.rs"], add: 97, del: 4 },
+  "1d4f6b9": { msg: "A calendar to pick from", files: ["crates/app/src/calendar.rs"], add: 118, del: 0 },
+  "2e77a01": { msg: "Keys for the calendar", files: ["crates/app/src/shortcuts.rs", "crates/app/src/menus.rs"], add: 14, del: 1 },
+};
+// Titles Claude suggested, by a chapter's first commit.
+const TITLES = { a1c03e2: "Snooze presets", d2a6b71: "Read times people type", "1d4f6b9": "A calendar to pick from" };
+// Breaks Claude suggested, by the commit they follow, and why.
+const REASONS = {
+  c0f9d58: "The presets work alone, so they can be reviewed and merged first.",
+  "0b8e7c3": "Everything above reads a time. Everything below is only how you pick one.",
+};
+
+const CHAPTER_OF_FIRST = { a1c03e2: 1, d2a6b71: 2, "1d4f6b9": 3 };
+let order = Object.keys(COMMITS);
+let breaks = new Set(Object.keys(REASONS));
+let moved = false;
+let findingOpen = true;
+
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function chapters() {
+  const out = [[]];
+  order.forEach((id, i) => {
+    out[out.length - 1].push(id);
+    if (breaks.has(id) && i < order.length - 1) out.push([]);
+  });
+  return out;
+}
+
+function note(kind, who, text, actions) {
+  const n = el("aside", `note ${kind}`);
+  n.append(el("span", "who", who));
+  const p = el("p"); p.innerHTML = text; n.append(p);
+  if (actions) {
+    const d = el("span", "do");
+    actions.forEach(([label, fn, cls]) => { const b = el("button", cls || "", label); b.type = "button"; b.addEventListener("click", fn); d.append(b); });
+    n.append(d);
+  }
+  return n;
+}
+
+function commitRow(id) {
+  const c = COMMITS[id];
+  const row = el("div", "row");
+  const box = el("div", "commit");
+  if (c.unbuilt) box.classList.add("unbuilt");
+  if (id === "f15d2aa" && findingOpen && !moved) box.classList.add("flagged");
+  if (id === "f15d2aa" && moved) box.classList.add("moved");
+  const shaLink = el("a", "sha", id); shaLink.href = `#commit-${id}`; shaLink.title = "Review just this commit";
+  box.append(shaLink, el("span", "msg", c.msg), el("span", "size", `+${c.add} −${c.del}`), el("span", "files", c.files.join("  ")));
+  const margin = el("div", "margin");
+  if (id === "f15d2aa" && findingOpen && !moved && chapterOf("f15d2aa") !== chapterOf("a1c03e2")) {
+    margin.append(note("finding", "Reviewer", "This fixes a preset from <em>Snooze presets</em>. It reads better in that chapter.", [
+      ["Move it there", moveFix, "send"],
+      ["Leave it", () => { findingOpen = false; render(); }],
+    ]));
+  }
+  if (id === "f15d2aa" && moved) {
+    margin.append(note("author", "Moved", "It will be replayed after <code>c0f9d58</code>. Checked: no conflicts.", [["Put it back", unmoveFix]]));
+  }
+  row.append(box, margin);
+  return row;
+}
+
+function chapterOf(id) { return chapters().findIndex((ch) => ch.includes(id)); }
+
+function moveFix() {
+  order = order.filter((id) => id !== "f15d2aa");
+  order.splice(order.indexOf("c0f9d58") + 1, 0, "f15d2aa");
+  if (breaks.has("c0f9d58")) { breaks.delete("c0f9d58"); breaks.add("f15d2aa"); }
+  moved = true; render();
+}
+function unmoveFix() {
+  order = Object.keys(COMMITS);
+  if (breaks.has("f15d2aa")) { breaks.delete("f15d2aa"); breaks.add("c0f9d58"); }
+  moved = false; render();
+}
+
+function render() {
+  const chs = chapters();
+  const root = document.getElementById("chapters");
+  const toc = document.getElementById("toc");
+  root.replaceChildren(); toc.replaceChildren();
+  let unbuilt = 0;
+
+  chs.forEach((ids, ci) => {
+    const last = COMMITS[ids[ids.length - 1]];
+    const builds = !last.unbuilt;
+    if (!builds) unbuilt++;
+    const add = ids.reduce((s, id) => s + COMMITS[id].add, 0);
+    const del = ids.reduce((s, id) => s + COMMITS[id].del, 0);
+    const title = TITLES[ids[0]];
+
+    const sec = el("section", "chapter");
+    const head = el("div", "chapter-head");
+    const left = el("div");
+    left.append(el("span", "label", `Chapter ${ci + 1} of ${chs.length}`));
+    const h = el("h2", title ? "" : "untitled");
+    if (title) { const a = el("a", "", title); a.href = `#chapter-${CHAPTER_OF_FIRST[ids[0]]}`; h.append(a); }
+    else h.textContent = "Untitled: Claude will suggest a title";
+    left.append(h);
+    const meta = el("span", builds ? "meta" : "meta red",
+      builds ? `${plural(ids.length, "commit", "commits")} · ${add + del} lines · builds on its own`
+             : `Wouldn’t build on its own: it ends partway through the weekdays in when.rs`);
+    head.append(left, meta);
+    sec.append(head);
+
+    ids.forEach((id, i) => {
+      sec.append(commitRow(id));
+      if (i < ids.length - 1) {
+        const slot = el("div", "slot");
+        const b = el("button", "", "Put a break here");
+        b.type = "button";
+        b.addEventListener("click", () => { breaks.add(id); render(); });
+        slot.append(b, el("div", "margin"));
+        sec.append(slot);
+      }
+    });
+    root.append(sec);
+
+    if (ci < chs.length - 1) {
+      const after = ids[ids.length - 1];
+      const br = el("div", "break");
+      const mark = el("div", "mark");
+      const reason = REASONS[after] || (after === "f15d2aa" && moved ? REASONS.c0f9d58 : null);
+      const label = el("span", "", reason ? "Break · Claude" : "Break · yours");
+      const rm = el("button", "", "Remove");
+      rm.type = "button";
+      rm.addEventListener("click", () => { breaks.delete(after); render(); });
+      mark.append(label, rm);
+      const margin = el("div", "margin");
+      if (reason) margin.append(note("author", "Why here · Claude", reason));
+      br.append(mark, margin);
+      root.append(br);
+    }
+
+    const li = el("li");
+    li.append(el("span", "n", String(ci + 1)), el("span", "t", title || "Untitled"),
+      el("span", builds ? "s" : "s red", builds ? plural(ids.length, "commit", "commits") : "wouldn’t build"));
+    toc.append(li);
+  });
+
+  document.getElementById("open").textContent = chs.length === 1 ? "Leave as one pull request" : `Open ${chs.length} pull requests`;
+  const summary = document.getElementById("summary");
+  summary.textContent = unbuilt
+    ? `${plural(unbuilt, "chapter wouldn’t", "chapters wouldn’t")} build on its own. Move the break past it, or ask Claude to finish it.`
+    : `Claude suggests ${plural(chs.length, "chapter", "chapters")}. Each builds on its own.`;
+  summary.style.color = unbuilt ? "var(--red)" : "";
+  document.getElementById("rewrite").textContent = moved
+    ? "One commit moves, so it’s replayed. The rest stay as they are."
+    : "Every commit stays as it is, so nothing is replayed.";
+}
+
+render();
+</script>
+<script>
+// Syntax colour is a reader's choice: tokens are wrapped once, and the toggle only flips a class.
+(function () {
+  const KEYWORDS = new Set(["use", "pub", "fn", "let", "mut", "if", "else", "match", "return", "self", "Self", "Some", "None", "Ok"]);
+  const TOKEN = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)')|\b(\d+)\b|\b([A-Z][A-Za-z0-9]*)\b|\b([a-z_][a-z0-9_]*)\b/g;
+
+  function wrap(node) {
+    const text = node.nodeValue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const m of text.matchAll(TOKEN)) {
+      const [whole, str, num, type, word] = m;
+      let cls = null;
+      if (str) cls = "tk-str";
+      else if (num) cls = "tk-num";
+      else if (type) cls = KEYWORDS.has(type) ? "tk-kw" : "tk-ty";
+      else if (word && KEYWORDS.has(word)) cls = "tk-kw";
+      if (!cls) continue;
+      frag.append(text.slice(last, m.index));
+      const span = document.createElement("span");
+      span.className = cls;
+      span.textContent = whole;
+      frag.append(span);
+      last = m.index + whole.length;
+    }
+    frag.append(text.slice(last));
+    node.replaceWith(frag);
+  }
+
+  document.querySelectorAll(".code .line .tx").forEach((tx) => {
+    if (tx.closest(".gap")) return;
+    const walker = document.createTreeWalker(tx, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement.closest(".c") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(wrap);
+  });
+
+  const button = document.getElementById("syntax-toggle");
+  function set(on) {
+    document.body.classList.toggle("syntax", on);
+    button.setAttribute("aria-pressed", String(on));
+    button.textContent = on ? "Show the code plain" : "Colour the code";
+    try { localStorage.setItem("syntax", on ? "on" : "off"); } catch (e) {}
+  }
+  let saved = false;
+  try { saved = localStorage.getItem("syntax") === "on"; } catch (e) {}
+  set(saved);
+  button.addEventListener("click", () => set(!document.body.classList.contains("syntax")));
+})();
+</script>
+<script>
+// One page, three views, chosen by the link: #split, #chapter-N, #commit-SHA.
+(function () {
+  const CHAPTERS = {
+    1: { title: "Snooze presets", gh: "#210", ids: ["a1c03e2", "b7e1149", "c0f9d58"], byline: "Opened by Claude for Sam. Three commits.", standing: "Merged on Tuesday. Maya approved it." },
+    2: { title: "Read times people type", gh: "#212", ids: ["d2a6b71", "e93c4f0", "0b8e7c3"] },
+    3: { title: "A calendar to pick from", gh: "#213", ids: ["1d4f6b9", "2e77a01"], byline: "Opened by Claude for Sam. Two commits.", standing: "Waits for chapter 2. Nobody has been asked to review it yet." },
+  };
+  const STATUS = { 1: "Merged on Tuesday", 2: "Waiting on you", 3: "Waits for chapter 2" };
+  const views = { review: document.getElementById("v-review"), split: document.getElementById("v-split"), chapter: document.getElementById("v-chapter") };
+  const chapterOf = (sha) => Number(Object.keys(CHAPTERS).find((n) => CHAPTERS[n].ids.includes(sha)));
+
+  function show(name) {
+    Object.entries(views).forEach(([k, v]) => { v.hidden = k !== name; });
+  }
+
+  function reviewFilter(sha) {
+    const v = views.review;
+    v.classList.toggle("filtering", !!sha);
+    v.querySelectorAll(".row[data-c]").forEach((r) => r.classList.toggle("other", !!sha && r.dataset.c !== sha));
+    v.querySelectorAll(".file[data-files]").forEach((f) => f.classList.toggle("untouched", !!sha && !f.dataset.files.split(" ").includes(sha)));
+    v.querySelectorAll("#commit-list li").forEach((li) => li.classList.toggle("on", li.dataset.c === (sha || "")));
+    const reading = document.getElementById("reading");
+    if (!sha) { reading.hidden = true; return; }
+    const ids = CHAPTERS[2].ids, i = ids.indexOf(sha);
+    reading.replaceChildren();
+    const what = document.createElement("span");
+    what.innerHTML = `Reading one commit, ${i + 1} of ${ids.length}: <span class="sha">${sha}</span> ${COMMITS[sha].msg}`;
+    const nav = document.createElement("span"); nav.className = "nav";
+    const link = (href, text) => { const a = document.createElement("a"); a.href = href; a.textContent = text; return a; };
+    if (i > 0) nav.append(link(`#commit-${ids[i - 1]}`, "Previous commit"));
+    if (i < ids.length - 1) nav.append(link(`#commit-${ids[i + 1]}`, "Next commit"));
+    nav.append(link("#chapter-2", "All changes"));
+    reading.append(what, nav);
+    reading.hidden = false;
+  }
+
+  function chapterView(n, sha) {
+    const ch = CHAPTERS[n];
+    document.getElementById("cv-title").textContent = ch.title;
+    const gh = document.getElementById("cv-gh"); gh.textContent = `${ch.gh} on GitHub`;
+    document.getElementById("cv-byline").textContent = ch.byline;
+    document.getElementById("cv-standing").textContent = ch.standing;
+    const list = document.getElementById("cv-commits"); list.replaceChildren();
+    ch.ids.forEach((id) => {
+      const c = COMMITS[id];
+      const row = document.createElement("div"); row.className = "cv-commit" + (id === sha ? " on" : "");
+      row.innerHTML = `<span class="sha">${id}</span><span>${c.msg}</span><span class="size">+${c.add} −${c.del}</span><span class="files">${c.files.join("  ")}</span>`;
+      list.append(row);
+    });
+    const toc = document.getElementById("cv-toc"); toc.replaceChildren();
+    Object.entries(CHAPTERS).forEach(([k, c]) => {
+      const li = document.createElement("li"); if (Number(k) === n) li.className = "here";
+      li.innerHTML = `<span class="n">${k}</span><a class="t" href="#chapter-${k}">${c.title}</a><span class="s">${STATUS[k]}</span>`;
+      toc.append(li);
+    });
+  }
+
+  function route() {
+    const h = location.hash.slice(1);
+    // A link to a place inside the current view (a file, say) only scrolls.
+    if (h && !/^(split|chapter-\d|commit-\w+)$/.test(h)) return;
+    let m;
+    if (h === "split") show("split");
+    else if ((m = h.match(/^commit-(\w+)$/)) && COMMITS[m[1]]) {
+      const n = chapterOf(m[1]);
+      if (n === 2) { show("review"); reviewFilter(m[1]); }
+      else if (n) { show("chapter"); chapterView(n, m[1]); }
+      else { show("split"); }
+    } else if ((m = h.match(/^chapter-(\d)$/)) && m[1] !== "2" && CHAPTERS[m[1]]) { show("chapter"); chapterView(Number(m[1])); }
+    else { show("review"); reviewFilter(null); }
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", route);
+  route();
+})();
+</script>
+</body>
+</html>

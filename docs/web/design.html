@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Red Pen on the Web</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* A design doc set like a proof: one readable column, a contents rail, the three inks used only where they mean something. */
+:root {
+  --paper: #f6f6f3;
+  --ink: #1e2226;
+  --pencil: #5f656d;
+  --rule: #dcdcd6;
+  --red: #ac2431;
+  --blue: #2b5797;
+  --display: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  --body: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #161719;
+    --ink: #e5e3de;
+    --pencil: #9aa0a8;
+    --rule: #2d2f33;
+    --red: #f2788a;
+    --blue: #8eb1ea;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #161719;
+  --ink: #e5e3de;
+  --pencil: #9aa0a8;
+  --rule: #2d2f33;
+  --red: #f2788a;
+  --blue: #8eb1ea;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--body); font-size: 1.0625rem; line-height: 1.58; -webkit-font-smoothing: antialiased; }
+a { color: inherit; text-decoration-color: var(--rule); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.page { display: grid; grid-template-columns: 14rem minmax(0, 42rem); gap: 4rem; max-width: 66rem; margin: 0 auto; padding: 3rem 1.5rem 6rem; }
+nav { position: sticky; top: 3rem; align-self: start; font-size: 0.92rem; }
+nav h2 { margin: 0 0 0.7rem; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--pencil); }
+nav ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.4rem; counter-reset: s; }
+nav li { counter-increment: s; display: grid; grid-template-columns: 1.6rem 1fr; line-height: 1.3; }
+nav li::before { content: counter(s); color: var(--pencil); font-variant-numeric: tabular-nums; }
+
+main { min-width: 0; display: grid; gap: 3.25rem; }
+header { display: grid; gap: 0.8rem; }
+.kicker { margin: 0; font-size: 0.9rem; color: var(--pencil); }
+h1 { margin: 0; font-family: var(--display); font-weight: 600; font-size: clamp(2.2rem, 5vw, 3rem); line-height: 1.05; letter-spacing: -0.015em; text-wrap: balance; }
+.lede { margin: 0; font-size: 1.2rem; line-height: 1.5; }
+.meta { margin: 0; color: var(--pencil); font-style: italic; border-top: 1px solid var(--rule); padding-top: 0.8rem; }
+
+section { display: grid; gap: 0.9rem; }
+h2 { margin: 0; font-family: var(--display); font-weight: 600; font-size: 1.55rem; line-height: 1.2; text-wrap: balance; display: grid; grid-template-columns: 2.2rem 1fr; }
+h2 .n { color: var(--pencil); font-weight: 400; font-variant-numeric: tabular-nums; }
+h3 { margin: 0.6rem 0 0; font-size: 1.1rem; font-weight: 600; }
+p, ul, ol { margin: 0; }
+ul, ol.list { padding-left: 1.3rem; display: grid; gap: 0.4rem; }
+code { font-family: var(--mono); font-size: 0.84em; }
+pre { margin: 0; font-family: var(--mono); font-size: 0.82rem; line-height: 1.6; background: color-mix(in srgb, var(--rule) 45%, transparent); padding: 1rem 1.1rem; border-radius: 3px; overflow-x: auto; }
+
+.terms { display: grid; gap: 1.15rem; margin: 0; }
+.terms div { display: grid; gap: 0.15rem; }
+.terms dt { font-weight: 600; }
+.terms dd { margin: 0; }
+.terms .avoid { color: var(--pencil); font-style: italic; font-size: 0.95rem; }
+.ink-pencil { color: var(--pencil); }
+.ink-red { color: var(--red); }
+.ink-blue { color: var(--blue); }
+
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 0.9rem 0.55rem 0; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; font-size: 0.8rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--pencil); }
+
+.rule { border-left: 2px solid var(--ink); padding-left: 1rem; }
+.slices { list-style: none; padding: 0; display: grid; gap: 1rem; counter-reset: sl; }
+.slices li { counter-increment: sl; display: grid; grid-template-columns: 2.2rem 1fr; }
+.slices li::before { content: counter(sl); font-family: var(--display); font-size: 1.3rem; line-height: 1.2; color: var(--pencil); }
+.slices b { display: block; }
+
+@media (max-width: 56rem) {
+  .page { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+  nav { position: static; }
+  nav ol { grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); }
+}
+@media (max-width: 26rem) { .page { padding: 2rem 1rem 4rem; } h2 { grid-template-columns: 1.8rem 1fr; } }
+</style>
+</head>
+<body>
+<div class="page">
+<nav aria-label="Contents">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#what">What it is</a></li>
+    <li><a href="#language">Language</a></li>
+    <li><a href="#github">Where things live</a></li>
+    <li><a href="#review">Agentic review</a></li>
+    <li><a href="#house">House notes in the repo</a></li>
+    <li><a href="#split">Splitting commits into a stack</a></li>
+    <li><a href="#restack">Restacking</a></li>
+    <li><a href="#look">The look</a></li>
+    <li><a href="#core">What comes from redpen-core</a></li>
+    <li><a href="#order">Build order</a></li>
+    <li><a href="#open">Open questions</a></li>
+  </ol>
+</nav>
+
+<main>
+<header>
+  <p class="kicker">Design doc · draft · November 2026</p>
+  <h1>Red Pen on the Web</h1>
+  <p class="lede">An open-source review tool for stacked pull requests, built for the age of agent-written code: a GitHub App and a website that read a pull request like a proof, with the author’s explanations, the reviewers’ marks and the team’s knowledge in the margin.</p>
+  <p class="meta">For Sam and whoever builds it with Sam. Nothing here is built yet; the Mac app is.</p>
+</header>
+
+<section id="what">
+  <h2><span class="n">1</span>What it is</h2>
+  <p>Red Pen the Mac app already answers <em>what needs me</em>: the Review Queue, Your Pulls, Stacks, Snooze and Marks. The web version adds the part Graphite is known for and goes past it: a place to actually read and review a pull request, and the tools to turn one into a stack.</p>
+  <p>It serves two kinds of work at once. People stacking their own changes want fast review of small, ordered pull requests. People supervising agents want to understand a change they didn’t write, told by the agent that did, and to send their answers straight back to it. The same page does both, because a stack of agent commits and a stack of human commits look the same once they’re split well.</p>
+  <p>It runs hosted, as a GitHub App anyone can install, and self-hosted, as one binary with a database, next to a Forgejo or Gitea or a company’s own GitHub App. Forges stay equals, as they are in the Mac app; GitHub ships first.</p>
+</section>
+
+<section id="language">
+  <h2><span class="n">2</span>Language</h2>
+  <p>These join the words in <code>CONTEXT.md</code>, which keep their meanings (Forge, Account, Stack, Review Queue and the rest).</p>
+  <dl class="terms">
+    <div><dt class="ink-pencil">Margin Note</dt><dd>Something the author of a pull request, a person or their agent, says about it, pinned to the whole pull request, a file, or a range of lines at one commit. It explains; it asks nothing of the reviewer.</dd><dd class="avoid">Avoid: annotation, code comment, review comment</dd></div>
+    <div><dt>Kinds of Margin Note</dt><dd><b>Why</b>: a reason for a choice. <b>Unsure</b>: where the author wants a careful look. <b>Skim</b>: mechanical or generated change, safe to fold. <b>Tour</b>: the order to read the change in. <b>Split</b>: proposed places to break the commits into Chapters.</dd></div>
+    <div><dt class="ink-red">Finding</dt><dd>Something a reviewer, a person or an agent, says needs deciding. It is <b>wrong</b> (the code is broken or breaks a rule) or <b>consider</b> (it could be better). A Finding stays in Red Pen until someone triages it, and is <b>resolved</b> when a later commit fixes it or someone dismisses it.</dd><dd class="avoid">Avoid: issue, comment, suggestion (GitHub’s word for a proposed edit)</dd></div>
+    <div><dt class="ink-blue">House note</dt><dd>What the team knows about some code, whoever is changing it: “every snooze goes through here so the Hooks hear about it.” Pinned to code, not to a pull request, and shown in any pull request that touches it. A file in the repository.</dd><dd class="avoid">Avoid: standing note, wiki, doc comment</dd></div>
+    <div><dt>Chapter</dt><dd>One pull request in a Stack, seen as part of the whole: “chapter 2 of 3.” Each has a title of its own.</dd><dd class="avoid">Avoid: layer, level, child</dd></div>
+    <div><dt>Audience</dt><dd>Who can see a Margin Note or Finding. <b>Private</b>: you, and your agent’s session. <b>Org</b>: members of the organization that owns the repository, as the Forge says. Audiences only widen. House notes have no audience of their own: they are as visible as the repository.</dd><dd class="avoid">Avoid: visibility, permission, scope</dd></div>
+  </dl>
+</section>
+
+<section id="github">
+  <h2><span class="n">3</span>Where things live</h2>
+  <p>Graphite treats GitHub as the record and syncs everything to it both ways. Red Pen syncs only what GitHub needs, and keeps its own layer out of GitHub’s interface.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>What</th><th>Where</th><th>Why</th></tr></thead>
+    <tbody>
+      <tr><td>Reviews, approvals, review comments</td><td>Synced both ways with the Forge</td><td>Branch protection counts only the Forge’s approvals, and teammates in GitHub need to see them.</td></tr>
+      <tr><td>Margin Notes and Findings</td><td>Red Pen’s database only</td><td>Our interface, our rules; nothing private leaks from a public repository.</td></tr>
+      <tr><td>House notes</td><td>Files in the repository</td><td>Versioned and reviewed like the code, and readable without Red Pen.</td></tr>
+      <tr><td>A pointer</td><td>One Check Run on each pull request</td><td>“7 notes · 2 to fix · open in Red Pen”, with no note text, so people who stay in GitHub know the layer exists.</td></tr>
+    </tbody>
+  </table></div>
+  <p>A Finding reaches GitHub only when a person promotes it, and then it goes as that person’s review comment.</p>
+</section>
+
+<section id="review">
+  <h2><span class="n">4</span>Agentic review</h2>
+  <p>The loop the product exists for: the author’s agent opens a Stack with Margin Notes; reviewer agents leave Findings; a person triages; the author’s agent fixes and replies; reviewers check what changed and resolve what was fixed; a person approves on the Forge.</p>
+  <h3>What reviewers read</h3>
+  <ul>
+    <li>The author’s Margin Notes. Unsure says where to dig; Skim says where not to spend.</li>
+    <li>The Stack. Each Chapter is reviewed with the ones below it as context, and judged on its own diff.</li>
+    <li>On a Return, only the changes since the last review, and whether earlier Findings were fixed.</li>
+    <li>House notes and the repository’s own rules (<code>AGENTS.md</code>, <code>CONTEXT.md</code>), so Findings cite the team’s standards.</li>
+  </ul>
+  <h3>Verification</h3>
+  <p>Before a person sees a Finding, a second agent tries to disprove it. Only Findings that survive are shown, marked “checked twice”. Most of the noise bots are known for dies here.</p>
+  <h3>Triage</h3>
+  <p>Each Finding offers three things: <b>Promote</b> it to a review comment on the Forge, posted as you; <b>Send</b> it to the author’s agent as a task; <b>Dismiss</b> it, which is kept as a signal for tuning reviewers.</p>
+  <h3>Running reviewers</h3>
+  <ul>
+    <li><b>Read-only.</b> A pull request is untrusted input. Reviewers get a sandboxed checkout and produce Findings, nothing else; writes happen only through a person’s Promote or the author agent’s own credentials.</li>
+    <li><b>Swappable runners.</b> Hosted uses our keys, metered. Self-hosted brings its own model keys or its own agent CLI (Claude Code, pi, codex) behind a small runner protocol.</li>
+    <li><b>Configured in the repository:</b> which reviewers run, on which paths, and when (every push, on request, or when a pull request is ready for review).</li>
+    <li><b>Advisory by default.</b> An optional status check, “no unresolved wrong Findings”, lets a team gate merges on them.</li>
+  </ul>
+</section>
+
+<section id="house">
+  <h2><span class="n">5</span>House notes in the repository</h2>
+  <p>House notes are files in <code>.redpen/notes/</code>, one Markdown file per note, so two people adding notes never conflict and <code>git log</code> on a note is its history.</p>
+<pre>&lt;!-- .redpen/notes/snoozes-go-through-hooks.md --&gt;
+---
+at:
+  - path: crates/app/src/snooze.rs
+    symbol: snooze
+    text: "self.database.snooze(&amp;self.selected, &amp;until)?;"
+by: Sam
+written: 2026-03-12
+checked: 2026-09-30
+---
+Every snooze goes through here so the Hooks hear about it.
+Don't write snoozes to the database anywhere else.</pre>
+  <h3>Fields</h3>
+  <ul>
+    <li><code>at</code>, required: one or more anchors. Each has a <code>path</code> (a file, or a directory for a note about all of it), an optional <code>symbol</code> (a function, type or module, found with tree-sitter), and an optional <code>text</code>, a line or a few that the note is about.</li>
+    <li><code>by</code>, required: who stands behind it, as a Forge username or name.</li>
+    <li><code>written</code>, required, and <code>checked</code>, optional: dates. The page shows “Sam, in March”; after a while it asks the author whether the note is still true.</li>
+    <li>The body is the note, in Markdown. The file name is its id.</li>
+  </ul>
+  <h3>Anchors say what the code is, not where it is</h3>
+  <p>No line numbers are stored. Red Pen finds the lines each time it reads a note: the file, then the symbol in it, then the text in the symbol, allowing for changed whitespace. Nothing gets rewritten when lines shift, so no bot ever commits “moved a note”.</p>
+  <h3>Adding one</h3>
+  <p>Writing a House note in the interface, or keeping a Finding or reply as one, opens a small pull request with the file. Review is what makes a note blue, so only people do. An agent may propose a note, from review comments that recur on the same code, existing warnings in comments, <code>AGENTS.md</code> or <code>CODEOWNERS</code>; its proposals wait as drafts until a person opens the pull request.</p>
+  <h3><code>redpen notes check</code></h3>
+  <p>A command for CI or <code>just check</code>. Whoever changes the code fixes or deletes the note in the same pull request. It fails when:</p>
+  <ul>
+    <li>a note’s <code>path</code> doesn’t exist;</li>
+    <li>its <code>symbol</code> isn’t found in that path;</li>
+    <li>its <code>text</code> isn’t found in the symbol, or in the file when there’s no symbol, ignoring whitespace;</li>
+    <li>its <code>text</code> is found more than once in the place it’s looked for, so it doesn’t say which lines it means;</li>
+    <li>the frontmatter doesn’t parse, a required field is missing, or a field is unknown.</li>
+  </ul>
+  <p>It warns, without failing, when <code>checked</code> (or <code>written</code>) is more than a year old.</p>
+  <h3>Limits</h3>
+  <ul>
+    <li>Anyone who can read the repository can read its House notes, so on a public repository they’re public. Knowledge that mustn’t be public stays in Red Pen with the Org audience; the page shows both in blue, with a mark for which is which.</li>
+    <li>Notes that span repositories live in an organization-level repository, like GitHub’s <code>.github</code>, in the same format, with paths prefixed by the repository.</li>
+  </ul>
+</section>
+
+<section id="split">
+  <h2><span class="n">6</span>Splitting commits into a stack</h2>
+  <p>A pull request of many commits, especially an agent’s, is often a Stack that was never opened as one. “Split into chapters” lists its commits; you put a break between any two and title each Chapter. The author’s agent can propose the breaks and titles as a Split note, and you accept them with one click. A preview shows each Chapter’s files and size before anything is made.</p>
+  <h3>Four tiers, easiest first</h3>
+  <ol class="list">
+    <li><b>Breaks between commits, order kept.</b> A branch at each break, one pull request per Chapter based on the one below. Nothing is rewritten, so nothing conflicts. Ship this first.</li>
+    <li><b>Reordering commits.</b> Cherry-picking in a worker with a clone. A conflict is shown and can be sent to the author’s agent.</li>
+    <li><b>Splitting inside a commit</b>, by file or by hunk, as <code>jj split</code> does, with a picker for hunks.</li>
+    <li><b>One big commit, split by meaning.</b> An agent regroups the hunks into commits and the commits into Chapters.</li>
+  </ol>
+  <h3>Rules</h3>
+  <p class="rule"><b>Splitting never changes the code.</b> The top Chapter’s tree must equal the original pull request’s head tree, byte for byte, or the Stack isn’t opened. That is what makes an agent’s split safe to accept.</p>
+  <ul>
+    <li><b>Every Chapter builds on its own.</b> The Forge runs checks on each Chapter’s pull request; one that fails shows in red, with Send to the author’s agent.</li>
+    <li><b>Notes and Findings follow their commits.</b> When commits are rewritten, each old SHA is mapped to its new one (git’s rewrite map, or patch-id where there is none), so every note lands in the Chapter that holds its lines.</li>
+    <li><b>The original pull request becomes the top Chapter</b>, retargeted onto the one below it, so its conversation, reviewers and link survive.</li>
+  </ul>
+</section>
+
+<section id="restack">
+  <h2><span class="n">7</span>Restacking</h2>
+  <p>When the bottom Chapter is squash-merged, the Chapters above it are built on commits that no longer exist on the default branch. GitHub retargets their base but doesn’t rebase them. Red Pen’s worker, the one tiers 2 to 4 need anyway, rebases each Chapter onto the new base, dropping the commits the squash replaced, and pushes. A conflict stops the restack at that Chapter and is shown there, with Send to the author’s agent. Notes move with the SHA mapping, as in a split.</p>
+</section>
+
+<section id="look">
+  <h2><span class="n">8</span>The look</h2>
+  <p>It should read like editing a manuscript, not operating a dashboard. A <a href="https://claude.ai/artifact/XSuNQ2pJrezbG2F5GK43T7">mockup of one Chapter</a> shows it.</p>
+  <ul>
+    <li><b>A proof page.</b> Prose in a serif, code in monospace, on a quiet page with wide margins. Added lines get a light highlighter wash and removed ones are struck through, in place of green and red rows.</li>
+    <li><b>Notes in the margin</b>, beside the lines they’re about, like sidenotes, so the code stays continuous.</li>
+    <li><b>Three inks, one voice each.</b> <span class="ink-pencil">Pencil</span> is the author. <span class="ink-red">Red</span> needs a decision from you. <span class="ink-blue">Blue</span> is what the team knows. Human and agent reviewers share red and are told apart by name.</li>
+    <li><b>Severity by weight, not hue.</b> A wavy underline for wrong, a thin straight one for consider. A resolved Finding fades to pencil with the commit that fixed it.</li>
+    <li><b>Stacks as chapters</b>, with the Tour as a reading order and plain words for status: “Waiting on you · two things to fix”.</li>
+    <li><b>Syntax colour off by default</b>, one toggle away, in muted tones that never compete with the inks.</li>
+    <li>No paper textures or handwriting fonts. The feel comes from type, spacing and restraint.</li>
+  </ul>
+</section>
+
+<section id="core">
+  <h2><span class="n">9</span>What comes from redpen-core</h2>
+  <p><code>redpen-core</code> holds everything in the Mac app that isn’t interface, tested headless, so the server can link it directly and the browser can run it as WebAssembly.</p>
+  <ul>
+    <li>Sorting pull requests into the Review Queue and Your Pulls, with Direct Requests, Returns and Team Requests.</li>
+    <li>Finding Stacks, from each pull request’s base and head.</li>
+    <li>The Forge model, which already treats GitHub, Forgejo and Gitea alike.</li>
+    <li>The filter language (<code>repo:</code>, <code>is:stacked</code>, <code>mark:</code>), so a filter means the same in both apps.</li>
+    <li>Hooks and what a hook is given, and <code>write_atomically</code> for anything kept in files.</li>
+  </ul>
+  <p>New in the core: Margin Notes, Findings and their anchors; reading and checking House note files (shared by the server and <code>redpen notes check</code>); and the SHA mapping for splits and restacks.</p>
+</section>
+
+<section id="order">
+  <h2><span class="n">10</span>Build order</h2>
+  <p>Each slice goes end to end and is usable on its own.</p>
+  <ol class="slices">
+    <li><b>One pull request, one note.</b> A GitHub App (pull requests read, checks write) with one webhook; an agent writes a Margin Note through the API or MCP; the review page shows the diff with the note in the margin; the pointer Check Run appears on GitHub.</li>
+    <li><b>Reviews that count.</b> Approve, ask for changes and review comments from the page, synced both ways with GitHub; the Review Queue from <code>redpen-core</code> on the web.</li>
+    <li><b>House notes.</b> The file format, <code>redpen notes check</code>, notes shown in blue, and Keep as house note opening a pull request.</li>
+    <li><b>Split, tier 1.</b> Breaks between commits, Chapters opened by branch, the original pull request as the top Chapter, Split notes accepted with one click.</li>
+    <li><b>Agentic review.</b> Repository-configured reviewers, the verification pass, triage, and Send closing the loop with the author’s agent.</li>
+    <li><b>The worker.</b> Restacking after a squash merge, then split tiers 2 to 4.</li>
+    <li><b>Self-hosted and other Forges.</b> One binary, SQLite or Postgres, bring-your-own GitHub App through the manifest flow, then Forgejo.</li>
+  </ol>
+</section>
+
+<section id="open">
+  <h2><span class="n">11</span>Open questions</h2>
+  <ul>
+    <li>What’s it called? Red Pen on the web, or a name of its own, with the Mac app as its desktop half? The folder name <code>.redpen/</code> waits on this.</li>
+    <li>Is the server Rust (axum), to link the core, with a TypeScript front end using the core through WebAssembly? Or Rust all the way?</li>
+    <li>How does the author’s agent receive a Sent Finding: MCP polling, a webhook to its runner, or a comment it reads at its next push?</li>
+    <li>What does hosted cost, given reviewers run on our keys? Free for public repositories, metered for private ones?</li>
+    <li>Does an Org-audience note ever become a House note, and who decides when private knowledge is safe to commit?</li>
+    <li>How much of the Mac app’s interface (Snooze, Marks, Dismiss) belongs on the web, and do they sync between the two?</li>
+  </ul>
+</section>
+</main>
+</div>
+</body>
+</html>
