@@ -3,13 +3,17 @@
 
 mod gitea;
 mod github;
+mod house;
 pub mod token;
 
 use std::time::Duration;
 
+use anyhow::Context as _;
+
 use redpen_core::{Account, Comment, Forge, Pull};
 
 pub use github::viewer as github_viewer;
+pub use house::{house_notes, propose_house_note};
 
 /// Who `token` signs in as on `host`: how a token pasted into Settings is checked before it's kept.
 pub fn viewer(forge: Forge, host: &str, token: &str) -> anyhow::Result<String> {
@@ -72,6 +76,174 @@ pub fn conversation(account: &Account, pull: &Pull) -> anyhow::Result<Vec<Commen
         Forge::Forgejo | Forge::Gitea => gitea::conversation(account, &token, pull)?,
     };
     Ok(redpen_core::conversation(comments))
+}
+
+/// What `pull` changes, as a unified diff, from the Forge as it is now.
+pub fn diff(account: &Account, pull: &Pull) -> anyhow::Result<String> {
+    let token = token::get(account)?;
+    match account.forge {
+        Forge::GitHub => github::diff(&account.host, &token, pull),
+        Forge::Forgejo | Forge::Gitea => gitea::diff(account, &token, pull),
+    }
+}
+
+/// What changed in `pull`'s repository from commit `base` to `head`, as a unified diff: what's new in a pull request
+/// since it was last looked at. A force-push can leave `base` gone, and then there's nothing to compare with.
+pub fn compare(account: &Account, pull: &Pull, base: &str, head: &str) -> anyhow::Result<String> {
+    let token = token::get(account)?;
+    let (url, auth, accept) = match account.forge {
+        Forge::GitHub => (
+            format!(
+                "{}/repos/{}/compare/{base}...{head}",
+                github::rest(&account.host),
+                pull.repo
+            ),
+            format!("bearer {token}"),
+            "application/vnd.github.diff",
+        ),
+        // Forgejo's and Gitea's API compares only as JSON, without the patch; the web page gives it as a file.
+        Forge::Forgejo | Forge::Gitea => (
+            format!(
+                "https://{}/{}/compare/{base}...{head}.diff",
+                account.host, pull.repo
+            ),
+            format!("token {token}"),
+            "text/plain",
+        ),
+    };
+    agent()
+        .get(&url)
+        .header("Authorization", &auth)
+        .header("Accept", accept)
+        .call()
+        .with_context(|| {
+            format!(
+                "{} didn't compare {} with {} in {}; a force-push may have replaced the commits you saw",
+                account.host,
+                short(base),
+                short(head),
+                pull.repo
+            )
+        })?
+        .body_mut()
+        .with_config()
+        .limit(github::DIFF_LIMIT)
+        .read_to_string()
+        .context("the comparison didn't arrive whole")
+}
+
+/// A commit's id as it's usually shown: its first seven characters.
+pub fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// Posts `review` on `pull` as the Account's user, and says where it is. The token has to be able to write.
+pub fn post_review(
+    account: &Account,
+    pull: &Pull,
+    review: &redpen_core::notes::Review,
+) -> anyhow::Result<String> {
+    let token = token::get(account)?;
+    let (url, auth, body) = match account.forge {
+        Forge::GitHub => (
+            format!(
+                "{}/repos/{}/pulls/{}/reviews",
+                github::rest(&account.host),
+                pull.repo,
+                pull.number
+            ),
+            format!("bearer {token}"),
+            github::review_json(pull, review),
+        ),
+        Forge::Forgejo | Forge::Gitea => (
+            format!(
+                "https://{}/api/v1/repos/{}/pulls/{}/reviews",
+                account.host, pull.repo, pull.number
+            ),
+            format!("token {token}"),
+            gitea::review_json(pull, review),
+        ),
+    };
+    let answer = post_json(&url, &auth, &body)
+        .with_context(|| format!("the review on {}#{} wasn't posted", pull.repo, pull.number))?;
+    Ok(answer
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&pull.url)
+        .to_string())
+}
+
+/// Sends `body` to `url`, and the answer, or what the Forge said was wrong.
+fn post_json(url: &str, auth: &str, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    call_json("POST", url, auth, Some(body))
+}
+
+/// Asks `url` with `method`, sending `body` if there is one, for an answer in JSON; an error says what the Forge said
+/// was wrong.
+fn call_json(
+    method: &str,
+    url: &str,
+    auth: &str,
+    body: Option<&serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    let (status, text) = call(method, url, auth, "application/json", body)?;
+    if !(200..300).contains(&status) {
+        let said = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|json| {
+                let message = json.get("message")?.as_str()?.to_string();
+                // GitHub says which part was refused in `errors`.
+                Some(match json.get("errors") {
+                    Some(errors) => format!("{message}: {errors}"),
+                    None => message,
+                })
+            })
+            .unwrap_or(text);
+        anyhow::bail!("{status}: {said}");
+    }
+    Ok(serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// Asks `url` with `method`, and says its status and what it answered, whatever the status, since a refusal's own
+/// words say why and a missing file is an answer too.
+fn call(
+    method: &str,
+    url: &str,
+    auth: &str,
+    accept: &str,
+    body: Option<&serde_json::Value>,
+) -> anyhow::Result<(u16, String)> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent(concat!("Red Pen/", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut answer = match (method, body) {
+        ("GET", _) => agent
+            .get(url)
+            .header("Authorization", auth)
+            .header("Accept", accept)
+            .call()?,
+        ("PUT", Some(body)) => agent
+            .put(url)
+            .header("Authorization", auth)
+            .header("Accept", accept)
+            .send_json(body)?,
+        (_, body) => agent
+            .post(url)
+            .header("Authorization", auth)
+            .header("Accept", accept)
+            .send_json(body.cloned().unwrap_or_default())?,
+    };
+    let status = answer.status().as_u16();
+    let text = answer
+        .body_mut()
+        .with_config()
+        .limit(github::DIFF_LIMIT)
+        .read_to_string()
+        .unwrap_or_default();
+    Ok((status, text))
 }
 
 /// An agent that gives up rather than hang the refresh.

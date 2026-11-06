@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use crate::notes::{Ink, Lines, NewNote, Note, Side};
 use crate::{Account, Comment, Forge, Hold, Pull, Seen, TokenSource};
 
 /// The schema, a step at a time. Only ever add to the end: a released step has run on someone's data.
@@ -75,6 +76,35 @@ const MIGRATIONS: &[&str] = &[
         account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
         org TEXT NOT NULL,
         PRIMARY KEY (account, org)
+    );",
+    // 9: notes on pull requests' changes, and House notes on a repository's code, which have no pull request.
+    "CREATE TABLE notes (
+        id INTEGER PRIMARY KEY,
+        repo TEXT NOT NULL,
+        pull TEXT,
+        head TEXT NOT NULL,
+        path TEXT NOT NULL,
+        side TEXT,
+        start INTEGER,
+        end INTEGER,
+        code TEXT NOT NULL,
+        ink TEXT NOT NULL,
+        body TEXT NOT NULL,
+        by TEXT NOT NULL,
+        at TEXT NOT NULL,
+        reply_to INTEGER REFERENCES notes (id) ON DELETE CASCADE,
+        resolved TEXT
+    );
+    CREATE INDEX notes_by_pull ON notes (pull);
+    CREATE INDEX notes_by_repo ON notes (repo);",
+    // 10: notes promoted to go in your next review on the Forge, and the review each went in.
+    "ALTER TABLE notes ADD COLUMN promoted INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE notes ADD COLUMN posted TEXT;",
+    // 11: the head commit each pull request's changes were last looked at, to show only what's new since.
+    "CREATE TABLE changes_seen (
+        pull TEXT PRIMARY KEY,
+        head TEXT NOT NULL,
+        at TEXT NOT NULL
     );",
 ];
 
@@ -359,6 +389,176 @@ impl Database {
         Ok(())
     }
 
+    /// Keeps `note`, and says its id. A reply is kept on the lines of the note it answers.
+    pub fn add_note(&self, note: &NewNote) -> Result<i64, DatabaseError> {
+        let mut note = note.clone();
+        if let Some(parent) = note.reply_to.and_then(|id| self.note(id).ok().flatten()) {
+            note.repo = parent.repo;
+            note.pull = parent.pull;
+            note.path = parent.path;
+            note.lines = parent.lines;
+            note.code = parent.code;
+        }
+        self.connection.execute(
+            "INSERT INTO notes (repo, pull, head, path, side, start, end, code, ink, body, by, at, reply_to)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                note.repo,
+                note.pull,
+                note.head,
+                note.path,
+                note.lines.map(|lines| lines.side.key()),
+                note.lines.map(|lines| lines.start),
+                note.lines.map(|lines| lines.end),
+                note.code,
+                note.ink.key(),
+                note.body,
+                note.by,
+                Timestamp::now().to_string(),
+                note.reply_to,
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    /// The note with `id`, if there is one.
+    pub fn note(&self, id: i64) -> Result<Option<Note>, DatabaseError> {
+        Ok(self.notes_where("id = ?1", params![id])?.into_iter().next())
+    }
+
+    /// The notes on the pull request `pull` (by `Pull::key`), and the House notes on `repo`'s code, oldest first.
+    pub fn notes(&self, pull: &str, repo: &str) -> Result<Vec<Note>, DatabaseError> {
+        self.notes_where(
+            "pull = ?1 OR (pull IS NULL AND repo = ?2 COLLATE NOCASE)",
+            params![pull, repo],
+        )
+    }
+
+    fn notes_where(
+        &self,
+        condition: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Note>, DatabaseError> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT id, repo, pull, head, path, side, start, end, code, ink, body, by, at, reply_to, resolved,
+                    promoted, posted
+             FROM notes WHERE {condition} ORDER BY id"
+        ))?;
+        let rows = statement.query_map(values, |row| {
+            let side: Option<String> = row.get(5)?;
+            let start: Option<u32> = row.get(6)?;
+            let end: Option<u32> = row.get(7)?;
+            let lines = match (side.as_deref().and_then(Side::from_key), start, end) {
+                (Some(side), Some(start), Some(end)) => Some(Lines { side, start, end }),
+                _ => None,
+            };
+            let ink: String = row.get(9)?;
+            let at: String = row.get(12)?;
+            let resolved: Option<String> = row.get(14)?;
+            Ok(Note {
+                id: row.get(0)?,
+                repo: row.get(1)?,
+                pull: row.get(2)?,
+                head: row.get(3)?,
+                path: row.get(4)?,
+                lines,
+                code: row.get(8)?,
+                ink: Ink::from_key(&ink).unwrap_or(Ink::Note),
+                body: row.get(10)?,
+                by: row.get(11)?,
+                at: at.parse().unwrap_or_default(),
+                reply_to: row.get(13)?,
+                resolved: resolved.and_then(|at| at.parse().ok()),
+                promoted: row.get(15)?,
+                posted: row.get(16)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Resolves the note with `id` now, or with `resolved` false, opens it again.
+    pub fn resolve_note(&self, id: i64, resolved: bool) -> Result<(), DatabaseError> {
+        let at = resolved.then(|| Timestamp::now().to_string());
+        self.connection.execute(
+            "UPDATE notes SET resolved = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// The head commit `pull`'s changes were last looked at, if they have been.
+    pub fn changes_seen(&self, pull: &str) -> Result<Option<String>, DatabaseError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT head FROM changes_seen WHERE pull = ?1",
+                params![pull],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Notes that `pull`'s changes have been looked at with `head` as its head commit.
+    pub fn see_changes(&self, pull: &str, head: &str) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT INTO changes_seen (pull, head, at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (pull) DO UPDATE SET head = ?2, at = ?3",
+            params![pull, head, Timestamp::now().to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// How many open Findings each pull request has, by `Pull::key`: notes in red ink not yet resolved, not replies.
+    pub fn open_findings(&self) -> Result<HashMap<String, usize>, DatabaseError> {
+        let mut statement = self.connection.prepare(
+            "SELECT pull, COUNT(*) FROM notes
+             WHERE pull IS NOT NULL AND reply_to IS NULL AND resolved IS NULL AND ink IN ('wrong', 'consider')
+             GROUP BY pull",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Puts the note with `id` in your next review on the Forge, or with `promoted` false, takes it out.
+    pub fn promote_note(&self, id: i64, promoted: bool) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "UPDATE notes SET promoted = ?2 WHERE id = ?1",
+            params![id, promoted],
+        )?;
+        Ok(())
+    }
+
+    /// Says the notes `ids` went in the review at `url`, and so are no longer waiting to.
+    pub fn posted_notes(&self, ids: &[i64], url: &str) -> Result<(), DatabaseError> {
+        for id in ids {
+            self.connection.execute(
+                "UPDATE notes SET posted = ?2, promoted = 0 WHERE id = ?1",
+                params![id, url],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the note with `id`, and its replies.
+    pub fn delete_note(&self, id: i64) -> Result<(), DatabaseError> {
+        self.connection
+            .execute("DELETE FROM notes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// A number that changes whenever a note is added, resolved or deleted, so a view can tell when to read them again.
+    pub fn notes_changed(&self) -> Result<i64, DatabaseError> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*) * 1000003 + COALESCE(MAX(id), 0) * 31 + COUNT(resolved)
+                    + COALESCE(SUM(promoted), 0) * 7919 + COUNT(posted) * 104729
+             FROM notes",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Your marks on pull requests, by `Pull::key`, each pull request's in the order they were put on.
     pub fn marks(&self) -> Result<HashMap<String, Vec<String>>, DatabaseError> {
         let mut statement = self
@@ -475,8 +675,99 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::{Database, DatabaseError, MIGRATIONS};
+    use crate::notes::{Ink, Lines, NewNote, Side};
     use crate::{Forge, Hold, TokenSource};
     use jiff::Timestamp;
+
+    fn new_note(pull: Option<&str>, ink: Ink, body: &str) -> NewNote {
+        NewNote {
+            repo: "acme/api".into(),
+            pull: pull.map(str::to_string),
+            head: "h1".into(),
+            path: "src/pool.rs".into(),
+            lines: Some(Lines {
+                side: Side::New,
+                start: 3,
+                end: 4,
+            }),
+            code: "pub struct Pool {".into(),
+            ink,
+            body: body.into(),
+            by: "you".into(),
+            reply_to: None,
+        }
+    }
+
+    #[test]
+    fn notes_are_kept_with_their_replies_counted_promoted_and_posted_and_house_notes_show_everywhere()
+     {
+        let database = Database::in_memory().unwrap();
+        let before = database.notes_changed().unwrap();
+        let finding = database
+            .add_note(&new_note(Some("one"), Ink::Wrong, "This leaks a lease."))
+            .unwrap();
+        let mut reply = new_note(None, Ink::Note, "Fixed in the next commit.");
+        reply.path = "elsewhere.rs".into();
+        reply.reply_to = Some(finding);
+        reply.by = "Claude Code".into();
+        database.add_note(&reply).unwrap();
+        database
+            .add_note(&new_note(
+                None,
+                Ink::House,
+                "Every lease goes through here.",
+            ))
+            .unwrap();
+        database
+            .add_note(&new_note(Some("two"), Ink::Consider, "Not this one's."))
+            .unwrap();
+        assert_ne!(database.notes_changed().unwrap(), before);
+
+        let notes = database.notes("one", "ACME/api").unwrap();
+        let said: Vec<(&str, Ink, Option<&str>)> = notes
+            .iter()
+            .map(|note| (note.body.as_str(), note.ink, note.pull.as_deref()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("This leaks a lease.", Ink::Wrong, Some("one")),
+                ("Fixed in the next commit.", Ink::Note, Some("one")),
+                ("Every lease goes through here.", Ink::House, None),
+            ]
+        );
+        assert_eq!(
+            notes[1].path, "src/pool.rs",
+            "a reply is on its note's lines"
+        );
+        assert_eq!(notes[1].reply_to, Some(finding));
+
+        // Findings still open, by pull request: replies and House notes aren't Findings.
+        assert_eq!(
+            database.open_findings().unwrap(),
+            std::collections::HashMap::from([("one".to_string(), 1), ("two".to_string(), 1)])
+        );
+        database.promote_note(finding, true).unwrap();
+        assert!(database.note(finding).unwrap().unwrap().promoted);
+        database
+            .posted_notes(&[finding], "https://example.com/r/1")
+            .unwrap();
+        let posted = database.note(finding).unwrap().unwrap();
+        assert_eq!(posted.posted.as_deref(), Some("https://example.com/r/1"));
+        assert!(!posted.promoted, "a posted note isn't waiting any more");
+
+        let changed = database.notes_changed().unwrap();
+        database.resolve_note(finding, true).unwrap();
+        assert!(database.note(finding).unwrap().unwrap().resolved.is_some());
+        assert_ne!(database.notes_changed().unwrap(), changed);
+        assert_eq!(database.open_findings().unwrap().get("one"), None);
+        database.delete_note(finding).unwrap();
+        assert_eq!(
+            database.notes("one", "acme/api").unwrap().len(),
+            1,
+            "its reply goes with it"
+        );
+    }
 
     #[test]
     fn an_account_is_added_once() {

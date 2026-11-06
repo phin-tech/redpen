@@ -8,6 +8,7 @@ use std::path::Path;
 use jiff::{Timestamp, ToSpan as _, Zoned};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::AgentKind;
 use crate::files::write_atomically;
 
 /// A repository whose pull requests are kept out of the lists, for a time or for good. Unlike a Snooze, nothing new
@@ -82,6 +83,10 @@ pub struct SavedSearch {
 #[serde(default)]
 pub struct Settings {
     pub appearance: Appearance,
+    /// The theme shown in light mode, by its name in Typecase: `Typecase Light` or `Gruvppuccin Light`.
+    pub light_theme: String,
+    /// The theme shown in dark mode: `Typecase Dark`, `Gruvppuccin Dark` or `Nightbrew Cove`.
+    pub dark_theme: String,
     /// How much bigger than the theme's sizes text is drawn: one of [`TEXT_SCALES`].
     pub text_scale: f32,
     /// The shortcut that brings the app forward from any app, as `global-hotkey` reads it: `ctrl+alt+super+Space`.
@@ -93,6 +98,8 @@ pub struct Settings {
     pub beta_updates: bool,
     /// Each list's pull requests under a heading for each repository.
     pub group_by_repo: bool,
+    /// The coding agent of your own that the Agent panel talks to.
+    pub agent: AgentKind,
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
     /// are still fetched and kept, so including one again shows them at once.
     pub excluded: Vec<Excluded>,
@@ -105,11 +112,14 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             appearance: Appearance::default(),
+            light_theme: "Typecase Light".to_string(),
+            dark_theme: "Typecase Dark".to_string(),
             text_scale: 1.0,
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
             beta_updates: crate::VERSION.contains("-beta"),
             group_by_repo: false,
+            agent: AgentKind::default(),
             excluded: vec![],
             searches: vec![],
         }
@@ -209,7 +219,9 @@ pub fn exclude(excluded: &mut Vec<Excluded>, repo: &str, until: Option<Timestamp
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Excluded, SavedSearch, Settings, TEXT_SCALES, step_text_scale};
+    use super::{
+        AgentKind, Appearance, Excluded, SavedSearch, Settings, TEXT_SCALES, step_text_scale,
+    };
     use std::fs;
     use std::path::PathBuf;
 
@@ -224,11 +236,14 @@ mod tests {
         let path = scratch("round-trip");
         let settings = Settings {
             appearance: Appearance::Dark,
+            light_theme: "Gruvppuccin Light".to_string(),
+            dark_theme: "Nightbrew Cove".to_string(),
             text_scale: 1.3,
             hotkey: "ctrl+alt+super+KeyN".to_string(),
             refresh_minutes: 10,
             beta_updates: true,
             group_by_repo: true,
+            agent: AgentKind::Pig,
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
                 until: Some("2026-12-01T09:00:00Z".parse().unwrap()),
@@ -246,11 +261,14 @@ mod tests {
     fn a_settings_file_reads_plainly() {
         let settings = Settings {
             appearance: Appearance::System,
+            light_theme: "Typecase Light".to_string(),
+            dark_theme: "Nightbrew Cove".to_string(),
             text_scale: 1.0,
             hotkey: "ctrl+alt+super+Space".to_string(),
             refresh_minutes: 3,
             beta_updates: false,
             group_by_repo: false,
+            agent: AgentKind::Claude,
             excluded: vec![],
             searches: vec![SavedSearch {
                 name: "Platform".to_string(),
@@ -260,11 +278,14 @@ mod tests {
         let text = toml::to_string(&settings).unwrap();
         insta::assert_snapshot!(text, @r#"
         appearance = "system"
+        light_theme = "Typecase Light"
+        dark_theme = "Nightbrew Cove"
         text_scale = 1.0
         hotkey = "ctrl+alt+super+Space"
         refresh_minutes = 3
         beta_updates = false
         group_by_repo = false
+        agent = "claude"
         excluded = []
 
         [[searches]]

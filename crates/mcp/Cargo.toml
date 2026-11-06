@@ -1,6 +1,6 @@
 [package]
 name = "redpen-mcp"
-description = "Red Pen's lists for agents, over the Model Context Protocol, from its cache."
+description = "Red Pen's lists for agents, over the Model Context Protocol and on the command line."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -11,5 +11,10 @@ workspace = true
 
 [dependencies]
 redpen-core.workspace = true
+# For a pull request's diff, the one thing not kept in the cache.
+redpen-forges.workspace = true
 jiff.workspace = true
 serde_json = "1"
+
+[dev-dependencies]
+insta.workspace = true

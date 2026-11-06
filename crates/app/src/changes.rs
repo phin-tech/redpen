@@ -1,0 +1,1829 @@
+//! Changes: what a pull request changes, as a diff over the window, with its files listed beside it, and the notes
+//! on it in ink beneath their lines. The diff is the kit's, which scrolls, highlights and selects lines itself; this
+//! lays it out, moves through it, and puts the notes on it.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{
+    Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffFileStatus, DiffLinePosition,
+    DiffLineRange, DiffMode, DiffSide, DiffState,
+};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, Theme, h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use redpen_core::house::{self, HouseNote};
+use redpen_core::notes::{
+    Ink, Lines, NewNote, Note, Side, code_at, commented, find, lines_of, place, review,
+};
+use redpen_core::{Comment, CommentKind, Pull, Verdict};
+use rust_i18n::t;
+
+use crate::queue::{Patch, Queue, Talk};
+
+/// How often the notes are read again while the changes are open, to show an agent's as it writes them.
+const READ_NOTES_EVERY: Duration = Duration::from_millis(1500);
+
+/// What a note being written is on.
+#[derive(Clone)]
+enum Target {
+    Lines(Lines, String),
+    Reply(i64),
+    /// An answer to a review comment on the Forge, kept as a note of yours on its lines, since Red Pen doesn't post to
+    /// the Forge; `about` says what it answers, to tell the agent.
+    Answer {
+        lines: Lines,
+        path: String,
+        about: String,
+    },
+    /// Your review on the Forge: its summary, with the promoted notes as its comments.
+    Review,
+}
+
+/// A note being written, at the foot of the diff.
+struct Composing {
+    target: Target,
+    ink: Ink,
+    /// For a review: what it says of the pull request.
+    verdict: Verdict,
+    input: Entity<TextareaState>,
+    _input: Subscription,
+}
+
+/// A note shown on the diff, with its replies, and whether its code has gone, so it shows on its file instead.
+struct Shown {
+    root: Note,
+    replies: Vec<Note>,
+    gone: bool,
+    /// Where it is now, or none if it's on its file.
+    at: Option<Lines>,
+}
+
+/// Review comments on the Forge about the same line: one and its replies, read-only.
+struct Commented {
+    path: String,
+    /// Where they are now, or none if they're on the whole file or their code has gone.
+    lines: Option<Lines>,
+    comments: Vec<Comment>,
+    gone: bool,
+}
+
+/// What's shown under a line: a note, or comments from the Forge.
+enum Mark {
+    Note(Box<Shown>),
+    Comments(Commented),
+    /// A House note from a file in the repository, where it's on its code, or its file.
+    House(HouseNote, Option<Lines>),
+}
+
+impl Mark {
+    fn path(&self) -> &str {
+        match self {
+            Mark::Note(shown) => &shown.root.path,
+            Mark::Comments(said) => &said.path,
+            Mark::House(note, _) => &note.path,
+        }
+    }
+
+    fn lines(&self) -> Option<Lines> {
+        match self {
+            Mark::Note(shown) => shown.at,
+            Mark::Comments(said) => said.lines,
+            Mark::House(_, lines) => *lines,
+        }
+    }
+}
+
+/// One file in the list beside the diff.
+struct File {
+    path: SharedString,
+    status: DiffFileStatus,
+    added: usize,
+    taken: usize,
+}
+
+/// Where the changes are in being fetched.
+enum Showing {
+    Loading,
+    Files(Vec<File>),
+    Failed(String),
+}
+
+/// You've replied to a note an agent wrote or answered, so it's said to the agent too: the pull request's thread, by
+/// `owner/repo#number`, and what to tell it.
+pub struct Replied {
+    pub pull: String,
+    pub message: String,
+}
+
+pub struct ChangesView {
+    pull: Pull,
+    /// `owner/repo#number`, for the heading.
+    name: String,
+    pub state: Entity<DiffState>,
+    showing: Showing,
+    /// The file last moved to, for stepping through them.
+    file: usize,
+    /// The diff as it came, which says what code each note is on.
+    diff: Option<Arc<str>>,
+    /// Where the notes are kept: the queue's database.
+    queue: Entity<Queue>,
+    notes: Vec<Note>,
+    /// What [`Queue::notes_changed`] said when they were read.
+    read: i64,
+    composing: Option<Composing>,
+    /// A note asked to be shown before the diff had arrived to show it in.
+    revealing: Option<i64>,
+    /// The note or review comment moved to last, which the keys act on.
+    current: Option<ElementId>,
+    /// What happened to the last thing done that takes a while, such as posting a review.
+    said: Option<String>,
+    /// Posting a review, which isn't done twice at once.
+    posting: bool,
+    /// The head commit when the changes were last looked at, if there have been new commits since.
+    since: Option<String>,
+    /// Showing only what's changed since then.
+    only_since: bool,
+    /// The whole diff, to go back to from what's new.
+    whole: Option<Arc<str>>,
+    _reading: Task<()>,
+}
+
+impl EventEmitter<Replied> for ChangesView {}
+
+impl ChangesView {
+    /// The changes of `pull`, with `since`, the head commit they were last looked at, if it's changed since.
+    pub fn new(
+        pull: &Pull,
+        split: bool,
+        since: Option<String>,
+        queue: Entity<Queue>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(mode(split)));
+        // Notes come from the agent's process as well as this one, so they're read again now and then.
+        let reading = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(READ_NOTES_EVERY).await;
+                if this
+                    .update(cx, |this, cx| this.read_notes(false, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        // The Forge's comments arrive in the queue, maybe after the diff.
+        cx.observe(&queue, |_, _, cx| cx.notify()).detach();
+        ChangesView {
+            pull: pull.clone(),
+            name: format!("{}#{}", pull.repo, pull.number),
+            state,
+            showing: Showing::Loading,
+            file: 0,
+            diff: None,
+            queue,
+            notes: vec![],
+            read: i64::MIN,
+            composing: None,
+            revealing: None,
+            current: None,
+            said: since.as_ref().map(|base| {
+                t!(
+                    "New commits since you last looked, at %{commit}. Shift-S shows only what they change.",
+                    commit = redpen_forges::short(base)
+                )
+                .into_owned()
+            }),
+            posting: false,
+            since,
+            only_since: false,
+            whole: None,
+            _reading: reading,
+        }
+    }
+
+    /// Reads the notes again if any have changed, or with `anyway`, whether or not.
+    fn read_notes(&mut self, anyway: bool, cx: &mut Context<Self>) {
+        let queue = self.queue.read(cx);
+        let changed = queue.notes_changed(cx);
+        if !anyway && changed == self.read {
+            return;
+        }
+        self.notes = queue.notes(&self.pull, cx);
+        self.read = changed;
+        cx.notify();
+    }
+
+    /// Starts a note on the selected lines, or says to select some.
+    pub fn note_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With none selected, a note on the whole of the file last moved to.
+        let file = match &self.showing {
+            Showing::Files(files) => files.get(self.file).map(|file| file.path.to_string()),
+            _ => None,
+        };
+        match (self.state.read(cx).selected_lines(), file) {
+            (Some(range), _) => self.compose_on(&range, window, cx),
+            (None, Some(path)) => self.compose(
+                Target::Lines(
+                    Lines {
+                        side: Side::New,
+                        start: 0,
+                        end: 0,
+                    },
+                    path,
+                ),
+                window,
+                cx,
+            ),
+            (None, None) => {}
+        }
+    }
+
+    /// Starts a note on `range`, as the kit's add button gives it.
+    fn compose_on(&mut self, range: &DiffLineRange, window: &mut Window, cx: &mut Context<Self>) {
+        let side = match range.side() {
+            DiffSide::Original => Side::Old,
+            DiffSide::Modified => Side::New,
+        };
+        // A selection that runs from the old side into the new keeps to the side it began on.
+        let end = if range.end_side() == range.side() {
+            range.end()
+        } else {
+            range.start()
+        };
+        let lines = Lines {
+            side,
+            start: range.start().min(end) as u32,
+            end: range.start().max(end) as u32,
+        };
+        self.compose(Target::Lines(lines, range.path().to_string()), window, cx);
+    }
+
+    fn compose(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .submit_on_enter(true)
+                .placeholder(
+                    match target {
+                        Target::Review => t!("What should the author read first?"),
+                        _ => t!("What about these lines?"),
+                    }
+                    .into_owned(),
+                )
+        });
+        let typed = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                this.keep(window, cx);
+            }
+        });
+        // A reply is in pencil; a new note starts as a Finding to consider, the commonest.
+        let ink = match target {
+            Target::Reply(_) | Target::Answer { .. } | Target::Review => Ink::Note,
+            Target::Lines(..) => Ink::Consider,
+        };
+        input.read(cx).focus_handle(cx).focus(window, cx);
+        self.composing = Some(Composing {
+            target,
+            ink,
+            verdict: Verdict::Commented,
+            input,
+            _input: typed,
+        });
+        cx.notify();
+    }
+
+    /// Moves the note being written to the next ink.
+    pub fn next_ink(&mut self, cx: &mut Context<Self>) {
+        if let Some(composing) = &mut self.composing
+            && matches!(composing.target, Target::Review)
+        {
+            let at = VERDICTS
+                .iter()
+                .position(|verdict| *verdict == composing.verdict)
+                .unwrap_or(0);
+            composing.verdict = VERDICTS[(at + 1) % VERDICTS.len()];
+            cx.notify();
+            return;
+        }
+        if let Some(composing) = &mut self.composing {
+            let at = Ink::ALL
+                .iter()
+                .position(|ink| *ink == composing.ink)
+                .unwrap_or(0);
+            composing.ink = Ink::ALL[(at + 1) % Ink::ALL.len()];
+            cx.notify();
+        }
+    }
+
+    /// Puts the note being written away unkept.
+    pub fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composing = None;
+        self.state.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Keeps the note being written, with the code on its lines, so it's found again after new commits.
+    fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(composing) = &self.composing else {
+            return;
+        };
+        if matches!(composing.target, Target::Review) {
+            return self.post(window, cx);
+        }
+        let body = composing.input.read(cx).value().trim().to_string();
+        if body.is_empty() {
+            return;
+        }
+        let pull = &self.pull;
+        let (path, lines, code, reply_to) = match &composing.target {
+            Target::Lines(lines, path) | Target::Answer { lines, path, .. } => {
+                let lines = (lines.start > 0).then_some(*lines);
+                let code = match (&self.diff, lines) {
+                    (Some(diff), Some(lines)) => {
+                        code_at(&lines_of(diff, path, lines.side), lines.start, lines.end)
+                    }
+                    _ => String::new(),
+                };
+                (path.clone(), lines, code, None)
+            }
+            Target::Reply(id) => (String::new(), None, String::new(), Some(*id)),
+            Target::Review => return,
+        };
+        let ink = composing.ink;
+        let note = NewNote {
+            repo: pull.repo.clone(),
+            pull: (ink != Ink::House).then(|| pull.key()),
+            head: pull.head.clone(),
+            path,
+            lines,
+            code,
+            ink,
+            body,
+            by: "you".to_string(),
+            reply_to,
+        };
+        let told = match &composing.target {
+            Target::Answer { about, .. } => Some(format!("{about}\n\n{}", note.body)),
+            _ => reply_to.and_then(|root| self.telling(root, &note.body)),
+        };
+        self.queue.read(cx).add_note(&note, cx);
+        self.cancel_note(window, cx);
+        self.read_notes(true, cx);
+        if let Some(message) = told {
+            cx.emit(Replied {
+                pull: self.name.clone(),
+                message,
+            });
+        }
+    }
+
+    /// What to tell the agent of `body`, a reply to note `root`, if an agent wrote or answered that note.
+    fn telling(&self, root: i64, body: &str) -> Option<String> {
+        let note = self.notes.iter().find(|note| note.id == root)?;
+        let agents = self
+            .notes
+            .iter()
+            .any(|other| (other.id == root || other.reply_to == Some(root)) && other.by != "you");
+        if !agents {
+            return None;
+        }
+        let at = match note.lines {
+            Some(lines) if lines.start == lines.end => format!("{}:{}", note.path, lines.start),
+            Some(lines) => format!("{}:{}-{}", note.path, lines.start, lines.end),
+            None => note.path.clone(),
+        };
+        Some(format!(
+            "{} {body}",
+            t!("Replying to note #%{id} on %{at}:", id = root, at = at)
+        ))
+    }
+
+    fn resolve(&mut self, id: i64, resolved: bool, cx: &mut Context<Self>) {
+        self.queue.read(cx).resolve_note(id, resolved, cx);
+        self.read_notes(true, cx);
+    }
+
+    fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.queue.read(cx).delete_note(id, cx);
+        self.read_notes(true, cx);
+    }
+
+    /// The notes placed on the diff: where each shows, and the lines it tints.
+    fn marks(
+        &self,
+        cx: &App,
+    ) -> (
+        Vec<DiffAnnotation>,
+        Vec<DiffDecoration>,
+        HashMap<ElementId, Mark>,
+        usize,
+    ) {
+        let (Some(diff), Showing::Files(files)) = (&self.diff, &self.showing) else {
+            return (vec![], vec![], HashMap::new(), 0);
+        };
+        let theme = cx.theme();
+        let (mut annotations, mut decorations, mut shown, mut elsewhere) =
+            (vec![], vec![], HashMap::new(), 0);
+        for root in self.notes.iter().filter(|note| note.reply_to.is_none()) {
+            if !files.iter().any(|file| file.path.as_ref() == root.path) {
+                // A House note on a file this pull request doesn't touch isn't about it; a note of its own is counted.
+                if root.ink != Ink::House {
+                    elsewhere += 1;
+                }
+                continue;
+            }
+            let now = root
+                .lines
+                .and_then(|lines| place(root, &lines_of(diff, &root.path, lines.side)));
+            let id = note_id(root.id);
+            let annotation = match now {
+                Some(lines) => {
+                    if root.resolved.is_none() {
+                        let range = DiffLineRange::new(
+                            root.path.clone(),
+                            side(lines.side),
+                            lines.start as usize,
+                            lines.end as usize,
+                        );
+                        decorations.push(
+                            DiffDecoration::new(range)
+                                .with_background(ink(root.ink, theme).opacity(0.12)),
+                        );
+                    }
+                    DiffAnnotation::line(
+                        id.clone(),
+                        DiffLinePosition::new(
+                            root.path.clone(),
+                            side(lines.side),
+                            lines.end as usize,
+                        ),
+                    )
+                }
+                None => DiffAnnotation::file(id.clone(), root.path.clone()),
+            };
+            annotations.push(annotation);
+            shown.insert(
+                id,
+                Mark::Note(Box::new(Shown {
+                    root: root.clone(),
+                    replies: self
+                        .notes
+                        .iter()
+                        .filter(|reply| reply.reply_to == Some(root.id))
+                        .cloned()
+                        .collect(),
+                    gone: root.lines.is_some() && now.is_none(),
+                    at: now,
+                })),
+            );
+        }
+        // House note files: only those on code this diff shows, or on a whole file it changes, are about it.
+        for (index, note) in self.queue.read(cx).house(&self.pull).iter().enumerate() {
+            if !files.iter().any(|file| file.path.as_ref() == note.path) {
+                continue;
+            }
+            let lines = find(
+                &note.code,
+                None,
+                Side::New,
+                &lines_of(diff, &note.path, Side::New),
+            );
+            if lines.is_none() && !note.code.trim().is_empty() {
+                continue;
+            }
+            let id = ElementId::from(SharedString::from(format!("house-{index}")));
+            if let Some(lines) = lines {
+                let range = DiffLineRange::new(
+                    note.path.clone(),
+                    side(lines.side),
+                    lines.start as usize,
+                    lines.end as usize,
+                );
+                decorations
+                    .push(DiffDecoration::new(range).with_background(theme.info.opacity(0.12)));
+            }
+            annotations.push(match lines {
+                Some(lines) => DiffAnnotation::line(
+                    id.clone(),
+                    DiffLinePosition::new(note.path.clone(), side(lines.side), lines.end as usize),
+                ),
+                None => DiffAnnotation::file(id.clone(), note.path.clone()),
+            });
+            shown.insert(id, Mark::House(note.clone(), lines));
+        }
+        for (index, said) in self.commented(diff, files, cx).into_iter().enumerate() {
+            let id = ElementId::from(SharedString::from(format!("forge-{index}")));
+            annotations.push(match said.lines {
+                Some(lines) => DiffAnnotation::line(
+                    id.clone(),
+                    DiffLinePosition::new(said.path.clone(), side(lines.side), lines.end as usize),
+                ),
+                None => DiffAnnotation::file(id.clone(), said.path.clone()),
+            });
+            shown.insert(id, Mark::Comments(said));
+        }
+        (annotations, decorations, shown, elsewhere)
+    }
+
+    /// The Forge's review comments on the files this diff shows, those on one line together, each found by its code.
+    fn commented(&self, diff: &str, files: &[File], cx: &App) -> Vec<Commented> {
+        let Some(Talk::Loaded(comments)) = self.queue.read(cx).talk(&self.pull) else {
+            return vec![];
+        };
+        let mut said: Vec<(String, Option<u32>, String, Vec<Comment>)> = vec![];
+        for comment in comments {
+            let CommentKind::Inline { path, line, code } = &comment.kind else {
+                continue;
+            };
+            if !files.iter().any(|file| file.path.as_ref() == path) {
+                continue;
+            }
+            match said
+                .iter_mut()
+                .find(|(at, on, with, _)| at == path && on == line && with == code)
+            {
+                Some((.., comments)) => comments.push(comment.clone()),
+                None => said.push((path.clone(), *line, code.clone(), vec![comment.clone()])),
+            }
+        }
+        said.into_iter()
+            .map(|(path, line, code, comments)| {
+                let (side, text) = commented(&code);
+                let shown = lines_of(diff, &path, side);
+                let near = line.map(|line| Lines {
+                    side,
+                    start: line,
+                    end: line,
+                });
+                // A line the diff doesn't show can't hold it, so it goes on its file.
+                let lines = find(text, near, side, &shown)
+                    .filter(|lines| shown.iter().any(|(number, _)| *number == lines.start));
+                Commented {
+                    gone: lines.is_none() && line.is_some(),
+                    path,
+                    lines,
+                    comments,
+                }
+            })
+            .collect()
+    }
+
+    /// Starts an answer to `said`'s comments, on their lines.
+    fn answer(&mut self, said: &Commented, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = said.comments.first() else {
+            return;
+        };
+        let at = match said.lines {
+            Some(lines) => format!("{}:{}", said.path, lines.start),
+            None => said.path.clone(),
+        };
+        let quoted: String = said
+            .comments
+            .iter()
+            .map(|comment| {
+                format!(
+                    "> {}: {}\n",
+                    comment.author,
+                    comment.body.trim().replace('\n', "\n> ")
+                )
+            })
+            .collect();
+        let about = format!(
+            "{}\n{quoted}",
+            t!(
+                "Answering %{author}'s review comment on %{at}:",
+                author = first.author,
+                at = at
+            )
+        );
+        self.compose(
+            Target::Answer {
+                lines: said.lines.unwrap_or(Lines {
+                    side: Side::New,
+                    start: 0,
+                    end: 0,
+                }),
+                path: said.path.clone(),
+                about,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Shows `patch`, once it's arrived. A diff the kit can't read says why rather than showing nothing.
+    pub fn fill(&mut self, patch: Option<&Patch>, cx: &mut Context<Self>) {
+        if !matches!(self.showing, Showing::Loading) {
+            return;
+        }
+        match patch {
+            None | Some(Patch::Loading) => return,
+            Some(Patch::Failed(why)) => self.showing = Showing::Failed(why.clone()),
+            Some(Patch::Loaded(text)) => {
+                self.whole = Some(text.clone());
+                self.show(text.clone(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows `text`, a diff: the pull request's, or what's changed in it since it was last looked at.
+    fn show(&mut self, text: Arc<str>, cx: &mut Context<Self>) {
+        match DiffFile::parse(&text) {
+            Ok(files) => {
+                self.diff = Some(text);
+                self.showing = Showing::Files(
+                    files
+                        .iter()
+                        .map(|file| File {
+                            path: file.path().clone(),
+                            status: file.status(),
+                            added: file.additions(),
+                            taken: file.deletions(),
+                        })
+                        .collect(),
+                );
+                self.file = 0;
+                self.state
+                    .update(cx, |state, cx| state.set_files(files, cx));
+                self.read_notes(true, cx);
+                self.show_revealing(cx);
+            }
+            Err(error) => {
+                self.showing =
+                    Showing::Failed(format!("{}: {error}", t!("The diff couldn't be read")));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows only what's changed since the changes were last looked at, or everything again.
+    pub fn toggle_since(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(base) = self.since.clone() else {
+            self.said =
+                Some(t!("Nothing's new since you last looked at these changes.").into_owned());
+            cx.notify();
+            return;
+        };
+        if self.only_since {
+            self.only_since = false;
+            if let Some(whole) = self.whole.clone() {
+                self.show(whole, cx);
+            }
+            self.said = None;
+            return;
+        }
+        let task = self.queue.read(cx).compare(&self.pull, &base, cx);
+        self.said = Some(t!("Asking for what's new…").into_owned());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let compared = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match compared {
+                    Ok(text) => {
+                        this.only_since = true;
+                        this.said = Some(
+                            t!(
+                                "Only what's new since %{commit}. Shift-S shows everything.",
+                                commit = redpen_forges::short(&base)
+                            )
+                            .into_owned(),
+                        );
+                        this.show(text.into(), cx);
+                    }
+                    Err(error) => this.said = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether these are `pull`'s changes.
+    pub fn is_of(&self, pull: &Pull) -> bool {
+        self.pull.key() == pull.key()
+    }
+
+    /// Scrolls to note `id` and selects its lines, or its file's header if its code has gone; a reply shows the note
+    /// it answers. Until the diff arrives, it waits.
+    pub fn reveal(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.revealing = Some(id);
+        // An agent's note can be newer than the last reading.
+        self.read_notes(false, cx);
+        self.show_revealing(cx);
+    }
+
+    fn show_revealing(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(diff), Showing::Files(files)) =
+            (self.revealing, self.diff.clone(), &self.showing)
+        else {
+            return;
+        };
+        self.revealing = None;
+        let Some(note) = self.notes.iter().find(|note| note.id == id) else {
+            return;
+        };
+        let root = note
+            .reply_to
+            .and_then(|parent| self.notes.iter().find(|note| note.id == parent))
+            .unwrap_or(note)
+            .clone();
+        let Some(index) = files
+            .iter()
+            .position(|file| file.path.as_ref() == root.path)
+        else {
+            return;
+        };
+        let now = root
+            .lines
+            .and_then(|lines| place(&root, &lines_of(&diff, &root.path, lines.side)));
+        self.current = Some(note_id(root.id));
+        self.go_to(index, &root.path, now, cx);
+    }
+
+    /// Scrolls to `lines` of `path`, the `index`th file, and selects them; with none, to the file.
+    fn go_to(&mut self, index: usize, path: &str, lines: Option<Lines>, cx: &mut Context<Self>) {
+        let Some(lines) = lines else {
+            self.show_file(index, cx);
+            return;
+        };
+        self.file = index;
+        let path = SharedString::from(path.to_string());
+        self.state.update(cx, |state, cx| {
+            state.scroll_to_line(
+                DiffLinePosition::new(path.clone(), side(lines.side), lines.start as usize),
+                cx,
+            );
+            state.set_selected_lines(
+                Some(DiffLineRange::new(
+                    path,
+                    side(lines.side),
+                    lines.start as usize,
+                    lines.end as usize,
+                )),
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    /// The notes and review comments in the order they're shown: by file, then line, those on a whole file first.
+    fn in_order(&self, cx: &App) -> (Vec<ElementId>, HashMap<ElementId, Mark>) {
+        let (_, _, marks, _) = self.marks(cx);
+        let Showing::Files(files) = &self.showing else {
+            return (vec![], marks);
+        };
+        let file_of = |path: &str| files.iter().position(|file| file.path.as_ref() == path);
+        let mut order: Vec<ElementId> = marks.keys().cloned().collect();
+        order.sort_by_key(|id| {
+            let mark = &marks[id];
+            (
+                file_of(mark.path()),
+                mark.lines().map_or(0, |lines| lines.start),
+                id.to_string(),
+            )
+        });
+        (order, marks)
+    }
+
+    /// Moves to the next note or review comment, or with `forward` false the one before, and selects its lines.
+    pub fn step_note(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let (order, marks) = self.in_order(cx);
+        if order.is_empty() {
+            return;
+        }
+        let at = self
+            .current
+            .as_ref()
+            .and_then(|current| order.iter().position(|id| id == current));
+        let to = match (at, forward) {
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+            (Some(at), true) => (at + 1).min(order.len() - 1),
+            (Some(at), false) => at.saturating_sub(1),
+        };
+        let id = order[to].clone();
+        let mark = &marks[&id];
+        let (path, lines) = (mark.path().to_string(), mark.lines());
+        let Showing::Files(files) = &self.showing else {
+            return;
+        };
+        let Some(index) = files.iter().position(|file| file.path.as_ref() == path) else {
+            return;
+        };
+        self.current = Some(id);
+        self.go_to(index, &path, lines, cx);
+    }
+
+    /// The current note or review comment, if it's still shown.
+    fn current_mark(&self, cx: &App) -> Option<Mark> {
+        let current = self.current.as_ref()?;
+        let (_, mut marks) = self.in_order(cx);
+        marks.remove(current)
+    }
+
+    /// Replies to the current note, or answers the current review comment.
+    pub fn reply_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.current_mark(cx) {
+            Some(Mark::Note(shown)) => self.compose(Target::Reply(shown.root.id), window, cx),
+            Some(Mark::Comments(said)) => self.answer(&said, window, cx),
+            Some(Mark::House(..)) | None => {}
+        }
+    }
+
+    /// Resolves the current note, or opens it again if it's resolved.
+    pub fn resolve_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(Mark::Note(shown)) = self.current_mark(cx) {
+            self.resolve(shown.root.id, shown.root.resolved.is_none(), cx);
+        }
+    }
+
+    /// What to start a message to the agent with, to ask about what's selected: the lines, quoted, or else the note or
+    /// review comment moved to last.
+    pub fn asking(&self, cx: &App) -> Option<String> {
+        if let (Some(range), Some(diff)) = (self.state.read(cx).selected_lines(), &self.diff) {
+            let side = match range.side() {
+                DiffSide::Original => Side::Old,
+                DiffSide::Modified => Side::New,
+            };
+            let (start, end) = (
+                range.start().min(range.end()),
+                range.start().max(range.end()),
+            );
+            let path = range.path().to_string();
+            let code = code_at(&lines_of(diff, &path, side), start as u32, end as u32);
+            let at = if start == end {
+                format!("{path}:{start}")
+            } else {
+                format!("{path}:{start}-{end}")
+            };
+            // Only lines the diff shows have code to quote; the others are named.
+            return Some(if code.is_empty() {
+                format!("About {at}: ")
+            } else {
+                format!("About {at}:\n```\n{code}\n```\n")
+            });
+        }
+        match self.current_mark(cx)? {
+            Mark::Note(shown) => Some(format!(
+                "About note #{} on {}: ",
+                shown.root.id, shown.root.path
+            )),
+            Mark::House(note, _) => Some(format!(
+                "About the House note in {} on {}: ",
+                note.file, note.path
+            )),
+            Mark::Comments(said) => {
+                let first = said.comments.first()?;
+                Some(format!(
+                    "About {}'s review comment on {}: “{}”\n",
+                    first.author,
+                    said.path,
+                    first.body.trim()
+                ))
+            }
+        }
+    }
+
+    /// Puts the current note in your next review on the Forge, or takes it out. House notes stay in Red Pen.
+    pub fn promote_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(Mark::Note(shown)) = self.current_mark(cx) {
+            self.promote(&shown.root, cx);
+        }
+    }
+
+    fn promote(&mut self, note: &Note, cx: &mut Context<Self>) {
+        if note.ink == Ink::House || note.posted.is_some() {
+            return;
+        }
+        self.queue
+            .read(cx)
+            .promote_note(note.id, !note.promoted, cx);
+        self.read_notes(true, cx);
+    }
+
+    /// Proposes the current House note, a draft, as a file in the repository.
+    pub fn propose_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Mark::Note(shown)) = self.current_mark(cx) {
+            self.propose(&shown.root, window, cx);
+        }
+    }
+
+    /// Opens a pull request adding `note`'s file to `docs/house-notes`, and keeps where, so it's proposed only once.
+    fn propose(&mut self, note: &Note, window: &mut Window, cx: &mut Context<Self>) {
+        if note.ink != Ink::House || note.posted.is_some() || self.posting {
+            return;
+        }
+        let file = HouseNote {
+            file: house::file_name(&note.body),
+            path: note.path.clone(),
+            code: note.code.clone(),
+            // You, as the Forge knows you; an agent's note keeps its name.
+            by: if note.by == "you" {
+                self.pull.viewer.clone()
+            } else {
+                note.by.clone()
+            },
+            body: note.body.clone(),
+        };
+        let (id, name) = (note.id, file.file.clone());
+        let task = self.queue.read(cx).propose_house(&self.pull, file, cx);
+        self.posting = true;
+        self.said = Some(t!("Proposing the House note…").into_owned());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let proposed = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.posting = false;
+                match proposed {
+                    Ok(url) => {
+                        this.queue.read(cx).posted_notes(&[id], &url, cx);
+                        this.said = Some(
+                            t!(
+                                "Proposed as %{file}. It's the team's once that pull request merges.",
+                                file = name
+                            )
+                            .into_owned(),
+                        );
+                        this.read_notes(true, cx);
+                    }
+                    Err(error) => this.said = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The notes waiting to go in your review, oldest first.
+    fn promoted(&self) -> Vec<&Note> {
+        self.notes
+            .iter()
+            .filter(|note| note.promoted && note.posted.is_none() && note.reply_to.is_none())
+            .collect()
+    }
+
+    /// Opens your review at the foot of the diff, or if it's open already, posts it.
+    pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .composing
+            .as_ref()
+            .is_some_and(|composing| matches!(composing.target, Target::Review))
+        {
+            return self.post(window, cx);
+        }
+        self.compose(Target::Review, window, cx);
+    }
+
+    /// Posts your review, if it's open.
+    pub fn post_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .composing
+            .as_ref()
+            .is_some_and(|composing| matches!(composing.target, Target::Review))
+        {
+            self.post(window, cx);
+        }
+    }
+
+    /// Posts the review being written, with the promoted notes on their lines as it now has them.
+    fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(composing), Some(diff)) = (&self.composing, self.diff.clone()) else {
+            return;
+        };
+        if self.posting {
+            return;
+        }
+        let summary = composing.input.read(cx).value().to_string();
+        let verdict = composing.verdict;
+        let promoted: Vec<(Note, Option<Lines>)> = self
+            .promoted()
+            .into_iter()
+            .map(|note| {
+                let now = note
+                    .lines
+                    .and_then(|lines| place(note, &lines_of(&diff, &note.path, lines.side)));
+                (note.clone(), now)
+            })
+            .collect();
+        // Approving says enough on its own; anything else needs words or comments.
+        if summary.trim().is_empty() && promoted.is_empty() && verdict != Verdict::Approved {
+            self.said = Some(t!("Write a summary or promote a note (p) first.").into_owned());
+            cx.notify();
+            return;
+        }
+        let ids: Vec<i64> = promoted.iter().map(|(note, _)| note.id).collect();
+        let review = review(&summary, verdict, &promoted);
+        let task = self.queue.read(cx).post_review(&self.pull, review, cx);
+        self.posting = true;
+        self.said = Some(t!("Posting your review…").into_owned());
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let posted = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.posting = false;
+                match posted {
+                    Ok(url) => {
+                        this.queue.read(cx).posted_notes(&ids, &url, cx);
+                        this.said = Some(t!("Your review is on the forge.").into_owned());
+                        this.cancel_note(window, cx);
+                        this.read_notes(true, cx);
+                    }
+                    // The review stays open, to post again once whatever's wrong is put right.
+                    Err(error) => this.said = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Deletes the current note, and moves to the next.
+    pub fn delete_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(Mark::Note(shown)) = self.current_mark(cx) {
+            self.delete(shown.root.id, cx);
+            self.current = None;
+        }
+    }
+
+    pub fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_mode(mode(split), cx));
+    }
+
+    /// Moves to the next change, or with `forward` false the one before.
+    pub fn step_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            if forward {
+                state.next_change(cx);
+            } else {
+                state.previous_change(cx);
+            }
+        });
+    }
+
+    /// Moves `by` files along, staying within them.
+    pub fn step_file(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Showing::Files(files) = &self.showing else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        let to = (self.file as isize + by).clamp(0, files.len() as isize - 1) as usize;
+        self.show_file(to, cx);
+    }
+
+    fn show_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Showing::Files(files) = &self.showing else {
+            return;
+        };
+        let Some(file) = files.get(index) else {
+            return;
+        };
+        let path = file.path.clone();
+        self.file = index;
+        self.state
+            .update(cx, |state, cx| state.scroll_to_file(&path, cx));
+        cx.notify();
+    }
+}
+
+impl ChangesView {
+    /// The note being written, at the foot of the diff: what it's on, its ink, and the words.
+    fn composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let composing = self.composing.as_ref()?;
+        let theme = cx.theme();
+        let on = match &composing.target {
+            Target::Lines(lines, path) if lines.start == 0 => {
+                t!("On all of %{path}", path = path).into_owned()
+            }
+            Target::Lines(lines, path) if lines.start == lines.end => {
+                t!("On %{path}, line %{line}", path = path, line = lines.start).into_owned()
+            }
+            Target::Lines(lines, path) => t!(
+                "On %{path}, lines %{start}–%{end}",
+                path = path,
+                start = lines.start,
+                end = lines.end
+            )
+            .into_owned(),
+            Target::Reply(id) => t!("A reply to #%{id}", id = id).into_owned(),
+            Target::Answer { .. } => {
+                t!("Your answer, kept here and told to the agent").into_owned()
+            }
+            Target::Review => match self.promoted().len() {
+                0 => t!("Your review on the forge. Promote notes (p) to add them as its comments."),
+                1 => t!("Your review on the forge, with 1 promoted note as its comment"),
+                count => t!(
+                    "Your review on the forge, with %{count} promoted notes as its comments",
+                    count = count
+                ),
+            }
+            .into_owned(),
+        };
+        let reviewing = matches!(composing.target, Target::Review);
+        let verdicts = VERDICTS.map(|choice| {
+            let chosen = choice == composing.verdict;
+            let color = match choice {
+                Verdict::Approved => theme.success,
+                Verdict::ChangesRequested => theme.danger,
+                Verdict::Commented => theme.muted_foreground,
+            };
+            div()
+                .id(("verdict", choice as usize))
+                .px_2()
+                .rounded_full()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(color)
+                .when_else(
+                    chosen,
+                    |chip| chip.bg(color).text_color(theme.background),
+                    |chip| chip.text_color(color),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(composing) = &mut this.composing {
+                        composing.verdict = choice;
+                        cx.notify();
+                    }
+                }))
+                .child(verdict_label(choice))
+        });
+        let chosen = composing.ink;
+        let chips = Ink::ALL.map(|choice| {
+            let color = ink(choice, theme);
+            div()
+                .id(("ink", choice as usize))
+                .px_2()
+                .rounded_full()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(color)
+                .when_else(
+                    choice == chosen,
+                    |chip| chip.bg(color).text_color(theme.background),
+                    |chip| chip.text_color(color),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(composing) = &mut this.composing {
+                        composing.ink = choice;
+                        cx.notify();
+                    }
+                }))
+                .child(t!(choice.label()).into_owned())
+        });
+        Some(
+            v_flex()
+                .key_context("Composer")
+                .p_3()
+                .gap_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .text_sm()
+                        .child(div().text_color(theme.muted_foreground).child(on))
+                        .child(div().flex_1())
+                        .when_else(
+                            reviewing,
+                            |row| row.children(verdicts),
+                            |row| row.children(chips),
+                        ),
+                )
+                .child(Textarea::new(&composing.input))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                // Wraps, leaving the button its room.
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    if reviewing {
+                                        t!("Return or ⌘Return posts it on the forge as you, for everyone on the pull request to read. ⌥I changes the verdict, Escape puts it away.")
+                                    } else {
+                                        t!("Return keeps it, ⇧Return starts a new line, ⌥I changes the ink, Escape puts it away. Only you and your agent see it.")
+                                    }
+                                    .into_owned(),
+                                ),
+                        )
+                        .when(reviewing, |footer| {
+                            footer.child(
+                                Button::new("post-review")
+                                    .flex_none()
+                                    .primary()
+                                    .small()
+                                    .disabled(self.posting)
+                                    .label(
+                                        if self.posting {
+                                            t!("Posting…")
+                                        } else {
+                                            t!("Post Review")
+                                        }
+                                        .into_owned(),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.post_review(window, cx)
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// The verdicts a review can give, in the order ⌥I moves through them.
+const VERDICTS: [Verdict; 3] = [
+    Verdict::Commented,
+    Verdict::Approved,
+    Verdict::ChangesRequested,
+];
+
+fn verdict_label(verdict: Verdict) -> String {
+    match verdict {
+        Verdict::Commented => t!("Comment"),
+        Verdict::Approved => t!("Approve"),
+        Verdict::ChangesRequested => t!("Request Changes"),
+    }
+    .into_owned()
+}
+
+fn side(side: Side) -> DiffSide {
+    match side {
+        Side::Old => DiffSide::Original,
+        Side::New => DiffSide::Modified,
+    }
+}
+
+/// Each ink's colour, from the theme: red for Findings, lighter for one to consider, pencil, and blue for the house.
+fn ink(ink: Ink, theme: &Theme) -> Hsla {
+    match ink {
+        Ink::Wrong => theme.danger,
+        Ink::Consider => theme.danger.opacity(0.75),
+        Ink::Note => theme.muted_foreground,
+        Ink::House => theme.info,
+    }
+}
+
+/// A note and its replies, beneath its lines: who wrote it in its ink, what it says, and what can be done with it.
+fn thread(shown: &Shown, current: bool, view: WeakEntity<ChangesView>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let root = &shown.root;
+    let color = ink(root.ink, theme);
+    let id = root.id;
+    let resolved = root.resolved.is_some();
+    let button = |name: &'static str, label: String| {
+        Button::new((name, id as usize))
+            .ghost()
+            .xsmall()
+            .label(label)
+    };
+    let (reply, resolve, delete, promote) = (view.clone(), view.clone(), view.clone(), view);
+    let promotable = root.ink != Ink::House && root.posted.is_none();
+    let promoted = root.promoted;
+    let posted = root.posted.clone();
+    let promoting = root.clone();
+    // A House note written here is a draft until it's proposed as a file, which only people do.
+    let draft = root.ink == Ink::House && root.posted.is_none() && root.reply_to.is_none();
+    let (proposing, propose) = (root.clone(), promote.clone());
+    v_flex()
+        .mx_3()
+        .my_1()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .border_l_2()
+        .border_color(color)
+        .rounded_r_md()
+        .bg(color.opacity(0.06))
+        // The one the keys act on.
+        .when(current, |thread| {
+            thread.border_1().border_l_4().bg(color.opacity(0.1))
+        })
+        .when(resolved, |thread| thread.opacity(0.6))
+        .child(
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .font_semibold()
+                        .text_color(color)
+                        .child(t!(root.ink.label()).into_owned()),
+                )
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(root.by.clone()),
+                )
+                .when(shown.gone, |head| {
+                    head.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("· its code has changed since").into_owned()),
+                    )
+                })
+                .when(resolved, |head| {
+                    head.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("· resolved").into_owned()),
+                    )
+                })
+                .when(draft, |head| {
+                    head.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("· draft, only you see it").into_owned()),
+                    )
+                })
+                .when(promoted, |head| {
+                    head.child(
+                        div()
+                            .text_color(theme.primary)
+                            .child(t!("· in your review").into_owned()),
+                    )
+                })
+                .child(div().flex_1())
+                .when(draft, |head| {
+                    head.child(button("note-propose", t!("Propose").into_owned()).on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                propose.update(cx, |this, cx| this.propose(&proposing, window, cx));
+                        },
+                    ))
+                })
+                .when_some(posted, |head, url| {
+                    head.child(
+                        button("note-posted", t!("On the Forge").into_owned())
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                })
+                .when(promotable, |head| {
+                    head.child(
+                        button(
+                            "note-promote",
+                            if promoted {
+                                t!("Keep Private")
+                            } else {
+                                t!("Promote")
+                            }
+                            .into_owned(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            let _ = promote.update(cx, |this, cx| this.promote(&promoting, cx));
+                        }),
+                    )
+                })
+                .child(button("note-reply", t!("Reply").into_owned()).on_click(
+                    move |_, window, cx| {
+                        let _ = reply
+                            .update(cx, |this, cx| this.compose(Target::Reply(id), window, cx));
+                    },
+                ))
+                .child(
+                    button(
+                        "note-resolve",
+                        if resolved {
+                            t!("Open Again")
+                        } else {
+                            t!("Resolve")
+                        }
+                        .into_owned(),
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ = resolve.update(cx, |this, cx| this.resolve(id, !resolved, cx));
+                    }),
+                )
+                .child(button("note-delete", t!("Delete").into_owned()).on_click(
+                    move |_, _, cx| {
+                        let _ = delete.update(cx, |this, cx| this.delete(id, cx));
+                    },
+                )),
+        )
+        .child(
+            TextView::markdown(SharedString::from(format!("note {id}")), root.body.clone())
+                .selectable(true),
+        )
+        .children(shown.replies.iter().map(|reply| {
+            v_flex()
+                .mt_1()
+                .pl_3()
+                .border_l_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(reply.by.clone()),
+                )
+                .child(
+                    TextView::markdown(
+                        SharedString::from(format!("note {}", reply.id)),
+                        reply.body.clone(),
+                    )
+                    .selectable(true),
+                )
+        }))
+        .into_any_element()
+}
+
+/// A House note from its file in the repository: blue, read-only, saying which file, since it's changed by changing
+/// that.
+fn house_thread(note: &HouseNote, current: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let color = theme.info;
+    v_flex()
+        .mx_3()
+        .my_1()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .border_l_2()
+        .border_color(color)
+        .rounded_r_md()
+        .bg(color.opacity(0.06))
+        .when(current, |thread| {
+            thread.border_1().border_l_4().bg(color.opacity(0.1))
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .font_semibold()
+                        .text_color(color)
+                        .child(t!("House note").into_owned()),
+                )
+                .when(!note.by.is_empty(), |head| {
+                    head.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(note.by.clone()),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(note.file.clone()),
+                ),
+        )
+        .child(
+            TextView::markdown(
+                SharedString::from(format!("house {}", note.file)),
+                note.body.clone(),
+            )
+            .selectable(true),
+        )
+        .into_any_element()
+}
+
+/// The id a note's shown under, which also keys the current one.
+fn note_id(id: i64) -> ElementId {
+    ElementId::from(SharedString::from(format!("note-{id}")))
+}
+
+/// Review comments from the Forge under their line: grey, since they're the Forge's and not yours to resolve, with
+/// Answer to talk them over with the agent.
+fn forge_thread(
+    id: ElementId,
+    said: &Commented,
+    current: bool,
+    marks: Rc<HashMap<ElementId, Mark>>,
+    view: WeakEntity<ChangesView>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let color = theme.muted_foreground;
+    let key = SharedString::from(format!("{id}"));
+    v_flex()
+        .mx_3()
+        .my_1()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .border_l_2()
+        .border_color(color)
+        .rounded_r_md()
+        .bg(theme.secondary.opacity(0.5))
+        .when(current, |thread| {
+            thread.border_1().border_l_4().bg(theme.secondary)
+        })
+        .children(said.comments.iter().enumerate().map(|(index, comment)| {
+            let answer = (index == 0).then(|| {
+                let (view, marks, id) = (view.clone(), marks.clone(), id.clone());
+                Button::new(SharedString::from(format!("answer {key}")))
+                    .ghost()
+                    .xsmall()
+                    .label(t!("Answer").into_owned())
+                    .on_click(move |_, window, cx| {
+                        if let Some(Mark::Comments(said)) = marks.get(&id) {
+                            let _ = view.update(cx, |this, cx| this.answer(said, window, cx));
+                        }
+                    })
+            });
+            v_flex()
+                .when(index > 0, |reply| {
+                    reply.mt_1().pl_3().border_l_1().border_color(theme.border)
+                })
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .when(index == 0, |head| {
+                            head.child(
+                                div()
+                                    .font_semibold()
+                                    .text_color(color)
+                                    .child(t!("Review comment").into_owned()),
+                            )
+                        })
+                        .child(div().text_color(color).child(comment.author.clone()))
+                        .when(index == 0 && said.gone, |head| {
+                            head.child(
+                                div()
+                                    .text_color(color)
+                                    .child(t!("· its code has changed since").into_owned()),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .children(answer),
+                )
+                .child(
+                    TextView::markdown(
+                        SharedString::from(format!("{key} {index}")),
+                        comment.body.clone(),
+                    )
+                    .selectable(true),
+                )
+        }))
+        .into_any_element()
+}
+
+fn mode(split: bool) -> DiffMode {
+    if split {
+        DiffMode::Split
+    } else {
+        DiffMode::Unified
+    }
+}
+
+impl Render for ChangesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (annotations, decorations, shown, elsewhere) = self.marks(cx);
+        let shown = Rc::new(shown);
+        let current = self.current.clone();
+        let view = cx.entity().downgrade();
+        let adding = view.clone();
+        let composer = self.composer(cx);
+        let theme = cx.theme();
+        let heading = v_flex()
+            .px_4()
+            .py_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_lg()
+                            .font_semibold()
+                            .child(self.pull.title.clone()),
+                    )
+                    .child(
+                        Button::new("review")
+                            .small()
+                            .label(match self.promoted().len() {
+                                0 => t!("Review…").into_owned(),
+                                count => t!("Review (%{count})…", count = count).into_owned(),
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(t!(
+                        "%{pull} · j and k move between changes, J and K between files, ] and [ between notes, n notes the selected lines, r replies, e resolves, p promotes to your review, ⌘Return writes it, Escape closes",
+                        pull = self.name.clone()
+                    )
+                    .into_owned()),
+            )
+            .when_some(self.said.clone(), |heading, said| {
+                heading.child(div().text_sm().text_color(theme.primary).child(said))
+            })
+            .when(elsewhere > 0, |heading| {
+                heading.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("%{count} notes are on files this diff no longer shows.", count = elsewhere).into_owned()),
+                )
+            });
+        let body = match &self.showing {
+            Showing::Loading => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(t!("Asking for the changes…").into_owned())
+                .into_any_element(),
+            Showing::Failed(why) => div()
+                .flex_1()
+                .p_4()
+                .text_color(theme.danger)
+                .child(why.clone())
+                .into_any_element(),
+            Showing::Files(files) if files.is_empty() => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(t!("It changes nothing.").into_owned())
+                .into_any_element(),
+            Showing::Files(files) => {
+                let (added, taken) = files
+                    .iter()
+                    .fold((0, 0), |(a, t), file| (a + file.added, t + file.taken));
+                let list = v_flex()
+                    .id("changed-files")
+                    .w(rems(18.))
+                    .flex_none()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .py_2()
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .pb_2()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("%{count} files", count = files.len()).into_owned())
+                            .child(div().text_color(theme.success).child(format!("+{added}")))
+                            .child(div().text_color(theme.danger).child(format!("−{taken}"))),
+                    )
+                    .children(files.iter().enumerate().map(|(index, file)| {
+                        let (letter, color) = match file.status {
+                            DiffFileStatus::Added => ("A", theme.success),
+                            DiffFileStatus::Deleted => ("D", theme.danger),
+                            DiffFileStatus::Renamed => ("R", theme.info),
+                            DiffFileStatus::Copied => ("C", theme.info),
+                            _ => ("M", theme.warning),
+                        };
+                        // The name first, where it's read, and the folder after it, quieter.
+                        let (folder, name) = match file.path.rsplit_once('/') {
+                            Some((folder, name)) => (folder.to_string(), name.to_string()),
+                            None => (String::new(), file.path.to_string()),
+                        };
+                        h_flex()
+                            .id(("changed-file", index))
+                            .px_3()
+                            .py_1()
+                            .gap_2()
+                            .text_sm()
+                            .cursor_pointer()
+                            .when(index == self.file, |row| row.bg(theme.list_active))
+                            .hover(|row| row.bg(theme.list_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| this.show_file(index, cx)))
+                            .child(
+                                div()
+                                    .w(rems(1.))
+                                    .flex_none()
+                                    .font_semibold()
+                                    .text_color(color)
+                                    .child(letter),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(name))
+                                    .when(!folder.is_empty(), |file| {
+                                        file.child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(folder),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .text_color(theme.success)
+                                            .child(format!("+{}", file.added)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(theme.danger)
+                                            .child(format!("−{}", file.taken)),
+                                    ),
+                            )
+                    }));
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div().flex_1().min_h_0().child(
+                                    Diff::new(&self.state)
+                                        .soft_wrap(true)
+                                        .annotations(annotations)
+                                        .decorations(decorations)
+                                        .render_annotation(move |annotation, _, cx| {
+                                            match shown.get(annotation.id()) {
+                                                Some(Mark::Note(shown)) => thread(
+                                                    shown,
+                                                    current.as_ref() == Some(annotation.id()),
+                                                    view.clone(),
+                                                    cx,
+                                                ),
+                                                Some(Mark::Comments(said)) => forge_thread(
+                                                    annotation.id().clone(),
+                                                    said,
+                                                    current.as_ref() == Some(annotation.id()),
+                                                    shown.clone(),
+                                                    view.clone(),
+                                                    cx,
+                                                ),
+                                                Some(Mark::House(note, _)) => house_thread(
+                                                    note,
+                                                    current.as_ref() == Some(annotation.id()),
+                                                    cx,
+                                                ),
+                                                None => Empty.into_any_element(),
+                                            }
+                                        })
+                                        .on_add_annotation(move |range, window, cx| {
+                                            let _ = adding.update(cx, |this, cx| {
+                                                this.compose_on(range, window, cx)
+                                            });
+                                        })
+                                        .size_full(),
+                                ),
+                            )
+                            .children(composer),
+                    )
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .id("changes")
+            // Its keys act on notes; the lists' own keys reach it through the view.
+            .key_context("Changes")
+            .debug_selector(|| "changes".into())
+            .size_full()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .bg(theme.background)
+            .overflow_hidden()
+            .child(heading)
+            .child(body)
+    }
+}

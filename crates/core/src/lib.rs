@@ -1,17 +1,22 @@
 //! What Red Pen does, free of UI, so tests reach it without a window: pull requests, and the lists they go in.
 
+pub mod agent;
 pub mod crash;
 pub mod database;
 mod files;
 pub mod hooks;
+pub mod house;
 mod links;
 pub mod lists;
 mod locale;
+pub mod notes;
 pub mod pull;
 pub mod seen;
 mod settings;
 mod state;
+pub mod transcript;
 
+pub use agent::{AgentKind, Briefing, Heard, Session};
 pub use files::{move_files, write_atomically};
 pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
 pub use links::{link_target, path_from_file_url, repo_to_follow};

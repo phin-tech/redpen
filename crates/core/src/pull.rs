@@ -403,7 +403,14 @@ pub enum CommentKind {
     /// A review, with its verdict.
     Review(Verdict),
     /// A comment on a line of a file, as part of a review.
-    Inline { path: String, line: Option<u32> },
+    Inline {
+        path: String,
+        line: Option<u32>,
+        /// The line commented on as the diff showed it, with its `+`, `-` or space first, which finds it again after
+        /// new commits move it; empty when the Forge didn't say.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        code: String,
+    },
 }
 
 /// Everything said on a pull request, oldest first.

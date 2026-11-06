@@ -1,0 +1,68 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 3e2a2d5..6498122 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -5,4 +5,5 @@ edition = "2024"
+ 
+ [dependencies]
+ serde = { version = "1", features = ["derive"] }
++tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+ tracing = "0.1"
+diff --git a/docs/pool.md b/docs/pool.md
+new file mode 100644
+index 0000000..ec7f71e
+--- /dev/null
++++ b/docs/pool.md
+@@ -0,0 +1,5 @@
++# The worker pool
++
++TITLE. Each worker is a task on the tokio runtime, so a slow job
++no longer holds a thread, and a lease that runs out is given back after
++30 seconds rather than when the process ends.
+diff --git a/src/pool.rs b/src/pool.rs
+index 16a1c07..71f0b9f 100644
+--- a/src/pool.rs
++++ b/src/pool.rs
+@@ -1,28 +1,31 @@
+-use std::sync::mpsc;
+-use std::thread;
++use std::time::Duration;
++
++use tokio::sync::mpsc;
++use tokio::task::JoinSet;
+ 
+ use crate::job::Job;
+ use crate::lease::Queue;
+ 
+-/// A fixed set of threads, each taking jobs from the queue in turn.
++/// Workers on the tokio runtime, each taking jobs from the queue in turn.
+ pub struct Pool {
+-    workers: Vec<thread::JoinHandle<()>>,
++    workers: JoinSet<()>,
+     sender: mpsc::Sender<Job>,
+ }
+ 
+ impl Pool {
+     pub fn new(size: usize, queue: Queue) -> Pool {
+-        let (sender, receiver) = mpsc::channel();
+-        let workers = (0..size)
+-            .map(|_| thread::spawn(move || run(receiver.clone(), queue.clone())))
+-            .collect();
++        let (sender, receiver) = mpsc::channel(size * 4);
++        let mut workers = JoinSet::new();
++        for _ in 0..size {
++            workers.spawn(run(receiver.clone(), queue.clone()));
++        }
+         Pool { workers, sender }
+     }
+ }
+ 
+-fn run(jobs: mpsc::Receiver<Job>, queue: Queue) {
+-    while let Ok(job) = jobs.recv() {
+-        let lease = queue.lease(job.id).unwrap();
++async fn run(mut jobs: mpsc::Receiver<Job>, queue: Queue) {
++    while let Some(job) = jobs.recv().await {
++        let lease = queue.lease(Duration::from_secs(30)).await?;
+         job.run(lease);
+     }
+ }

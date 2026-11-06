@@ -1,6 +1,8 @@
 //! The GPUI front end. What the app does lives in `redpen_core`.
 
 mod about;
+mod agent;
+mod changes;
 mod commands;
 mod crash;
 mod database;
@@ -36,6 +38,14 @@ fn main() {
     // `"Red Pen" mcp`: the lists for agents, on stdin and stdout, with no window.
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         std::process::exit(mcp());
+    }
+    // `redpen queue`, `redpen diff owner/repo#1` and the rest: the same, as commands, for the Agent panel's agent.
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    // Only its own words, so whatever else the app is launched with still opens it.
+    if let Some(first) = words.first()
+        && redpen_mcp::COMMANDS.contains(&first.as_str())
+    {
+        std::process::exit(command(&words));
     }
     let _log = logging::init();
     crash::install();
@@ -89,18 +99,42 @@ fn main() {
     });
 }
 
-/// Serves Red Pen's lists to an agent from its database, until the agent hangs up.
-fn mcp() -> i32 {
+/// Red Pen's database, for the MCP server and the commands, or why it can't be opened, said on stderr.
+fn open_database() -> Option<redpen_core::database::Database> {
     let Some(path) = settings::file("data.sqlite") else {
         eprintln!("Red Pen: no home folder to find the data in");
-        return 1;
+        return None;
     };
-    let database = match redpen_core::database::Database::open(&path) {
-        Ok(database) => database,
+    match redpen_core::database::Database::open(&path) {
+        Ok(database) => Some(database),
         Err(error) => {
             eprintln!("Red Pen: {error}");
-            return 1;
+            None
         }
+    }
+}
+
+/// Answers one of `redpen_mcp`'s commands on stdout, or says why it couldn't on stderr.
+fn command(words: &[String]) -> i32 {
+    let Some(database) = open_database() else {
+        return 1;
+    };
+    match redpen_mcp::command(&database, words) {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(why) => {
+            eprintln!("{why}");
+            1
+        }
+    }
+}
+
+/// Serves Red Pen's lists to an agent from its database, until the agent hangs up.
+fn mcp() -> i32 {
+    let Some(database) = open_database() else {
+        return 1;
     };
     match redpen_mcp::serve(&database, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,

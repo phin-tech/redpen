@@ -43,6 +43,65 @@ fn api<'a>(account: &Account, token: &'a str) -> Api<'a> {
     }
 }
 
+/// A review as Forgejo's and Gitea's reviews API takes it, which puts each comment on one line: the last of its lines.
+pub(crate) fn review_json(pull: &Pull, review: &redpen_core::notes::Review) -> serde_json::Value {
+    let event = match review.verdict {
+        Verdict::Approved => "APPROVED",
+        Verdict::ChangesRequested => "REQUEST_CHANGES",
+        Verdict::Commented => "COMMENT",
+    };
+    let comments: Vec<serde_json::Value> = review
+        .comments
+        .iter()
+        .map(|comment| {
+            let line = comment.lines.end;
+            match comment.lines.side {
+                redpen_core::notes::Side::Old => serde_json::json!({
+                    "path": comment.path, "body": comment.body, "old_position": line, "new_position": 0,
+                }),
+                redpen_core::notes::Side::New => serde_json::json!({
+                    "path": comment.path, "body": comment.body, "new_position": line, "old_position": 0,
+                }),
+            }
+        })
+        .collect();
+    serde_json::json!({
+        "commit_id": pull.head,
+        "body": review.body,
+        "event": event,
+        "comments": comments,
+    })
+}
+
+/// What `pull` changes, which Forgejo and Gitea give as a file beside the pull request.
+pub fn diff(account: &Account, token: &str, pull: &Pull) -> anyhow::Result<String> {
+    let api = api(account, token);
+    let url = format!(
+        "{}/repos/{}/pulls/{}.diff",
+        api.base, pull.repo, pull.number
+    );
+    api.agent
+        .get(&url)
+        .header("Authorization", &format!("token {token}"))
+        .call()
+        .with_context(|| {
+            format!(
+                "{} didn't send the diff of {}#{}",
+                account.host, pull.repo, pull.number
+            )
+        })?
+        .body_mut()
+        .with_config()
+        .limit(crate::github::DIFF_LIMIT)
+        .read_to_string()
+        .with_context(|| {
+            format!(
+                "the diff of {}#{} didn't arrive whole",
+                pull.repo, pull.number
+            )
+        })
+}
+
 /// Replies, then each review and its comments on lines: a call for the replies, one for the reviews, and one for each
 /// review's comments.
 pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Result<Vec<Said>> {
@@ -95,6 +154,7 @@ pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Resu
                     kind: CommentKind::Inline {
                         path: line.path,
                         line: line.position.filter(|line| *line > 0),
+                        code: crate::github::commented_line(line.diff_hunk.as_deref()),
                     },
                 }
             }));
@@ -494,6 +554,8 @@ struct LineComment {
     #[serde(default)]
     path: String,
     position: Option<u32>,
+    #[serde(default)]
+    diff_hunk: Option<String>,
 }
 
 #[cfg(test)]

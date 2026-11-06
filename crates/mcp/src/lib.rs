@@ -1,13 +1,17 @@
-//! Red Pen's lists for agents: a Model Context Protocol server on stdin and stdout, reading what Red Pen keeps in
-//! its database. It reads only; it never asks a Forge itself, so its answers are as fresh as Red Pen's last
-//! refresh, and it works with Red Pen closed. `"Red Pen" mcp` runs it.
+//! Red Pen's lists for agents: a Model Context Protocol server on stdin and stdout, and the same tools as commands
+//! ([`command`]), reading what Red Pen keeps in its database. It only reads. Its answers are as fresh as Red Pen's
+//! last refresh, and it works with Red Pen closed, except for a pull request's diff, which isn't kept, so it asks
+//! the Forge for that. `"Red Pen" mcp` runs the server.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 
 use jiff::Timestamp;
 use redpen_core::database::Database;
-use redpen_core::{Change, CommentKind, Item, Lists, Narrow, Section, Verdict, mark_said};
+use redpen_core::notes::{Ink, Lines, NewNote, Side, code_at, lines_of};
+use redpen_core::{
+    Change, Comment, CommentKind, Item, Lists, Narrow, Pull, Section, Verdict, mark_said,
+};
 use serde_json::{Value, json};
 
 /// The protocol versions this server speaks, newest first.
@@ -129,10 +133,105 @@ fn tools() -> Value {
                 "required": ["pull"],
             },
         },
+        {
+            "name": "notes",
+            "description": "The notes on a pull request's changes, kept in Red Pen and private to the user: Findings \
+                (wrong: the code is broken or breaks a rule; consider: it could be better), plain notes, and House \
+                notes, which say what the team knows about the repository's code. Each with its id, the lines it's \
+                on, who wrote it, and its replies.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "pull": { "type": "string", "description": "owner/name#number, or its address." } },
+                "required": ["pull"],
+            },
+        },
+        {
+            "name": "add_note",
+            "description": "Writes a note on a pull request's changes, which the user sees on those lines in Red Pen's \
+                diff. Use wrong for a real problem, consider for an improvement, note for an explanation, house for \
+                lasting knowledge about the code that would help in any pull request touching it. Or reply to a note \
+                by its id. Kept in Red Pen; the forge never sees it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": "owner/name#number, or its address." },
+                    "path": { "type": "string", "description": "The file, as the diff names it." },
+                    "start": { "type": "integer", "description": "The first line, by the diff's numbering." },
+                    "end": { "type": "integer", "description": "The last line; the first if left out." },
+                    "side": {
+                        "type": "string",
+                        "enum": ["new", "old"],
+                        "description": "new for the lines as the pull request makes them (the default), old for removed lines.",
+                    },
+                    "ink": { "type": "string", "enum": ["wrong", "consider", "note", "house"] },
+                    "body": { "type": "string", "description": "The note, in Markdown. Short and specific." },
+                    "reply_to": { "type": "integer", "description": "A note's id, to answer it instead." },
+                },
+                "required": ["pull", "body"],
+            },
+        },
+        {
+            "name": "resolve_note",
+            "description": "Marks a note resolved, as when the code it's about has been fixed, or open again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "resolved": { "type": "boolean", "description": "false opens it again; true if left out." },
+                },
+                "required": ["id"],
+            },
+        },
+        {
+            "name": "diff",
+            "description": "What a pull request changes, as a unified diff, asked of the forge now. A long one lists \
+                its files with the lines each adds and takes away instead; ask again with `path` for those you want.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": {
+                        "type": "string",
+                        "description": "owner/name#number, or the pull request's address.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Only the files whose path contains this.",
+                    },
+                },
+                "required": ["pull"],
+            },
+        },
     ])
 }
 
 fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, String> {
+    match name {
+        "notes" => return notes_said(database, &find(database, arguments)?),
+        "add_note" => return add_note(database, arguments),
+        "resolve_note" => {
+            let id = arguments
+                .get("id")
+                .and_then(Value::as_i64)
+                .ok_or("Which note? Give its id.")?;
+            let resolved = arguments
+                .get("resolved")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            database
+                .note(id)
+                .map_err(|error| error.to_string())?
+                .ok_or(format!("There's no note #{id}."))?;
+            database
+                .resolve_note(id, resolved)
+                .map_err(|error| error.to_string())?;
+            return Ok(if resolved {
+                format!("Resolved #{id}.")
+            } else {
+                format!("Opened #{id} again.")
+            });
+        }
+        _ => {}
+    }
     let lists = lists(
         database,
         arguments.get("include_held").and_then(Value::as_bool) == Some(true),
@@ -171,8 +270,352 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
                 .ok_or_else(|| format!("Red Pen isn't tracking {wanted}."))?;
             Ok(detail(database, item))
         }
+        "diff" => {
+            let wanted = arguments.get("pull").and_then(Value::as_str).unwrap_or("");
+            let item = lists
+                .rows()
+                .find(|item| names(item, wanted))
+                .ok_or_else(|| format!("Red Pen isn't tracking {wanted}."))?;
+            let accounts = database.accounts().map_err(|error| error.to_string())?;
+            let account = accounts
+                .iter()
+                .find(|account| account.id == item.pull.account)
+                .ok_or_else(|| format!("{wanted}'s account is no longer signed in."))?;
+            let diff =
+                redpen_forges::diff(account, &item.pull).map_err(|error| format!("{error:#}"))?;
+            let path = arguments.get("path").and_then(Value::as_str);
+            Ok(diff_said(&diff, path, DIFF_MOST))
+        }
         _ => Err(format!("No tool called {name}.")),
     }
+}
+
+/// The longest diff given whole; past it, the files are listed instead, which keeps an agent's context for talking.
+const DIFF_MOST: usize = 60_000;
+
+/// `diff`, or only its files whose path contains `path`, whole if it's no longer than `most`, or else its files with
+/// the lines each adds and takes away.
+fn diff_said(diff: &str, path: Option<&str>, most: usize) -> String {
+    let files: Vec<&str> = diff
+        .split_inclusive('\n')
+        .fold(Vec::<(usize, usize)>::new(), |mut files, line| {
+            let at = files.last().map_or(0, |(_, end)| *end);
+            if line.starts_with("diff --git ") || files.is_empty() {
+                files.push((at, at + line.len()));
+            } else if let Some(last) = files.last_mut() {
+                last.1 += line.len();
+            }
+            files
+        })
+        .into_iter()
+        .map(|(start, end)| &diff[start..end])
+        .filter(|file| path.is_none_or(|path| header(file).contains(path)))
+        .collect();
+    if files.is_empty() {
+        return match path {
+            Some(path) => format!("No file in the diff has a path containing {path}."),
+            None => "The pull request changes nothing.".to_string(),
+        };
+    }
+    let whole: String = files.concat();
+    if whole.len() <= most {
+        return whole;
+    }
+    let mut text = format!(
+        "The diff is too long to give whole ({} files, {} characters). Ask for files by `path`:\n",
+        files.len(),
+        whole.len()
+    );
+    for file in files {
+        let added = file
+            .lines()
+            .filter(|line| line.starts_with('+') && !line.starts_with("+++"))
+            .count();
+        let taken = file
+            .lines()
+            .filter(|line| line.starts_with('-') && !line.starts_with("---"))
+            .count();
+        text.push_str(&format!("- {} (+{added} -{taken})\n", header(file)));
+    }
+    text.trim_end().to_string()
+}
+
+/// A file's path from its part of a diff: what follows ` b/` in its `diff --git` line.
+fn header(file: &str) -> &str {
+    let first = file.lines().next().unwrap_or("");
+    first.rsplit_once(" b/").map_or(first, |(_, path)| path)
+}
+
+/// The tools as commands, for an agent that can run a program but not reach an MCP server: `queue`, `mine`,
+/// `following` and `changed`, each with a filter of the words that follow, `show` and `diff` with a pull request,
+/// and `diff` with a path after it. The answer is what the tool says, or why it couldn't, for stderr.
+pub fn command(database: &Database, words: &[String]) -> Result<String, String> {
+    let rest = words.get(1..).unwrap_or_default().join(" ");
+    let (tool, arguments) = match words.first().map(String::as_str) {
+        Some("queue") => ("review_queue", json!({ "filter": rest })),
+        Some("mine") => ("your_pulls", json!({ "filter": rest })),
+        Some("following") => ("following", json!({ "filter": rest })),
+        Some("changed") => ("changed", json!({ "filter": rest })),
+        Some("show") => ("pull_request", json!({ "pull": words.get(1) })),
+        Some("diff") => (
+            "diff",
+            json!({ "pull": words.get(1), "path": words.get(2) }),
+        ),
+        Some("notes") => ("notes", json!({ "pull": words.get(1) })),
+        // `note owner/repo#1 path:12-14 wrong The words`, or `path` alone for the whole file.
+        Some("note") => {
+            let (path, lines) = words
+                .get(2)
+                .map(|at| {
+                    at.split_once(':')
+                        .map_or((at.as_str(), None), |(path, lines)| (path, Some(lines)))
+                })
+                .unwrap_or_default();
+            let (start, end) = lines
+                .map(|lines| {
+                    lines
+                        .split_once('-')
+                        .map_or((lines, lines), |(start, end)| (start, end))
+                })
+                .map(|(start, end)| (start.parse::<u64>().ok(), end.parse::<u64>().ok()))
+                .unwrap_or_default();
+            (
+                "add_note",
+                json!({
+                    "pull": words.get(1), "path": path, "start": start, "end": end,
+                    "ink": words.get(3), "body": words.get(4..).unwrap_or_default().join(" "),
+                }),
+            )
+        }
+        // `reply owner/repo#1 12 The words`.
+        Some("reply") => (
+            "add_note",
+            json!({
+                "pull": words.get(1),
+                "reply_to": words.get(2).and_then(|id| id.trim_start_matches('#').parse::<i64>().ok()),
+                "body": words.get(3..).unwrap_or_default().join(" "),
+            }),
+        ),
+        Some("resolve") => (
+            "resolve_note",
+            json!({ "id": words.get(1).and_then(|id| id.trim_start_matches('#').parse::<i64>().ok()) }),
+        ),
+        _ => return Err(USAGE.to_string()),
+    };
+    call(database, tool, &arguments)
+}
+
+/// The first words [`command`] knows.
+pub const COMMANDS: [&str; 12] = [
+    "queue",
+    "mine",
+    "following",
+    "changed",
+    "show",
+    "diff",
+    "notes",
+    "note",
+    "reply",
+    "resolve",
+    "help",
+    "--help",
+];
+
+/// What the commands are, for a word [`command`] doesn't know.
+pub const USAGE: &str = "Usage: redpen <command>
+  queue [filter]           the pull requests waiting on your review
+  mine [filter]            your own open pull requests
+  following [filter]       others in repositories you follow
+  changed [filter]         everything new since you last looked
+  show owner/repo#123      one pull request in full, with its conversation
+  diff owner/repo#123 [path]  what it changes, or only the files whose path contains path
+  notes owner/repo#123     the notes on its changes, and the repository's House notes
+  note owner/repo#123 path[:start[-end]] wrong|consider|note|house text
+                           writes a note on those lines of the diff, as it numbers them
+  reply owner/repo#123 id text   answers a note
+  resolve id               marks a note resolved
+  mcp                      the same, as an MCP server on stdin and stdout";
+
+/// The pull request `arguments` names in `pull`, snoozed or not.
+fn find(database: &Database, arguments: &Value) -> Result<Item, String> {
+    let wanted = arguments.get("pull").and_then(Value::as_str).unwrap_or("");
+    lists(database, true)?
+        .rows()
+        .find(|item| names(item, wanted))
+        .cloned()
+        .ok_or_else(|| format!("Red Pen isn't tracking {wanted}."))
+}
+
+/// Who's writing: the agent the Agent panel started, by the name it gave, or any other agent.
+fn writer() -> String {
+    std::env::var("REDPEN_AGENT")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "an agent".to_string())
+}
+
+fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
+    let body = arguments
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if body.is_empty() {
+        return Err("A note needs a body.".to_string());
+    }
+    let item = find(database, arguments)?;
+    let pull = &item.pull;
+    let reply_to = arguments.get("reply_to").and_then(Value::as_i64);
+    let ink = match arguments.get("ink").and_then(Value::as_str) {
+        Some(key) => Ink::from_key(key).ok_or(format!(
+            "No ink called {key}: wrong, consider, note or house."
+        ))?,
+        None => Ink::Note,
+    };
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if reply_to.is_none() && path.is_empty() {
+        return Err("Say which file the note is on, with path, or reply to a note.".to_string());
+    }
+    let side = match arguments.get("side").and_then(Value::as_str) {
+        Some("old") => Side::Old,
+        _ => Side::New,
+    };
+    let start = arguments
+        .get("start")
+        .and_then(Value::as_u64)
+        .map(|line| line as u32);
+    let end = arguments
+        .get("end")
+        .and_then(Value::as_u64)
+        .map(|line| line as u32);
+    let lines = start.map(|start| Lines {
+        side,
+        start,
+        end: end.unwrap_or(start).max(start),
+    });
+    // The code on those lines, which finds the note again after new commits.
+    let code = match (&lines, reply_to) {
+        (Some(lines), None) => {
+            let accounts = database.accounts().map_err(|error| error.to_string())?;
+            accounts
+                .iter()
+                .find(|account| account.id == pull.account)
+                .and_then(|account| redpen_forges::diff(account, pull).ok())
+                .map(|diff| code_at(&lines_of(&diff, &path, lines.side), lines.start, lines.end))
+                .unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    // What the link to it says, as the diff names the lines.
+    let place = match lines {
+        Some(lines) if lines.start == lines.end => format!("{path}:{}", lines.start),
+        Some(lines) => format!("{path}:{}-{}", lines.start, lines.end),
+        None if path.is_empty() => "the note".to_string(),
+        None => path.clone(),
+    };
+    let id = database
+        .add_note(&NewNote {
+            repo: pull.repo.clone(),
+            pull: (ink != Ink::House).then(|| pull.key()),
+            head: pull.head.clone(),
+            path,
+            lines,
+            code,
+            ink,
+            body: body.to_string(),
+            by: writer(),
+            reply_to,
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "Kept as #{id}. The user sees it in Red Pen's diff; link to it as [{place}]({link}).",
+        place = place,
+        link = redpen_core::notes::link(id),
+    ))
+}
+
+/// The notes on `item` and its repository's House notes, each with its replies under it.
+fn notes_said(database: &Database, item: &Item) -> Result<String, String> {
+    let notes = database
+        .notes(&item.pull.key(), &item.pull.repo)
+        .map_err(|error| error.to_string())?;
+    let files = house_files(database, &item.pull);
+    if notes.is_empty() && files.is_empty() {
+        return Ok("No notes yet.".to_string());
+    }
+    let mut text = String::new();
+    if !files.is_empty() {
+        text.push_str(&format!(
+            "House notes in {} (the team's, reviewed like code):\n",
+            redpen_core::house::FOLDER
+        ));
+        for note in &files {
+            let by = if note.by.is_empty() {
+                String::new()
+            } else {
+                format!(" · by {}", note.by)
+            };
+            text.push_str(&format!("- {} · on {}{by}\n", note.file, note.path));
+            if let Some(first) = note.code.lines().next() {
+                text.push_str(&format!("  on: {}\n", first.trim()));
+            }
+            for line in note.body.lines() {
+                text.push_str(&format!("  {line}\n"));
+            }
+        }
+        text.push('\n');
+    }
+    for note in notes.iter().filter(|note| note.reply_to.is_none()) {
+        let at = match note.lines {
+            Some(lines) if lines.start == lines.end => {
+                format!("{}:{} ({})", note.path, lines.start, lines.side.key())
+            }
+            Some(lines) => format!(
+                "{}:{}-{} ({})",
+                note.path,
+                lines.start,
+                lines.end,
+                lines.side.key()
+            ),
+            None => note.path.clone(),
+        };
+        let resolved = if note.resolved.is_some() {
+            " · resolved"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "#{} {} · {at} · by {}{resolved}\n",
+            note.id,
+            note.ink.key(),
+            note.by
+        ));
+        if let Some(first) = note
+            .code
+            .lines()
+            .next()
+            .filter(|line| !line.trim().is_empty())
+        {
+            text.push_str(&format!("  on: {}\n", first.trim()));
+        }
+        for line in note.body.lines() {
+            text.push_str(&format!("  {line}\n"));
+        }
+        for reply in notes.iter().filter(|reply| reply.reply_to == Some(note.id)) {
+            text.push_str(&format!(
+                "  ↳ #{} {}: {}\n",
+                reply.id,
+                reply.by,
+                reply.body.replace('\n', " ")
+            ));
+        }
+        text.push('\n');
+    }
+    Ok(text.trim_end().to_string())
 }
 
 /// Every Account's pull requests as Red Pen last fetched them, in their lists, with what's changed on each.
@@ -301,27 +744,55 @@ fn detail(database: &Database, item: &Item) -> String {
     } else {
         pull.body.trim()
     });
-    match database.conversation(&pull.key(), pull.activity) {
-        Ok(Some(comments)) => {
+    match said_on(database, pull) {
+        Some(comments) => {
             text.push_str(&format!("\n\n## Conversation ({})\n", comments.len()));
             for comment in comments {
                 let what = match &comment.kind {
                     CommentKind::Reply => String::new(),
                     CommentKind::Review(verdict_given) => format!(" ({})", verdict(*verdict_given)),
-                    CommentKind::Inline { path, line } => match line {
+                    CommentKind::Inline { path, line, .. } => match line {
                         Some(line) => format!(" (on {path}:{line})"),
                         None => format!(" (on {path})"),
                     },
                 };
                 let bot = if comment.bot { " [bot]" } else { "" };
-                text.push_str(&format!("\n**{}{bot}**{what}, {}:\n{}\n", comment.author, comment.at, comment.body.trim()));
+                text.push_str(&format!(
+                    "\n**{}{bot}**{what}, {}:\n{}\n",
+                    comment.author,
+                    comment.at,
+                    comment.body.trim()
+                ));
             }
         }
-        _ => text.push_str(
-            "\n\n(Red Pen hasn't fetched the conversation since the last activity; preview it in Red Pen to.)",
-        ),
+        None => text.push_str("\n\n(The conversation couldn't be fetched from the forge.)"),
     }
     text
+}
+
+/// The House note files in `pull`'s repository at its head commit; none if they can't be read.
+fn house_files(database: &Database, pull: &Pull) -> Vec<redpen_core::house::HouseNote> {
+    let Ok(accounts) = database.accounts() else {
+        return vec![];
+    };
+    accounts
+        .iter()
+        .find(|account| account.id == pull.account)
+        .and_then(|account| redpen_forges::house_notes(account, pull).ok())
+        .unwrap_or_default()
+}
+
+/// What's been said on `pull`: as Red Pen last fetched it, if nothing's happened since, or else from the Forge, kept
+/// for Red Pen too.
+fn said_on(database: &Database, pull: &Pull) -> Option<Vec<Comment>> {
+    if let Ok(Some(comments)) = database.conversation(&pull.key(), pull.activity) {
+        return Some(comments);
+    }
+    let accounts = database.accounts().ok()?;
+    let account = accounts.iter().find(|account| account.id == pull.account)?;
+    let comments = redpen_forges::conversation(account, pull).ok()?;
+    let _ = database.cache_conversation(&pull.key(), pull.activity, &comments);
+    Some(comments)
 }
 
 fn verdict(verdict: Verdict) -> &'static str {
@@ -338,7 +809,7 @@ mod tests {
     use redpen_core::{Checks, Forge, Pull, Reviewer, TokenSource};
     use serde_json::{Value, json};
 
-    use super::{answer, serve};
+    use super::{USAGE, answer, command, diff_said, serve};
 
     fn pull(number: u64, author: &str) -> Pull {
         let at = "2026-11-04T09:00:00Z".parse().unwrap();
@@ -382,8 +853,9 @@ mod tests {
 
     fn database() -> Database {
         let database = Database::in_memory().unwrap();
+        // A host that can't exist, with no token kept for it, so what would ask the Forge fails at once, offline.
         let id = database
-            .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
+            .add_account(Forge::GitHub, "forge.invalid", "me", TokenSource::Keychain)
             .unwrap();
         assert_eq!(id, 1);
         database
@@ -437,8 +909,134 @@ mod tests {
                 "your_pulls",
                 "following",
                 "changed",
-                "pull_request"
+                "pull_request",
+                "notes",
+                "add_note",
+                "resolve_note",
+                "diff"
             ]
+        );
+    }
+
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,2 +1,2 @@
+-fn old() {}
++fn new() {}
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ # Red Pen
++More.
+";
+
+    #[test]
+    fn a_short_diff_is_given_whole_or_one_files_part_of_it() {
+        assert_eq!(diff_said(DIFF, None, 10_000), DIFF);
+        insta::assert_snapshot!(diff_said(DIFF, Some("README"), 10_000), @"
+        diff --git a/README.md b/README.md
+        --- a/README.md
+        +++ b/README.md
+        @@ -1 +1,2 @@
+         # Red Pen
+        +More.
+        ");
+        assert_eq!(
+            diff_said(DIFF, Some("nowhere"), 10_000),
+            "No file in the diff has a path containing nowhere."
+        );
+    }
+
+    #[test]
+    fn a_long_diff_lists_its_files_and_what_each_changes() {
+        insta::assert_snapshot!(diff_said(DIFF, None, 100), @"
+        The diff is too long to give whole (2 files, 212 characters). Ask for files by `path`:
+        - src/lib.rs (+1 -1)
+        - README.md (+1 -0)
+        ");
+    }
+
+    #[test]
+    fn an_agent_writes_notes_and_replies_and_reads_them_back_with_the_house_notes() {
+        let database = database();
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        // On a whole file, which needs no diff.
+        assert_eq!(
+            command(
+                &database,
+                &words("note acme/api#1 src/pool.rs wrong The lease is never given back.")
+            ),
+            Ok(
+                "Kept as #1. The user sees it in Red Pen's diff; link to it as [src/pool.rs](redpen:note/1)."
+                    .to_string()
+            )
+        );
+        command(
+            &database,
+            &words("note acme/api#2 README.md house Every lease goes through the pool."),
+        )
+        .unwrap();
+        command(
+            &database,
+            &words("reply acme/api#1 #1 Fixed in the next commit."),
+        )
+        .unwrap();
+        command(&database, &words("resolve 1")).unwrap();
+        insta::assert_snapshot!(command(&database, &words("notes acme/api#1")).unwrap(), @"
+        #1 wrong · src/pool.rs · by an agent · resolved
+          The lease is never given back.
+          ↳ #3 an agent: Fixed in the next commit.
+
+        #2 house · README.md · by an agent
+          Every lease goes through the pool.
+        ");
+        assert_eq!(
+            command(&database, &words("note acme/api#1 src/pool.rs purple Hmm")),
+            Err("No ink called purple: wrong, consider, note or house.".to_string())
+        );
+    }
+
+    #[test]
+    fn every_command_the_usage_names_is_one_the_app_runs() {
+        // A command's line is indented two spaces; the lines that carry on its description, more.
+        for line in USAGE
+            .lines()
+            .skip(1)
+            .filter(|line| !line.starts_with("   "))
+        {
+            let word = line.split_whitespace().next().unwrap();
+            // `mcp` the app runs before it looks at these.
+            if word == "mcp" {
+                continue;
+            }
+            assert!(
+                super::COMMANDS.contains(&word),
+                "{word} would open the app instead"
+            );
+        }
+    }
+
+    #[test]
+    fn the_commands_answer_as_the_tools_do() {
+        let database = database();
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            command(&database, &words("queue")),
+            Ok(call(&database, "review_queue", json!({})))
+        );
+        assert_eq!(
+            command(&database, &words("show acme/api#1")),
+            Ok(call(
+                &database,
+                "pull_request",
+                json!({ "pull": "acme/api#1" })
+            ))
+        );
+        assert_eq!(
+            command(&database, &words("unknown")),
+            Err(USAGE.to_string())
         );
     }
 

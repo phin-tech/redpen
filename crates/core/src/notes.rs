@@ -1,0 +1,447 @@
+//! Notes on a pull request's changes: Findings, which need deciding, your own notes, and House notes, which say what
+//! the team knows about some code in any pull request that touches it. Kept in Red Pen; the Forge never sees them.
+//! An Agent can read them, add its own and reply.
+//!
+//! A note keeps the lines it was written on and the code on them. The code is what it's about: when new commits move
+//! the lines, it's found again by its code, and when the code is gone, the note says it's out of date rather than
+//! pointing at the wrong lines. House notes are found by their code alone, in whichever pull request shows it.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// What a note is, which says its colour: the design's inks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ink {
+    /// A Finding: the code is broken or breaks a rule. Red.
+    Wrong,
+    /// A Finding: it could be better. A lighter red.
+    Consider,
+    /// A note of your own, or an explanation that asks nothing. Pencil.
+    Note,
+    /// What the team knows about this code, whichever pull request changes it. Blue.
+    House,
+}
+
+impl Ink {
+    pub const ALL: [Ink; 4] = [Ink::Wrong, Ink::Consider, Ink::Note, Ink::House];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Ink::Wrong => "wrong",
+            Ink::Consider => "consider",
+            Ink::Note => "note",
+            Ink::House => "house",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Ink> {
+        Ink::ALL.into_iter().find(|ink| ink.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Ink::Wrong => "Wrong",
+            Ink::Consider => "Consider",
+            Ink::Note => "Note",
+            Ink::House => "House note",
+        }
+    }
+}
+
+/// Which side of a diff lines are on: as they were, or as the pull request makes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Old,
+    New,
+}
+
+impl Side {
+    pub fn key(self) -> &'static str {
+        match self {
+            Side::Old => "old",
+            Side::New => "new",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Side> {
+        match key {
+            "old" => Some(Side::Old),
+            "new" => Some(Side::New),
+            _ => None,
+        }
+    }
+}
+
+/// The lines a note is on, one-based and inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lines {
+    pub side: Side,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// A note, as kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub id: i64,
+    /// `owner/name`.
+    pub repo: String,
+    /// The pull request, by `Pull::key`; none for a House note, which belongs to the repository's code.
+    pub pull: Option<String>,
+    /// The pull request's head commit when it was written.
+    pub head: String,
+    pub path: String,
+    /// The lines, or none for a note on the whole file.
+    pub lines: Option<Lines>,
+    /// The code on those lines when it was written, which is what finds them again.
+    pub code: String,
+    pub ink: Ink,
+    pub body: String,
+    /// Who wrote it: "you", or the agent's name.
+    pub by: String,
+    pub at: Timestamp,
+    /// The note this answers, which it's shown under.
+    pub reply_to: Option<i64>,
+    /// When it was resolved or dismissed, after which it's shown faded.
+    pub resolved: Option<Timestamp>,
+    /// Waiting to go in your next review on the Forge.
+    pub promoted: bool,
+    /// The review on the Forge it went in, once it has.
+    pub posted: Option<String>,
+}
+
+/// A note to keep, before it has an id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewNote {
+    pub repo: String,
+    pub pull: Option<String>,
+    pub head: String,
+    pub path: String,
+    pub lines: Option<Lines>,
+    pub code: String,
+    pub ink: Ink,
+    pub body: String,
+    pub by: String,
+    pub reply_to: Option<i64>,
+}
+
+/// The side and code of a review comment's line, from what [`crate::CommentKind::Inline`] keeps of it.
+pub fn commented(code: &str) -> (Side, &str) {
+    match code.split_at(code.len().min(1)) {
+        ("-", text) => (Side::Old, text),
+        ("+" | " ", text) => (Side::New, text),
+        _ => (Side::New, code),
+    }
+}
+
+/// A review to post on the Forge, as you: what it says, its verdict, and comments on lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub body: String,
+    pub verdict: crate::Verdict,
+    pub comments: Vec<LineComment>,
+}
+
+/// A comment in a [`Review`], on `lines` of `path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineComment {
+    pub path: String,
+    pub lines: Lines,
+    pub body: String,
+}
+
+/// The review promoted notes make: each placed on its lines as a comment, and those that aren't on lines the diff
+/// shows, on a whole file or whose code has gone, said in the review's own words after `summary`, since the Forge only
+/// takes comments on lines it shows.
+pub fn review(summary: &str, verdict: crate::Verdict, notes: &[(Note, Option<Lines>)]) -> Review {
+    let mut body = summary.trim().to_string();
+    let mut comments = vec![];
+    for (note, lines) in notes {
+        match lines {
+            Some(lines) => comments.push(LineComment {
+                path: note.path.clone(),
+                lines: *lines,
+                body: note.body.clone(),
+            }),
+            None => {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str(&format!("**{}**: {}", note.path, note.body.trim()));
+            }
+        }
+    }
+    Review {
+        body,
+        verdict,
+        comments,
+    }
+}
+
+/// A link to note `id`, for an Agent to put in what it says: clicking it in the Agent panel shows the note in the diff.
+pub fn link(id: i64) -> String {
+    format!("redpen:note/{id}")
+}
+
+/// The note a [`link`] is to.
+pub fn linked(url: &str) -> Option<i64> {
+    url.strip_prefix("redpen:note/")?.parse().ok()
+}
+
+/// One file's lines on one side of a unified diff, by number, as far as the diff shows them.
+pub fn lines_of(diff: &str, path: &str, side: Side) -> Vec<(u32, String)> {
+    let mut lines = vec![];
+    let mut inside = false;
+    let (mut old, mut new) = (0u32, 0u32);
+    for line in diff.lines() {
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            inside = header.rsplit_once(" b/").is_some_and(|(_, b)| b == path)
+                || header
+                    .split_once(" b/")
+                    .is_some_and(|(a, _)| a.trim_start_matches("a/") == path);
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            // `@@ -old,count +new,count @@`.
+            let mut numbers = hunk.split(' ').take(2).map(|part| {
+                part[1..]
+                    .split(',')
+                    .next()
+                    .and_then(|start| start.parse::<u32>().ok())
+                    .unwrap_or(1)
+            });
+            old = numbers.next().unwrap_or(1);
+            new = numbers.next().unwrap_or(1);
+            continue;
+        }
+        if line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with('\\') {
+            continue;
+        }
+        let (mark, text) = line.split_at(line.len().min(1));
+        match (mark, side) {
+            (" ", Side::Old) => lines.push((old, text.to_string())),
+            (" ", Side::New) => lines.push((new, text.to_string())),
+            ("-", Side::Old) => lines.push((old, text.to_string())),
+            ("+", Side::New) => lines.push((new, text.to_string())),
+            _ => {}
+        }
+        match mark {
+            " " => {
+                old += 1;
+                new += 1;
+            }
+            "-" => old += 1,
+            "+" => new += 1,
+            _ => {}
+        }
+    }
+    lines
+}
+
+/// The code on `start..=end` of `lines`, a line each, as a note keeps it.
+pub fn code_at(lines: &[(u32, String)], start: u32, end: u32) -> String {
+    lines
+        .iter()
+        .filter(|(number, _)| (start..=end).contains(number))
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Where `note` is in `lines` now: the lines it was written on if its code is still there, or else wherever its code
+/// has moved to, or none if its code is gone. Whitespace at either end of a line doesn't count, so reindenting doesn't
+/// lose a note.
+pub fn place(note: &Note, lines: &[(u32, String)]) -> Option<Lines> {
+    let side = note.lines.map_or(Side::New, |lines| lines.side);
+    find(&note.code, note.lines, side, lines)
+}
+
+/// Where `code` is in `lines`, nearest to where it was, `near`; `near` itself if there's no code to look for.
+pub fn find(code: &str, near: Option<Lines>, side: Side, lines: &[(u32, String)]) -> Option<Lines> {
+    let wanted: Vec<&str> = code.lines().map(str::trim).collect();
+    if wanted.iter().all(|line| line.is_empty()) {
+        return near;
+    }
+    let matches_at = |index: usize| {
+        wanted.iter().enumerate().all(|(offset, want)| {
+            lines
+                .get(index + offset)
+                .is_some_and(|(_, text)| text.trim() == *want)
+        })
+    };
+    let found: Vec<usize> = (0..lines.len())
+        .filter(|index| matches_at(*index))
+        .collect();
+    // Where it was, if it's still there; else the nearest place it's moved to.
+    let was = near.map_or(0, |lines| lines.start);
+    let index = found
+        .iter()
+        .min_by_key(|index| lines[**index].0.abs_diff(was))?;
+    let start = lines[*index].0;
+    let end = lines[*index + wanted.len() - 1].0;
+    Some(Lines { side, start, end })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Ink, Lines, Note, Side, code_at, commented, find, lines_of, link, linked, place, review,
+    };
+
+    const DIFF: &str = "diff --git a/src/pool.rs b/src/pool.rs
+index 1..2 100644
+--- a/src/pool.rs
++++ b/src/pool.rs
+@@ -1,4 +1,5 @@
+-use std::thread;
++use tokio::task::JoinSet;
++
+ pub struct Pool {
+     workers: Vec<Worker>,
+ }
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ # Pool
++More.
+";
+
+    fn note(code: &str, start: u32, end: u32) -> Note {
+        Note {
+            id: 1,
+            repo: "acme/pool".into(),
+            pull: Some("k".into()),
+            head: "h".into(),
+            path: "src/pool.rs".into(),
+            lines: Some(Lines {
+                side: Side::New,
+                start,
+                end,
+            }),
+            code: code.into(),
+            ink: Ink::Wrong,
+            body: "b".into(),
+            by: "you".into(),
+            at: "2026-11-06T09:00:00Z".parse().unwrap(),
+            reply_to: None,
+            resolved: None,
+            promoted: false,
+            posted: None,
+        }
+    }
+
+    #[test]
+    fn a_files_lines_are_read_from_either_side_of_its_diff() {
+        let new = lines_of(DIFF, "src/pool.rs", Side::New);
+        assert_eq!(
+            new.iter()
+                .map(|(n, t)| format!("{n} {t}"))
+                .collect::<Vec<_>>(),
+            [
+                "1 use tokio::task::JoinSet;",
+                "2 ",
+                "3 pub struct Pool {",
+                "4     workers: Vec<Worker>,",
+                "5 }"
+            ]
+        );
+        let old = lines_of(DIFF, "src/pool.rs", Side::Old);
+        assert_eq!(old[0], (1, "use std::thread;".to_string()));
+        assert_eq!(old[1], (2, "pub struct Pool {".to_string()));
+        assert_eq!(lines_of(DIFF, "README.md", Side::New).len(), 2);
+        assert_eq!(
+            code_at(&new, 3, 4),
+            "pub struct Pool {\n    workers: Vec<Worker>,"
+        );
+    }
+
+    #[test]
+    fn a_note_stays_on_its_lines_follows_its_code_and_is_lost_when_its_code_goes() {
+        let new = lines_of(DIFF, "src/pool.rs", Side::New);
+        let here = Lines {
+            side: Side::New,
+            start: 3,
+            end: 4,
+        };
+        assert_eq!(
+            place(
+                &note("pub struct Pool {\n    workers: Vec<Worker>,", 3, 4),
+                &new
+            ),
+            Some(here)
+        );
+        // Written two lines higher, before a commit added two lines above it, and reindented since.
+        assert_eq!(
+            place(
+                &note("  pub struct Pool {\n workers: Vec<Worker>,", 1, 2),
+                &new
+            ),
+            Some(here)
+        );
+        assert_eq!(place(&note("fn gone() {}", 3, 3), &new), None);
+    }
+
+    #[test]
+    fn a_link_to_a_note_is_read_back_as_its_id() {
+        assert_eq!(link(12), "redpen:note/12");
+        assert_eq!(linked(&link(12)), Some(12));
+        assert_eq!(linked("redpen:settings"), None);
+        assert_eq!(linked("https://example.com/note/12"), None);
+    }
+
+    #[test]
+    fn a_review_comment_is_found_by_its_line_of_the_diff_on_its_side() {
+        let new = lines_of(DIFF, "src/pool.rs", Side::New);
+        let (side, code) = commented("+use tokio::task::JoinSet;");
+        assert_eq!(side, Side::New);
+        // The Forge said line 9, before a commit moved it up.
+        let near = Some(Lines {
+            side,
+            start: 9,
+            end: 9,
+        });
+        assert_eq!(
+            find(code, near, side, &new),
+            Some(Lines {
+                side,
+                start: 1,
+                end: 1
+            })
+        );
+        assert_eq!(
+            commented("-use std::thread;"),
+            (Side::Old, "use std::thread;")
+        );
+        // With no code kept, the line the Forge said.
+        assert_eq!(find("", near, side, &new), near);
+    }
+
+    #[test]
+    fn promoted_notes_on_lines_become_comments_and_the_rest_join_the_summary() {
+        let on = Lines {
+            side: Side::New,
+            start: 3,
+            end: 4,
+        };
+        let made = review(
+            "Two things before this merges.",
+            crate::Verdict::ChangesRequested,
+            &[
+                (note("pub struct Pool {", 3, 4), Some(on)),
+                (note("fn gone() {}", 9, 9), None),
+            ],
+        );
+        assert_eq!(made.comments.len(), 1);
+        assert_eq!(made.comments[0].lines, on);
+        assert_eq!(
+            made.body,
+            "Two things before this merges.\n\n**src/pool.rs**: b"
+        );
+    }
+}

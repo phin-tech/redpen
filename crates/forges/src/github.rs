@@ -217,7 +217,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: 50) {
         nodes {
           author { __typename login } state body submittedAt
-          comments(first: 30) { nodes { author { __typename login } body createdAt path line originalLine } }
+          comments(first: 30) { nodes { author { __typename login } body createdAt path line originalLine diffHunk } }
         }
       }
     }
@@ -283,6 +283,8 @@ struct LineComment {
     path: String,
     line: Option<u32>,
     original_line: Option<u32>,
+    #[serde(default)]
+    diff_hunk: Option<String>,
 }
 
 impl ConversationData {
@@ -333,6 +335,7 @@ impl ConversationData {
                 kind: CommentKind::Inline {
                     path: comment.path,
                     line: comment.line.or(comment.original_line),
+                    code: commented_line(comment.diff_hunk.as_deref()),
                 },
             }));
         }
@@ -340,14 +343,92 @@ impl ConversationData {
     }
 }
 
-/// Gives each pull request in a stack GitHub keeps (made with `gh stack`) that stack: one call for each repository
-/// with a pull request here. A repository without stacked pull requests answers 404, which is no stacks.
-fn attach_stacks(host: &str, token: &str, pulls: &mut [Pull]) {
-    let api = if host == "github.com" {
+/// The line a review comment is on: the last of the diff it quotes, which ends there.
+pub(crate) fn commented_line(hunk: Option<&str>) -> String {
+    hunk.and_then(|hunk| hunk.lines().last())
+        .filter(|line| !line.starts_with("@@"))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// GitHub's REST API on `host`: its own address on github.com, and under `/api/v3` on GitHub Enterprise.
+pub(crate) fn rest(host: &str) -> String {
+    if host == "github.com" {
         "https://api.github.com".to_string()
     } else {
         format!("https://{host}/api/v3")
+    }
+}
+
+/// A review as GitHub's reviews API takes it: each comment on its last line, with the first when it covers several.
+pub(crate) fn review_json(pull: &Pull, review: &redpen_core::notes::Review) -> serde_json::Value {
+    let event = match review.verdict {
+        Verdict::Approved => "APPROVE",
+        Verdict::ChangesRequested => "REQUEST_CHANGES",
+        Verdict::Commented => "COMMENT",
     };
+    let comments: Vec<serde_json::Value> = review
+        .comments
+        .iter()
+        .map(|comment| {
+            let side = match comment.lines.side {
+                redpen_core::notes::Side::Old => "LEFT",
+                redpen_core::notes::Side::New => "RIGHT",
+            };
+            let mut json = serde_json::json!({
+                "path": comment.path,
+                "body": comment.body,
+                "line": comment.lines.end,
+                "side": side,
+            });
+            if comment.lines.start < comment.lines.end {
+                json["start_line"] = comment.lines.start.into();
+                json["start_side"] = side.into();
+            }
+            json
+        })
+        .collect();
+    serde_json::json!({
+        "commit_id": pull.head,
+        "body": review.body,
+        "event": event,
+        "comments": comments,
+    })
+}
+
+/// What `pull` changes: the pull request asked for as a diff, which GitHub answers in one call.
+pub fn diff(host: &str, token: &str, pull: &Pull) -> anyhow::Result<String> {
+    let url = format!("{}/repos/{}/pulls/{}", rest(host), pull.repo, pull.number);
+    agent()
+        .get(&url)
+        .header("Authorization", &format!("bearer {token}"))
+        .header("Accept", "application/vnd.github.diff")
+        .call()
+        .with_context(|| {
+            format!(
+                "{host} didn't send the diff of {}#{}",
+                pull.repo, pull.number
+            )
+        })?
+        .body_mut()
+        .with_config()
+        .limit(DIFF_LIMIT)
+        .read_to_string()
+        .with_context(|| {
+            format!(
+                "the diff of {}#{} didn't arrive whole",
+                pull.repo, pull.number
+            )
+        })
+}
+
+/// The most of a diff that's read, well past any an agent could take in at once.
+pub const DIFF_LIMIT: u64 = 50 * 1024 * 1024;
+
+/// Gives each pull request in a stack GitHub keeps (made with `gh stack`) that stack: one call for each repository
+/// with a pull request here. A repository without stacked pull requests answers 404, which is no stacks.
+fn attach_stacks(host: &str, token: &str, pulls: &mut [Pull]) {
+    let api = rest(host);
     let agent = agent();
     let mut repos: Vec<String> = pulls.iter().map(|pull| pull.repo.clone()).collect();
     repos.sort();
@@ -772,6 +853,77 @@ mod tests {
     use super::Data;
 
     #[test]
+    fn a_review_goes_to_github_with_each_comment_on_its_lines_and_side() {
+        use redpen_core::notes::{LineComment, Lines, Review, Side};
+        let at = "2026-11-04T09:00:00Z".parse().unwrap();
+        let pull = redpen_core::Pull {
+            account: 1,
+            viewer: "me".to_string(),
+            repo: "acme/api".to_string(),
+            number: 12,
+            title: "Pool".to_string(),
+            body: String::new(),
+            branch: "pool".to_string(),
+            base: "main".to_string(),
+            url: "https://github.com/acme/api/pull/12".to_string(),
+            author: "ana".to_string(),
+            draft: false,
+            opened: at,
+            activity: at,
+            head: "abc123".to_string(),
+            last_commit_at: None,
+            last_reply: None,
+            requested: vec![],
+            reviews: vec![],
+            checks: Checks::Passing,
+            conflicts: false,
+            followed: false,
+            labels: vec![],
+            topics: vec![],
+            comments: 0,
+            bot: false,
+            github_stack: None,
+        };
+        let review = Review {
+            body: "Two things.".to_string(),
+            verdict: Verdict::ChangesRequested,
+            comments: vec![
+                LineComment {
+                    path: "src/pool.rs".to_string(),
+                    lines: Lines {
+                        side: Side::New,
+                        start: 17,
+                        end: 17,
+                    },
+                    body: "Why 4?".to_string(),
+                },
+                LineComment {
+                    path: "src/pool.rs".to_string(),
+                    lines: Lines {
+                        side: Side::Old,
+                        start: 3,
+                        end: 5,
+                    },
+                    body: "This went.".to_string(),
+                },
+            ],
+        };
+        assert_eq!(
+            super::review_json(&pull, &review),
+            serde_json::json!({
+                "commit_id": "abc123",
+                "body": "Two things.",
+                "event": "REQUEST_CHANGES",
+                "comments": [
+                    {"path": "src/pool.rs", "body": "Why 4?", "line": 17, "side": "RIGHT"},
+                    {"path": "src/pool.rs", "body": "This went.", "line": 5, "side": "LEFT",
+                     "start_line": 3, "start_side": "LEFT"},
+                ],
+            })
+        );
+    }
+
+    #[test]
     fn a_conversation_takes_in_replies_reviews_and_lines() {
         let data: super::ConversationData = serde_json::from_str(
             r#"{"repository": {"pullRequest": {
@@ -779,7 +931,8 @@ mod tests {
                 "reviews": {"nodes": [
                     {"author": {"login": "bo"}, "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-11-04T10:00:00Z",
                      "comments": {"nodes": [{"author": {"login": "bo"}, "body": "Off by one", "createdAt": "2026-11-04T10:00:00Z",
-                                             "path": "src/lib.rs", "line": null, "originalLine": 42}]}},
+                                             "path": "src/lib.rs", "line": null, "originalLine": 42,
+                                             "diffHunk": "@@ -40,3 +40,3 @@\n fn a() {}\n-let i = 0;\n+let i = 1;"}]}},
                     {"author": {"login": "cy"}, "state": "COMMENTED", "body": "", "submittedAt": "2026-11-04T11:00:00Z",
                      "comments": {"nodes": []}}
                 ]}
@@ -797,7 +950,8 @@ mod tests {
                 CommentKind::Review(Verdict::ChangesRequested),
                 CommentKind::Inline {
                     path: "src/lib.rs".to_string(),
-                    line: Some(42)
+                    line: Some(42),
+                    code: "+let i = 1;".to_string(),
                 },
                 CommentKind::Reply,
             ]

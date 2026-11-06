@@ -102,6 +102,27 @@ pub fn current(cx: &App) -> Settings {
         .unwrap_or_default()
 }
 
+/// Keeps the appearance and themes chosen in Typecase's picker, which has shown them already.
+pub fn keep_theme(appearance: Appearance, light: String, dark: String, cx: &mut App) {
+    if !cx.has_global::<Prefs>() {
+        return;
+    }
+    let prefs = cx.global_mut::<Prefs>();
+    let mut settings = prefs.settings.clone();
+    settings.appearance = appearance;
+    settings.light_theme = light;
+    settings.dark_theme = dark;
+    if prefs.settings == settings {
+        return;
+    }
+    prefs.settings = settings;
+    if let Some(path) = &prefs.path
+        && let Err(error) = prefs.settings.save(path)
+    {
+        tracing::warn!("settings not saved to {}: {error}", path.display());
+    }
+}
+
 /// Changes the settings, saves them, and redraws every window with them.
 fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     let mut settings = current(cx);
@@ -156,6 +177,11 @@ pub fn set_group_by_repo(on: bool, window: &mut Window, cx: &mut App) {
 /// Asks every Account again this often.
 pub fn set_refresh_minutes(minutes: u32, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.refresh_minutes = minutes);
+}
+
+/// Talks to `kind` in the Agent panel from its next message on.
+pub fn set_agent(kind: redpen_core::AgentKind, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.agent = kind);
 }
 
 pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) {
@@ -250,6 +276,9 @@ pub struct SettingsView {
     exclude: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
     orgs: std::collections::HashMap<i64, Entity<InputState>>,
+    /// Whether Red Pen opens at login, and whether macOS wants that allowed first. Asking macOS is a call to a system
+    /// service, too slow for every frame, so it's asked when the window opens or comes forward, and after a change.
+    login: (bool, bool),
     _inputs: Vec<Subscription>,
 }
 
@@ -271,7 +300,7 @@ impl SettingsView {
         });
         let shortcut = current(cx).hotkey;
         let hotkey = cx.new(|cx| InputState::new(window, cx).default_value(shortcut));
-        let inputs = vec![
+        let mut inputs = vec![
             cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.add_account(window, cx);
@@ -310,8 +339,16 @@ impl SettingsView {
                 },
             ),
         ];
+        // Asked again when the window comes forward, as after allowing it in System Settings.
+        inputs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.login = (login_item::is_on(), login_item::needs_approval());
+                cx.notify();
+            }
+        }));
         Self {
             focus,
+            login: (login_item::is_on(), login_item::needs_approval()),
             forge: 0,
             host,
             token,
@@ -806,8 +843,6 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let settings = current(cx);
-        let appearance = settings.appearance;
-        let chosen = Appearance::ALL.iter().position(|a| *a == appearance);
         let every = REFRESH_MINUTES
             .iter()
             .position(|minutes| *minutes == settings.refresh_minutes);
@@ -874,15 +909,16 @@ impl Render for SettingsView {
                             .child(
                                 Switch::new("login")
                                     .label(t!("Open %{app} at login", app = "Red Pen").into_owned())
-                                    .checked(login_item::is_on())
-                                    .on_click(|on, window, _| {
+                                    .checked(self.login.0)
+                                    .on_click(cx.listener(|this, on, _, cx| {
                                         if let Err(error) = login_item::set(*on) {
                                             tracing::warn!("open at login not changed: {error:#}");
                                         }
-                                        window.refresh();
-                                    }),
+                                        this.login = (login_item::is_on(), login_item::needs_approval());
+                                        cx.notify();
+                                    })),
                             )
-                            .when(login_item::needs_approval(), |this| {
+                            .when(self.login.1, |this| {
                                 this.child(
                                     h_flex()
                                         .gap_2()
@@ -902,14 +938,36 @@ impl Render for SettingsView {
                                 )
                             }),
                     ))
+                    // Typecase's: the appearance, and a theme for each mode, each shown in its own colours.
+                    .child(typecase::theme::ThemePicker::new("themes"))
                     .child(section(
-                        t!("Appearance"),
-                        RadioGroup::horizontal("appearance")
-                            .children(Appearance::ALL.map(|appearance| t!(appearance.label()).into_owned()))
-                            .selected_index(chosen)
-                            .on_click(|ix, window, cx| {
-                                set_appearance(Appearance::ALL[*ix], window, cx);
-                            }),
+                        t!("Agent"),
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                RadioGroup::horizontal("agent")
+                                    .children(
+                                        redpen_core::AgentKind::ALL.map(|kind| kind.label().to_string()),
+                                    )
+                                    .selected_index(
+                                        redpen_core::AgentKind::ALL.iter().position(|kind| *kind == settings.agent),
+                                    )
+                                    .on_click(|ix, window, cx| {
+                                        set_agent(redpen_core::AgentKind::ALL[*ix], window, cx);
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        t!(
+                                            "The coding agent you already use, signed in as you are, talks about \
+                                             pull requests in the Agent panel. It's kept to Red Pen's own tools."
+                                        )
+                                        .into_owned(),
+                                    ),
+                            ),
                     ))
                     .child(section(
                         t!("Text Size"),

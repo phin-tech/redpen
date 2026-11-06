@@ -62,6 +62,32 @@ pub fn set_welcomed(cx: &mut App) {
     }
 }
 
+/// How wide the Agent panel was dragged to, if it was.
+pub fn agent_width(cx: &App) -> Option<f32> {
+    cx.try_global::<Remembered>()
+        .and_then(|remembered| remembered.state.agent_width)
+}
+
+/// Remembers the Agent panel's width, or none for its own, to be saved on quitting with the rest.
+pub fn set_agent_width(width: Option<f32>, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.agent_width = width;
+    }
+}
+
+/// The share of the width the lists were dragged to beside the preview, if they were.
+pub fn lists_share(cx: &App) -> Option<f32> {
+    cx.try_global::<Remembered>()
+        .and_then(|remembered| remembered.state.lists_share)
+}
+
+/// Remembers the lists' share beside the preview, or none for their own, to be saved on quitting with the rest.
+pub fn set_lists_share(share: Option<f32>, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.lists_share = share;
+    }
+}
+
 /// Where to put the first window: where it was, if that can still be reached.
 pub fn bounds(cx: &App) -> Option<WindowBounds> {
     let frame = cx.try_global::<Remembered>()?.state.window?;

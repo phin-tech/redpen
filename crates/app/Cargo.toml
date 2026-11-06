@@ -10,7 +10,24 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-gpui-kit.workspace = true
+# Syntax colouring, in diffs and in Markdown's code blocks, for the languages most pull requests are in. Each is a
+# tree-sitter grammar, compiled in; without them the kit colours nothing.
+gpui-kit = { workspace = true, features = [
+    "tree-sitter-bash",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-swift",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
 tracing.workspace = true
 anyhow.workspace = true
 jiff.workspace = true

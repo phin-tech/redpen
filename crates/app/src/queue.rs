@@ -2,6 +2,7 @@
 //! [`Queue`] serves every window and the menu bar's count.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -9,6 +10,8 @@ use futures::channel::mpsc::unbounded;
 use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
+use redpen_core::house::HouseNote;
+use redpen_core::notes::{NewNote, Note, Review};
 use redpen_core::{
     Account, Comment, Event, Excluded, Forge, Hold, Item, Lists, Pull, TokenSource, Watch,
 };
@@ -37,6 +40,11 @@ pub struct Queue {
     examples_excluded: Vec<Excluded>,
     /// What's been said on each pull request previewed, by `Pull::key`, as of its `activity` then.
     conversations: HashMap<String, (Timestamp, Talk)>,
+    /// What each pull request changes, by `Pull::key`, as of its head commit then.
+    patches: HashMap<String, (String, Patch)>,
+    /// The House note files in each pull request's repository, by `Pull::key`, as of its head commit then; none while
+    /// they're asked for.
+    house: HashMap<String, (String, Option<Vec<HouseNote>>)>,
     /// What's been noted of each pull request, to tell at a refresh what's new for the hooks.
     watch: Watch,
     /// For the examples: made-up pull requests, with a database of their own in memory for what's done to them, so
@@ -50,6 +58,14 @@ enum Undo {
     Hold(String),
     /// A repository excluded, and how it was excluded before, if it was.
     Exclude(String, Option<Excluded>),
+}
+
+/// What a pull request changes, as a unified diff, as far as it's been fetched.
+#[derive(Clone)]
+pub enum Patch {
+    Loading,
+    Loaded(Arc<str>),
+    Failed(String),
 }
 
 /// A pull request's conversation, as far as it's been fetched.
@@ -87,6 +103,8 @@ pub fn init(cx: &mut App) {
         excluded: 0,
         examples_excluded: vec![],
         conversations: HashMap::new(),
+        patches: HashMap::new(),
+        house: HashMap::new(),
         watch: Watch::default(),
         examples: None,
     });
@@ -161,6 +179,8 @@ pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
         excluded: 0,
         examples_excluded: vec![],
         conversations: HashMap::new(),
+        patches: HashMap::new(),
+        house: HashMap::new(),
         watch: Watch::default(),
         examples: Some(database),
     });
@@ -246,6 +266,111 @@ impl Queue {
         use_it: impl FnOnce(&Database) -> Result<T, DatabaseError>,
     ) -> T {
         database::with_in(self.examples.as_ref(), cx, what, use_it)
+    }
+
+    /// The notes on `pull`'s changes, and its repository's House notes, from this queue's database.
+    pub fn notes(&self, pull: &Pull, cx: &App) -> Vec<Note> {
+        self.data(cx, "no notes", |database| {
+            database.notes(&pull.key(), &pull.repo)
+        })
+    }
+
+    /// The note with `id`, if it's still kept.
+    pub fn note(&self, id: i64, cx: &App) -> Option<Note> {
+        self.data(cx, "no note", |database| database.note(id))
+    }
+
+    /// Keeps `note`, and says its id.
+    pub fn add_note(&self, note: &NewNote, cx: &App) -> Option<i64> {
+        self.data(cx, "note not kept", |database| {
+            database.add_note(note).map(Some)
+        })
+    }
+
+    pub fn resolve_note(&self, id: i64, resolved: bool, cx: &App) {
+        self.data(cx, "note not resolved", |database| {
+            database.resolve_note(id, resolved)
+        });
+    }
+
+    /// The head commit `pull`'s changes were last looked at, and notes that they're being looked at now.
+    pub fn see_changes(&self, pull: &Pull, cx: &App) -> Option<String> {
+        let key = pull.key();
+        let seen = self.data(cx, "changes not seen", |database| {
+            database.changes_seen(&key)
+        });
+        self.data(cx, "changes not noted as seen", |database| {
+            database.see_changes(&key, &pull.head)
+        });
+        seen
+    }
+
+    /// What's changed in `pull` since `base`, off the main thread. The examples have no Forge, so theirs is everything.
+    pub fn compare(&self, pull: &Pull, base: &str, cx: &App) -> Task<anyhow::Result<String>> {
+        if self.made_up() {
+            return Task::ready(Ok(sample::diff(pull)));
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return Task::ready(Err(anyhow::anyhow!("its Account has been removed")));
+        };
+        let (pull, base) = (pull.clone(), base.to_string());
+        cx.background_spawn(
+            async move { redpen_forges::compare(&account, &pull, &base, &pull.head) },
+        )
+    }
+
+    /// How many open Findings each pull request has, by `Pull::key`.
+    pub fn open_findings(&self, cx: &App) -> HashMap<String, usize> {
+        self.data(cx, "no findings", Database::open_findings)
+    }
+
+    pub fn promote_note(&self, id: i64, promoted: bool, cx: &App) {
+        self.data(cx, "note not promoted", |database| {
+            database.promote_note(id, promoted)
+        });
+    }
+
+    pub fn posted_notes(&self, ids: &[i64], url: &str, cx: &App) {
+        self.data(cx, "notes not marked posted", |database| {
+            database.posted_notes(ids, url)
+        });
+    }
+
+    /// Posts `review` on `pull` from its Account, off the main thread, and says where it went. The examples' made-up
+    /// pull requests have no Forge, so theirs goes nowhere.
+    pub fn post_review(
+        &self,
+        pull: &Pull,
+        review: Review,
+        cx: &App,
+    ) -> Task<anyhow::Result<String>> {
+        if self.made_up() {
+            return Task::ready(Ok(pull.url.clone()));
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return Task::ready(Err(anyhow::anyhow!("its Account has been removed")));
+        };
+        let pull = pull.clone();
+        cx.background_spawn(async move { redpen_forges::post_review(&account, &pull, &review) })
+    }
+
+    pub fn delete_note(&self, id: i64, cx: &App) {
+        self.data(cx, "note not deleted", |database| database.delete_note(id));
+    }
+
+    /// Changes whenever any note does, here or from an agent, so the diff can tell when to read them again.
+    pub fn notes_changed(&self, cx: &App) -> i64 {
+        self.data(cx, "notes not read", Database::notes_changed)
     }
 
     fn marks(&self, cx: &App) -> HashMap<String, Vec<String>> {
@@ -511,6 +636,135 @@ impl Queue {
             .map(|(_, talk)| talk)
     }
 
+    /// What `pull` changes, if it's been asked for since its last commit.
+    /// The House note files `pull`'s repository has at its head commit, once they've come.
+    pub fn house(&self, pull: &Pull) -> &[HouseNote] {
+        self.house
+            .get(&pull.key())
+            .filter(|(head, _)| *head == pull.head)
+            .and_then(|(_, notes)| notes.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// Asks for `pull`'s repository's House note files, unless they've been asked for at its head commit already. One
+    /// that can't be read is logged, and shows none.
+    pub fn want_house(&mut self, pull: &Pull, cx: &mut Context<Self>) {
+        let key = pull.key();
+        if self
+            .house
+            .get(&key)
+            .is_some_and(|(head, _)| *head == pull.head)
+        {
+            return;
+        }
+        let head = pull.head.clone();
+        if self.made_up() {
+            self.house
+                .insert(key, (head, Some(vec![sample::house(pull)])));
+            cx.notify();
+            return;
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return;
+        };
+        self.house.insert(key.clone(), (head.clone(), None));
+        let pull = pull.clone();
+        let task = cx.background_spawn(async move { redpen_forges::house_notes(&account, &pull) });
+        cx.spawn(async move |this, cx| {
+            let notes = task.await.unwrap_or_else(|error| {
+                tracing::warn!("House notes not read: {error:#}");
+                vec![]
+            });
+            let _ = this.update(cx, |queue, cx| {
+                queue.house.insert(key, (head, Some(notes)));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Proposes `note` as a file in `pull`'s repository, off the main thread, and says the pull request it opened.
+    pub fn propose_house(
+        &self,
+        pull: &Pull,
+        note: HouseNote,
+        cx: &App,
+    ) -> Task<anyhow::Result<String>> {
+        if self.made_up() {
+            return Task::ready(Ok(pull.url.clone()));
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return Task::ready(Err(anyhow::anyhow!("its Account has been removed")));
+        };
+        let pull = pull.clone();
+        cx.background_spawn(
+            async move { redpen_forges::propose_house_note(&account, &pull, &note) },
+        )
+    }
+
+    pub fn patch(&self, pull: &Pull) -> Option<&Patch> {
+        self.patches
+            .get(&pull.key())
+            .filter(|(head, _)| *head == pull.head)
+            .map(|(_, patch)| patch)
+    }
+
+    /// Asks the Forge what `pull` changes, unless it's been asked since its last commit. Not kept in the database:
+    /// a diff can be large, and it's asked for only when it's looked at.
+    pub fn want_patch(&mut self, pull: &Pull, cx: &mut Context<Self>) {
+        if self.patch(pull).is_some() {
+            return;
+        }
+        let key = pull.key();
+        let head = pull.head.clone();
+        if self.made_up() {
+            let diff = sample::diff(pull);
+            if self.notes(pull, cx).is_empty() {
+                for note in sample::notes(pull, &diff) {
+                    self.add_note(&note, cx);
+                }
+            }
+            let patch = Patch::Loaded(diff.into());
+            self.patches.insert(key, (head, patch));
+            cx.notify();
+            return;
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return;
+        };
+        self.patches
+            .insert(key.clone(), (head.clone(), Patch::Loading));
+        cx.notify();
+        let pull = pull.clone();
+        let task = cx.background_spawn(async move { redpen_forges::diff(&account, &pull) });
+        cx.spawn(async move |this, cx| {
+            let patch = match task.await {
+                Ok(diff) => Patch::Loaded(diff.into()),
+                Err(error) => Patch::Failed(format!("{error:#}")),
+            };
+            let _ = this.update(cx, |queue, cx| {
+                queue.patches.insert(key, (head, patch));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Asks for what's been said on `pull`, unless it's been asked for already.
     pub fn want_talk(&mut self, pull: &Pull, cx: &mut Context<Self>) {
         if self.talk(pull).is_some() {
@@ -625,6 +879,8 @@ pub fn showing_sample() -> bool {
 
 mod sample {
     use jiff::{Timestamp, ToSpan as _};
+    use redpen_core::house::HouseNote;
+    use redpen_core::notes::{Ink, Lines, NewNote, Side, code_at, lines_of};
     use redpen_core::{Checks, Comment, CommentKind, Label, Pull, Review, Reviewer, Verdict};
 
     /// Some of [`pulls`] as you last looked at them, before what's happened since.
@@ -641,6 +897,68 @@ mod sample {
         rate.checks = Checks::Passing;
         rate.head = "a".to_string();
         vec![retry, rate]
+    }
+
+    /// A made-up diff: a change to some Rust, its manifest, and a new page of documentation that names the pull
+    /// request. Made with `git diff`, so its counts are right, which the diff view holds a patch to.
+    pub fn diff(pull: &Pull) -> String {
+        include_str!("sample.diff").replace("TITLE", &pull.title)
+    }
+
+    /// A made-up House note file, on the workers [`diff`] makes.
+    pub fn house(_pull: &Pull) -> HouseNote {
+        HouseNote {
+            file: "docs/house-notes/workers-run-on-the-tokio-runtime.md".to_string(),
+            path: "src/pool.rs".to_string(),
+            code: "let mut workers = JoinSet::new();".to_string(),
+            by: "dee".to_string(),
+            body: "Workers run on the tokio runtime, so a job must never block one. Anything that waits on a disk or \
+                   a lock goes through `spawn_blocking`."
+                .to_string(),
+        }
+    }
+
+    /// Made-up notes on [`diff`]: a Finding of each kind, a reply, and a House note.
+    pub fn notes(pull: &Pull, diff: &str) -> Vec<NewNote> {
+        let lines = lines_of(diff, "src/pool.rs", Side::New);
+        let note = |start: u32, ink: Ink, by: &str, body: &str| NewNote {
+            repo: pull.repo.clone(),
+            pull: (ink != Ink::House).then(|| pull.key()),
+            head: pull.head.clone(),
+            path: "src/pool.rs".to_string(),
+            lines: Some(Lines {
+                side: Side::New,
+                start,
+                end: start,
+            }),
+            code: code_at(&lines, start, start),
+            ink,
+            body: body.to_string(),
+            by: by.to_string(),
+            reply_to: None,
+        };
+        vec![
+            note(
+                7,
+                Ink::House,
+                "Sam",
+                "Every job takes a lease before it runs, so a crashed worker's jobs come back after 30 seconds. \
+                 Don't run one without it.",
+            ),
+            note(
+                20,
+                Ink::Wrong,
+                "Claude Code",
+                "tokio's `mpsc::Receiver` can't be cloned, so this won't build. Share one receiver \
+                 (`Arc<Mutex<Receiver>>`) or use `async_channel`.",
+            ),
+            note(
+                28,
+                Ink::Consider,
+                "ana",
+                "A lease that can't be had ends the worker here. Log it and take the next job instead?",
+            ),
+        ]
     }
 
     /// A made-up conversation: a bot's summary, a review, a comment on a line, and a reply.
@@ -665,11 +983,13 @@ mod sample {
             Comment {
                 author: other.to_string(),
                 at: ago(6),
-                body: "Should this cap at `max_backoff`? Otherwise a long outage waits **hours**."
+                body: "Why `size * 4`? A burst bigger than that blocks whoever's sending. Could it come from \
+                       the settings?"
                     .to_string(),
                 kind: CommentKind::Inline {
-                    path: "src/lease.rs".to_string(),
-                    line: Some(88),
+                    path: "src/pool.rs".to_string(),
+                    line: Some(17),
+                    code: "+        let (sender, receiver) = mpsc::channel(size * 4);".to_string(),
                 },
                 bot: false,
             },

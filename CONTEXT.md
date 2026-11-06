@@ -96,6 +96,12 @@ A program of your own that Red Pen runs when something happens on a pull request
 in `hooks.toml`, beside the Settings, not in them.
 _Avoid_: script, plugin, extension, action
 
+**Agent**:
+A coding agent of your own, such as Claude Code, Pi, oh-my-pi or PiG, that Red Pen runs in the Agent panel beside the
+lists to talk about pull requests: what they change and what's been said on them. It's the program you already use,
+signed in as you are, kept to Red Pen's own tools.
+_Avoid_: assistant, AI, chat, bot (the Forge's word for an account that isn't a person)
+
 **Settings**:
 What you've chosen in the Settings window, kept between runs.
 _Avoid_: preferences, config

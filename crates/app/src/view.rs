@@ -12,10 +12,13 @@ use redpen_core::{
 use rust_i18n::t;
 use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
 
+use crate::agent::{AgentPanel, Reveal, Send};
+use crate::changes::{ChangesView, Replied};
 use crate::commands::{self, COMMANDS};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{leader, marks, queue, restore, searches, settings, theme, when};
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
@@ -67,6 +70,24 @@ pub fn open_with(
     }
 }
 
+/// The line height of Markdown that's read at length, as a multiple of its size: descriptions and the agent's
+/// answers. The theme's own is about 1.6, which packs a long description tightly.
+pub const READING_LINE: f32 = 1.75;
+
+/// The lists' share of the width beside the preview, until it's dragged, and the least either side keeps.
+const LISTS_SHARE: f32 = 0.45;
+const LEAST_SHARE: f32 = 0.2;
+
+/// What dragging the edge between the lists and the preview carries, drawn as nothing.
+#[derive(Clone)]
+struct ResizePreview;
+
+impl Render for ResizePreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 pub struct MainView {
     focus: FocusHandle,
     /// The selected pull request, by `Pull::key`, so it stays selected when a refresh reorders the lists.
@@ -99,6 +120,17 @@ pub struct MainView {
     _queue: Option<Subscription>,
     /// The pull requests this window shows: yours, the one queue every window shares, or the examples'.
     queue: Option<Entity<Queue>>,
+    /// The Agent panel, once it's been opened, and whether it shows.
+    agent: Option<(Entity<AgentPanel>, [Subscription; 2])>,
+    pub show_agent: bool,
+    /// The lists' share of the width beside the preview.
+    lists_share: f32,
+    /// The selected pull request's changes, over the lists, while they're open.
+    changes: Option<Entity<ChangesView>>,
+    /// Hears replies to the agent's notes in the changes, to pass them to it.
+    _replies: Option<Subscription>,
+    /// Changes show the two sides apart, rather than in one column.
+    split: bool,
 }
 
 impl MainView {
@@ -121,6 +153,7 @@ impl MainView {
         });
         let observed = queue.as_ref().map(|queue| {
             cx.observe(queue, |this: &mut MainView, _, cx| {
+                this.fill_changes(cx);
                 this.want_talk(cx);
                 this.follow_reading(cx);
                 cx.notify();
@@ -168,6 +201,184 @@ impl MainView {
             _bounds: bounds,
             _queue: observed,
             queue,
+            agent: None,
+            show_agent: false,
+            lists_share: restore::lists_share(cx).unwrap_or(LISTS_SHARE),
+            changes: None,
+            _replies: None,
+            split: false,
+        }
+    }
+
+    /// Shows the Agent panel, with its input focused, or hides it and goes back to the lists.
+    fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The examples are made up, and the agent would read your real pull requests, so they don't mix.
+        if self.examples(cx) {
+            self.said =
+                Some(t!("The agent talks about your own pull requests, not these.").into_owned());
+            cx.notify();
+            return;
+        }
+        if self.show_agent {
+            self.show_agent = false;
+            self.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let panel = self.agent_panel(window, cx);
+        self.show_agent = true;
+        panel.read(cx).input.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// The Agent panel, made the first time it's wanted.
+    fn agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AgentPanel> {
+        match &self.agent {
+            Some((panel, _)) => panel.clone(),
+            None => {
+                let panel = cx.new(|cx| AgentPanel::new(window, cx));
+                let sent = cx.subscribe(&panel, |_: &mut MainView, panel, Send(text), cx| {
+                    let text = text.clone();
+                    panel.update(cx, |panel, cx| panel.send(text, cx));
+                });
+                let reveal = cx.subscribe_in(
+                    &panel,
+                    window,
+                    |this: &mut MainView, _, Reveal(id), window, cx| {
+                        this.reveal_note(*id, window, cx)
+                    },
+                );
+                self.agent = Some((panel.clone(), [sent, reveal]));
+                panel
+            }
+        }
+    }
+
+    /// Opens the Agent panel with a message begun with `asking`, about what's selected in the changes, for you to
+    /// finish; with nothing to ask about, just the panel.
+    fn ask_agent(&mut self, asking: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            return self.toggle_agent(window, cx);
+        }
+        let panel = self.agent_panel(window, cx);
+        self.show_agent = true;
+        match asking {
+            Some(text) => panel.update(cx, |panel, cx| panel.draft(&text, window, cx)),
+            None => panel.read(cx).input.focus_handle(cx).focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Passes your reply to a note of the agent's to it, in the pull request's thread, and shows the panel to see it
+    /// answer, leaving you in the diff.
+    fn reply_to_agent(&mut self, replied: &Replied, window: &mut Window, cx: &mut Context<Self>) {
+        // The examples' notes are made up, and the agent doesn't talk about them.
+        if self.examples(cx) {
+            return;
+        }
+        let panel = self.agent_panel(window, cx);
+        let (pull, message) = (replied.pull.clone(), replied.message.clone());
+        panel.update(cx, |panel, cx| panel.send_in(Some(pull), message, cx));
+        self.show_agent = true;
+        cx.notify();
+    }
+
+    /// Opens the selected pull request's changes over the lists, and asks the Forge for them if they're not to hand.
+    fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
+            return;
+        };
+        let split = self.split;
+        let notes = queue.clone();
+        // What's new since you last looked, if they've been looked at before and there are new commits.
+        let since = queue
+            .read(cx)
+            .see_changes(&item.pull, cx)
+            .filter(|seen| *seen != item.pull.head);
+        let changes = cx.new(|cx| ChangesView::new(&item.pull, split, since, notes, cx));
+        changes.read(cx).state.focus_handle(cx).focus(window, cx);
+        self._replies = Some(cx.subscribe_in(
+            &changes,
+            window,
+            |this: &mut MainView, _, replied: &Replied, window, cx| {
+                this.reply_to_agent(replied, window, cx)
+            },
+        ));
+        self.changes = Some(changes);
+        // Filled from the queue when the diff arrives, or at once if it's been fetched since the last commit.
+        // With what's been said on it, for the review comments on its lines.
+        queue.update(cx, |queue, cx| {
+            queue.want_patch(&item.pull, cx);
+            queue.want_talk(&item.pull, cx);
+            queue.want_house(&item.pull, cx);
+        });
+        self.fill_changes(cx);
+        cx.notify();
+    }
+
+    /// Shows note `id` in its pull request's changes, opening them if they're not open: what a link the agent wrote
+    /// to it does. A House note belongs to no pull request, so it's looked for in the one selected.
+    fn reveal_note(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.clone() else {
+            return;
+        };
+        let Some(note) = queue.read(cx).note(id, cx) else {
+            self.said = Some(t!("That note has been deleted.").into_owned());
+            cx.notify();
+            return;
+        };
+        if let Some(key) = note.pull {
+            let lists = self.lists(cx);
+            let Some(row) = lists.rows().position(|item| item.pull.key() == key) else {
+                self.said = Some(t!("That note's pull request isn't in your lists.").into_owned());
+                cx.notify();
+                return;
+            };
+            if self.selected.as_deref() != Some(key.as_str()) {
+                self.select(row as isize, cx);
+            }
+        }
+        let Some(item) = self.selected_item(cx) else {
+            return;
+        };
+        if !self
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.read(cx).is_of(&item.pull))
+        {
+            self.open_changes(window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| changes.reveal(id, cx));
+            changes.read(cx).state.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// Gives the open changes their diff, once the queue has it.
+    fn fill_changes(&mut self, cx: &mut Context<Self>) {
+        let (Some(changes), Some(queue)) = (self.changes.clone(), self.queue.clone()) else {
+            return;
+        };
+        let Some(item) = self.selected_item(cx) else {
+            return;
+        };
+        let patch = queue.read(cx).patch(&item.pull).cloned();
+        changes.update(cx, |changes, cx| changes.fill(patch.as_ref(), cx));
+    }
+
+    fn close_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn with_agent(
+        &self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut AgentPanel, &mut Context<AgentPanel>),
+    ) {
+        if let Some((panel, _)) = &self.agent {
+            panel.update(cx, act);
         }
     }
 
@@ -336,6 +547,64 @@ impl MainView {
 
     /// Does what a menu item or a shortcut named: the Commands that are this view's own, then the rest.
     fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // With the changes open, the list's keys move through them, and Escape (or q) closes them.
+        if let Some(changes) = self.changes.clone() {
+            match name {
+                "queue.down" => {
+                    return changes.update(cx, |changes, cx| changes.step_change(true, cx));
+                }
+                "queue.up" => {
+                    return changes.update(cx, |changes, cx| changes.step_change(false, cx));
+                }
+                "queue.next" => return changes.update(cx, |changes, cx| changes.step_file(1, cx)),
+                "queue.previous" => {
+                    return changes.update(cx, |changes, cx| changes.step_file(-1, cx));
+                }
+                "app.hide" | "queue.changes" => return self.close_changes(window, cx),
+                "changes.note" => {
+                    return changes.update(cx, |changes, cx| changes.note_selected(window, cx));
+                }
+                "changes.ink" => return changes.update(cx, |changes, cx| changes.next_ink(cx)),
+                "changes.next-note" => {
+                    return changes.update(cx, |changes, cx| changes.step_note(true, cx));
+                }
+                "changes.previous-note" => {
+                    return changes.update(cx, |changes, cx| changes.step_note(false, cx));
+                }
+                "changes.reply" => {
+                    return changes.update(cx, |changes, cx| changes.reply_current(window, cx));
+                }
+                "changes.resolve" => {
+                    return changes.update(cx, |changes, cx| changes.resolve_current(cx));
+                }
+                "changes.delete-note" => {
+                    return changes.update(cx, |changes, cx| changes.delete_current(cx));
+                }
+                "changes.ask" => {
+                    let asking = changes.read(cx).asking(cx);
+                    return self.ask_agent(asking, window, cx);
+                }
+                "changes.propose" => {
+                    return changes.update(cx, |changes, cx| changes.propose_current(window, cx));
+                }
+                "changes.since" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_since(window, cx));
+                }
+                "changes.promote" => {
+                    return changes.update(cx, |changes, cx| changes.promote_current(cx));
+                }
+                "changes.review" => {
+                    return changes.update(cx, |changes, cx| changes.review(window, cx));
+                }
+                "changes.post-review" => {
+                    return changes.update(cx, |changes, cx| changes.post_review(window, cx));
+                }
+                "changes.cancel-note" => {
+                    return changes.update(cx, |changes, cx| changes.cancel_note(window, cx));
+                }
+                _ => {}
+            }
+        }
         // In the preview, the list's keys scroll it, and Escape (or q) steps back out.
         if self.in_preview || self.full {
             match name {
@@ -355,6 +624,34 @@ impl MainView {
             }
         }
         match name {
+            "agent.toggle" => self.toggle_agent(window, cx),
+            "queue.changes" => self.open_changes(window, cx),
+            // Notes are written on the changes, so without them open these do nothing.
+            "changes.note"
+            | "changes.ink"
+            | "changes.cancel-note"
+            | "changes.next-note"
+            | "changes.previous-note"
+            | "changes.reply"
+            | "changes.resolve"
+            | "changes.delete-note"
+            | "changes.promote"
+            | "changes.since"
+            | "changes.propose"
+            | "changes.review"
+            | "changes.post-review" => {}
+            // Without the changes, there's nothing selected to ask about, so it's the panel alone.
+            "changes.ask" => self.toggle_agent(window, cx),
+            "changes.split" => {
+                self.split = !self.split;
+                let split = self.split;
+                if let Some(changes) = &self.changes {
+                    changes.update(cx, |changes, cx| changes.set_split(split, cx));
+                }
+            }
+            "agent.leave" => self.focus.focus(window, cx),
+            "agent.stop" => self.with_agent(cx, |panel, cx| panel.stop(cx)),
+            "agent.new" => self.with_agent(cx, |panel, cx| panel.clear(cx)),
             "queue.next" => self.step(1, cx),
             "queue.previous" => self.step(-1, cx),
             "queue.switch-pane" => {
@@ -735,7 +1032,7 @@ impl MainView {
                         t!("requested changes").into_owned()
                     }
                     CommentKind::Review(Verdict::Commented) => t!("reviewed").into_owned(),
-                    CommentKind::Inline { path, line } => match line {
+                    CommentKind::Inline { path, line, .. } => match line {
                         Some(line) => format!("{} {path}:{line}", t!("on")),
                         None => format!("{} {path}", t!("on")),
                     },
@@ -806,7 +1103,7 @@ impl MainView {
                 .text_sm()
                 .child(
                     div()
-                        .w(px(84.))
+                        .w(rems(5.5))
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .child(label),
@@ -877,16 +1174,26 @@ impl MainView {
             .gap_3()
             .child(div().text_lg().font_semibold().child(pull.title.clone()))
             .child(
-                div()
+                h_flex()
+                    .flex_wrap()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{}#{} · {} · {}",
-                        pull.repo,
-                        pull.number,
-                        pull.branch,
-                        item.status()
-                    )),
+                    // Where it is, in the link colour, opens it, as Open in Browser does.
+                    .child(
+                        div()
+                            .id("preview-link")
+                            .text_color(theme.link)
+                            .cursor_pointer()
+                            .hover(|link| link.underline())
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(RunAction { name: "queue.open" }),
+                                    cx,
+                                );
+                            })
+                            .child(format!("{}#{}", pull.repo, pull.number)),
+                    )
+                    .child(format!(" · {} · {}", pull.branch, item.status())),
             )
             .when(!item.changes.is_empty(), |pane| {
                 pane.child(
@@ -949,7 +1256,7 @@ impl MainView {
                                 .text_sm()
                                 .child(
                                     div()
-                                        .w(px(84.))
+                                        .w(rems(5.5))
                                         .flex_none()
                                         .text_color(theme.muted_foreground)
                                         .child(t!("Labels").into_owned()),
@@ -962,30 +1269,63 @@ impl MainView {
                                 ),
                         )
                     })
+                    // Topics as pills, quieter than the labels, which carry the forge's colours.
                     .when(!pull.topics.is_empty(), |facts| {
-                        facts.child(fact(t!("Topics").into_owned(), pull.topics.join(", ")))
+                        facts.child(
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .child(
+                                    div()
+                                        .w(rems(5.5))
+                                        .flex_none()
+                                        .text_color(theme.muted_foreground)
+                                        .child(t!("Topics").into_owned()),
+                                )
+                                .child(h_flex().flex_wrap().gap_1().children(
+                                    pull.topics.iter().map(|topic| {
+                                        div()
+                                            .flex_none()
+                                            .px_1p5()
+                                            .rounded_full()
+                                            .text_xs()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_color(theme.muted_foreground)
+                                            .child(topic.clone())
+                                    }),
+                                )),
+                        )
                     }),
             )
-            .child(div().h(px(1.)).bg(theme.border))
+            .child(div().mt_2().h(px(1.)).bg(theme.border))
             .child(if body.is_empty() {
                 div()
                     .text_color(theme.muted_foreground)
                     .child(t!("No description.").into_owned())
                     .into_any_element()
             } else {
-                TextView::markdown(
-                    SharedString::from(format!("{} body", pull.key())),
-                    body.to_string(),
-                )
-                .selectable(true)
-                .into_any_element()
+                // Lines kept to a length that's easy to read back along, with room between them.
+                div()
+                    .mt_2()
+                    .max_w(rems(46.))
+                    .child(
+                        TextView::markdown(
+                            SharedString::from(format!("{} body", pull.key())),
+                            body.to_string(),
+                        )
+                        .line_height(relative(READING_LINE))
+                        .selectable(true),
+                    )
+                    .into_any_element()
             })
             .child(div().h(px(1.)).bg(theme.border))
             .child(self.conversation(item, cx))
             .into_any_element()
     }
 
-    fn row(&self, item: &Item, selected: bool, cx: &App) -> AnyElement {
+    /// One pull request in the lists, with `findings`, how many Findings on it are still open.
+    fn row(&self, item: &Item, selected: bool, findings: usize, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
         let url = pull.url.clone();
@@ -1069,6 +1409,15 @@ impl MainView {
                             )
                             .child(div().min_w_0().truncate().child(item.status()))
                             .children(item.marks.iter().map(|mark| mark_chip(mark, theme)))
+                            .when(findings > 0, |line| {
+                                line.child(div().flex_none().text_color(theme.danger).child(
+                                    if findings == 1 {
+                                        t!("1 Finding").into_owned()
+                                    } else {
+                                        t!("%{count} Findings", count = findings).into_owned()
+                                    },
+                                ))
+                            })
                             .children(pull.labels.iter().take(4).map(label_chip))
                             .child(div().flex_1()),
                     ),
@@ -1248,6 +1597,13 @@ fn age(at: Timestamp) -> String {
 
 impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The Agent panel shows the selected pull request's conversation, told as the window draws.
+        if let Some((panel, _)) = &self.agent {
+            let looking_at = self
+                .selected_item(cx)
+                .map(|item| format!("{}#{}", item.pull.repo, item.pull.number));
+            panel.update(cx, |panel, _| panel.look_at(looking_at));
+        }
         let lists = self.lists(cx);
         let at = self.selected.as_ref().and(self.position(&lists));
         let examples = self.examples(cx);
@@ -1260,6 +1616,12 @@ impl Render for MainView {
             };
             (queue.accounts.len(), queue.refreshed.is_some(), steps)
         });
+        // Read once for every row.
+        let findings = self
+            .queue
+            .as_ref()
+            .map(|queue| queue.read(cx).open_findings(cx))
+            .unwrap_or_default();
         let theme = cx.theme();
         let mut children: Vec<AnyElement> = vec![];
         let mut index = 0;
@@ -1295,7 +1657,8 @@ impl Render for MainView {
                             .into_any_element(),
                     );
                 }
-                children.push(self.row(item, at == Some(index), cx));
+                let findings = findings.get(&item.pull.key()).copied().unwrap_or(0);
+                children.push(self.row(item, at == Some(index), findings, cx));
                 index += 1;
             }
         }
@@ -1326,12 +1689,19 @@ impl Render for MainView {
                     .top_0()
                     .left_0()
                     .size_full()
+                    // Clicks stop here, so one on the sheet doesn't open the row under it.
+                    .occlude()
                     .p_4()
                     .bg(cx.theme().background.opacity(0.6))
                     .child(self.preview_pane(&item, true, cx))
             });
         let theme = cx.theme();
         let prompt = self.date_prompt.as_ref().map(|(prompt, _)| prompt.clone());
+        let agent = self
+            .agent
+            .as_ref()
+            .filter(|_| self.show_agent)
+            .map(|(panel, _)| panel.clone());
         let main = v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -1373,7 +1743,12 @@ impl Render for MainView {
                 )
             })
             .child(div().px_3().pt_2().child(self.filter.clone()))
-            .child(match empty {
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(v_flex().flex_1().min_w_0().h_full().child(match empty {
                 Some(empty) => v_flex()
                     .flex_1()
                     .items_center()
@@ -1400,25 +1775,77 @@ impl Render for MainView {
                     .flex_1()
                     .min_h_0()
                     .items_start()
+                    // Dragging the edge between the lists and the preview moves it, as a share of the width.
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<ResizePreview>, _, cx| {
+                            let left = f32::from(event.bounds.left());
+                            let width = f32::from(event.bounds.size.width).max(1.);
+                            let share = (f32::from(event.event.position.x) - left) / width;
+                            this.lists_share = share.clamp(LEAST_SHARE, 1. - LEAST_SHARE);
+                            restore::set_lists_share(Some(this.lists_share), cx);
+                            cx.notify();
+                        },
+                    ))
                     .child(
-                        v_flex()
-                            .id("rows")
+                        div()
+                            .relative()
                             .h_full()
                             .when_else(
                                 preview.is_some(),
-                                |rows| rows.w(relative(0.45)).flex_none(),
+                                |rows| rows.w(relative(self.lists_share)).flex_none(),
                                 |rows| rows.flex_1(),
                             )
-                            .px_2()
-                            .pb_2()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .children(children),
+                            .child(
+                                v_flex()
+                                    .id("rows")
+                                    .size_full()
+                                    .px_2()
+                                    .pb_2()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .children(children),
+                            )
+                            .when(preview.is_some(), |rows| {
+                                rows.child(
+                                    resize_handle::<ResizePreview, ResizePreview>(
+                                        "preview-edge",
+                                        Axis::Horizontal,
+                                    )
+                                    .inside(HandleEdge::Trailing)
+                                    .on_drag(ResizePreview, |drag, _, _, cx| {
+                                        cx.new(|_| drag.clone())
+                                    })
+                                    // A double click gives the lists back their own share.
+                                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                        if event.click_count() == 2 {
+                                            this.lists_share = LISTS_SHARE;
+                                            restore::set_lists_share(None, cx);
+                                            cx.notify();
+                                        }
+                                    })),
+                                )
+                            }),
                     )
                     .children(preview)
                     .children(sheet)
+                    .when_some(self.changes.clone(), |area, changes| {
+                        area.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                // Clicks stop here, so one on the diff doesn't open the row under it.
+                                .occlude()
+                                .p_4()
+                                .bg(cx.theme().background.opacity(0.6))
+                                .child(changes),
+                        )
+                    })
                     .into_any_element(),
-            })
+            }))
+                    .when_some(agent, |row, panel| row.child(panel)),
+            )
             .children(
                 self.leader
                     .menu()

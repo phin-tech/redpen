@@ -23,6 +23,9 @@ pub const CONTEXT: &str = "MainView";
 /// The main view's lists, but not a text field in it, such as the filter bar: keys there are typing.
 const LIST: &str = "MainView && !Input";
 
+/// The changes, but not the note being written in them.
+const CHANGES: &str = "Changes && !Input";
+
 /// A menu shows the first key bound to its Command, so list the one to show first: `primary-=` before `primary-+`.
 pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-q", "app.quit", None),
@@ -54,6 +57,10 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-9", "search.9", None),
     ("primary-shift-s", "search.save", None),
     ("primary-j", "search.jump", None),
+    ("primary-shift-a", "agent.toggle", None),
+    ("primary-.", "agent.stop", None),
+    // The kit's Input takes Escape for itself, so leaving the panel's needs a binding on it.
+    ("escape", "agent.leave", Some("AgentPanel > Input")),
     // Vim's keys for the lists, which a text field inside them never sees.
     ("j", "queue.down", Some(LIST)),
     ("down", "queue.down", Some(LIST)),
@@ -98,6 +105,30 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("/", "queue.filter", Some(LIST)),
     ("primary-f", "queue.filter", None),
     // Away until the shortcut or the menu bar brings it back.
+    ("a", "agent.toggle", Some(LIST)),
+    ("c", "queue.changes", Some(LIST)),
+    ("v", "changes.split", Some(LIST)),
+    ("n", "changes.note", Some(LIST)),
+    ("alt-i", "changes.ink", Some("Composer")),
+    // In the changes, on the note or review comment last moved to.
+    ("]", "changes.next-note", Some(CHANGES)),
+    ("[", "changes.previous-note", Some(CHANGES)),
+    ("r", "changes.reply", Some(CHANGES)),
+    ("e", "changes.resolve", Some(CHANGES)),
+    ("shift-d", "changes.delete-note", Some(CHANGES)),
+    ("p", "changes.promote", Some(CHANGES)),
+    ("shift-p", "changes.propose", Some(CHANGES)),
+    ("a", "changes.ask", Some(CHANGES)),
+    ("shift-s", "changes.since", Some(CHANGES)),
+    ("primary-enter", "changes.review", Some(CHANGES)),
+    // In the review being written, the same key posts it.
+    (
+        "primary-enter",
+        "changes.post-review",
+        Some("Composer > Input"),
+    ),
+    // The kit's Input takes Escape for itself, so putting a note away needs a binding on it.
+    ("escape", "changes.cancel-note", Some("Composer > Input")),
     ("q", "app.hide", Some(LIST)),
     ("escape", "app.hide", Some(LIST)),
 ];

@@ -16,6 +16,12 @@ pub struct State {
     pub window: Option<Frame>,
     /// Welcome has been shown, or wasn't needed, so a launch needn't show it.
     pub welcomed: bool,
+    /// How wide the Agent panel was dragged to, in points; none for its own width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_width: Option<f32>,
+    /// The share of the width the lists were dragged to beside the preview; none for their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lists_share: Option<f32>,
 }
 
 /// A window's place on the screen, in points from the top left of the main display.
@@ -94,6 +100,8 @@ mod tests {
         let state = State {
             window: Some(frame(120.0, 80.0)),
             welcomed: true,
+            agent_width: Some(420.0),
+            lists_share: Some(0.6),
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);
