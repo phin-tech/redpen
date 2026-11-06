@@ -18,6 +18,7 @@ redpen-mcp = { path = "crates/mcp" }
 typecase = { path = "../typecase" }
 typecase-dates = { path = "../typecase/crates/dates" }
 typecase-query = { path = "../typecase/crates/query" }
+typecase-agent = { path = "../typecase/crates/agent" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 tracing = "0.1"

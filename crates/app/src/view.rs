@@ -12,13 +12,13 @@ use redpen_core::{
 use rust_i18n::t;
 use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
 
-use crate::agent::{AgentPanel, Reveal, Send};
 use crate::changes::{ChangesView, Replied};
 use crate::commands::{self, COMMANDS};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{leader, marks, queue, restore, searches, settings, theme, when};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use typecase::agent::{AgentEvent, AgentPanel};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
@@ -121,7 +121,7 @@ pub struct MainView {
     /// The pull requests this window shows: yours, the one queue every window shares, or the examples'.
     queue: Option<Entity<Queue>>,
     /// The Agent panel, once it's been opened, and whether it shows.
-    agent: Option<(Entity<AgentPanel>, [Subscription; 2])>,
+    agent: Option<(Entity<AgentPanel>, Subscription)>,
     pub show_agent: bool,
     /// The lists' share of the width beside the preview.
     lists_share: f32,
@@ -225,33 +225,43 @@ impl MainView {
             cx.notify();
             return;
         }
-        let panel = self.agent_panel(window, cx);
+        let Some(panel) = self.agent_panel(window, cx) else {
+            return;
+        };
         self.show_agent = true;
         panel.read(cx).input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    /// The Agent panel, made the first time it's wanted.
-    fn agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<AgentPanel> {
-        match &self.agent {
-            Some((panel, _)) => panel.clone(),
-            None => {
-                let panel = cx.new(|cx| AgentPanel::new(window, cx));
-                let sent = cx.subscribe(&panel, |_: &mut MainView, panel, Send(text), cx| {
-                    let text = text.clone();
-                    panel.update(cx, |panel, cx| panel.send(text, cx));
-                });
-                let reveal = cx.subscribe_in(
-                    &panel,
-                    window,
-                    |this: &mut MainView, _, Reveal(id), window, cx| {
-                        this.reveal_note(*id, window, cx)
-                    },
-                );
-                self.agent = Some((panel.clone(), [sent, reveal]));
-                panel
-            }
+    /// The Agent panel, made the first time it's wanted. None, and says why, if there's nowhere for an agent to work.
+    fn agent_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<AgentPanel>> {
+        if let Some((panel, _)) = &self.agent {
+            return Some(panel.clone());
         }
+        let Some(setup) = crate::agent::setup(cx) else {
+            self.said = Some(t!("There's no home folder for the agent to work in.").into_owned());
+            cx.notify();
+            return None;
+        };
+        let panel = cx.new(|cx| AgentPanel::new(setup, window, cx));
+        let heard = cx.subscribe_in(
+            &panel,
+            window,
+            |this: &mut MainView, _, event: &AgentEvent, window, cx| match event {
+                // A link the agent wrote to a note shows it in the diff.
+                AgentEvent::Link(url) => match redpen_core::notes::linked(url) {
+                    Some(id) => this.reveal_note(id, window, cx),
+                    None => tracing::info!("no such link from the agent: {url}"),
+                },
+                AgentEvent::Resized(width) => restore::set_agent_width(*width, cx),
+            },
+        );
+        self.agent = Some((panel.clone(), heard));
+        Some(panel)
     }
 
     /// Opens the Agent panel with a message begun with `asking`, about what's selected in the changes, for you to
@@ -260,7 +270,9 @@ impl MainView {
         if self.examples(cx) {
             return self.toggle_agent(window, cx);
         }
-        let panel = self.agent_panel(window, cx);
+        let Some(panel) = self.agent_panel(window, cx) else {
+            return;
+        };
         self.show_agent = true;
         match asking {
             Some(text) => panel.update(cx, |panel, cx| panel.draft(&text, window, cx)),
@@ -276,7 +288,9 @@ impl MainView {
         if self.examples(cx) {
             return;
         }
-        let panel = self.agent_panel(window, cx);
+        let Some(panel) = self.agent_panel(window, cx) else {
+            return;
+        };
         let (pull, message) = (replied.pull.clone(), replied.message.clone());
         panel.update(cx, |panel, cx| panel.send_in(Some(pull), message, cx));
         self.show_agent = true;

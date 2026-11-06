@@ -14,9 +14,8 @@ pub mod pull;
 pub mod seen;
 mod settings;
 mod state;
-pub mod transcript;
 
-pub use agent::{AgentKind, Briefing, Heard, Session};
+pub use agent::AgentKind;
 pub use files::{move_files, write_atomically};
 pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
 pub use links::{link_target, path_from_file_url, repo_to_follow};

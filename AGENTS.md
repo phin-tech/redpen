@@ -23,11 +23,11 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   Help menu. Its examples are `view::open_examples`: a window over `queue::examples`, made-up pull requests with a
   database of their own in memory, so nothing done to them is kept.
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
-- `agent.rs`: the Agent panel (`a`, ⌘⇧A): your own coding agent, run headless over `redpen_core::agent`'s two
-  protocols, in `~/Library/Caches/tech.phin.redpen/agent` with a `redpen` link on its `PATH`. Its tools are
-  `redpen_mcp`'s, as an MCP server or as commands (`redpen queue`, `redpen diff owner/repo#1`). Each pull request's
-  conversation is a JSONL file in `conversations/` beside the settings (`redpen_core::transcript`), with the agent's
-  session id, so it's shown again and resumed after a restart.
+- `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
+  set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in
+  `~/Library/Caches/tech.phin.redpen/agent` with a `redpen` link on its `PATH`, and conversations kept in
+  `conversations/` beside the settings. Its tools are `redpen_mcp`'s, as an MCP server or as commands (`redpen queue`,
+  `redpen diff owner/repo#1`); what it's told is `redpen_core::agent::prompt`.
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.

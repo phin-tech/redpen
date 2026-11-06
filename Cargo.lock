@@ -6562,6 +6562,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.2.0+spec-1.1.0",
+ "typecase-agent",
  "typecase-query",
 ]
 
@@ -8383,25 +8384,35 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
+ "futures",
  "gpui-kit",
+ "typecase-agent",
  "typecase-dates",
  "typecase-leader",
  "typecase-query",
 ]
 
 [[package]]
+name = "typecase-agent"
+version = "0.12.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "typecase-dates"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "typecase-leader"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "typecase-query"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "typenum"
