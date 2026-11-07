@@ -67,7 +67,7 @@ The maintainer works alongside you, so GUI runs stay hidden and leave focus alon
 foreground.
 
 - `just shot <name> <appearance>` saves a frame to `target/shots/<name>.png`. `REDPEN_KEYS` drives it first:
-  keys, `click:X,Y` (or `cmd-click:X,Y`) and `wait`, separated by spaces. The frame is the newest window, so
+  keys, `click:X,Y` (or `cmd-click:X,Y`), `hover:X,Y` (then a few `wait`s, for a tooltip) and `wait`, separated by spaces. The frame is the newest window, so
   `REDPEN_KEYS="cmd-, wait"` shows Settings and `cmd-k` the palette. Keys and clicks go to the first window until
   `window:last` sends them to the newest, as for stepping through Welcome.
 - The frame is at 2x: divide its pixel coordinates by two for `click:`.

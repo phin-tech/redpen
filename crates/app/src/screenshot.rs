@@ -38,6 +38,22 @@ fn scroll(window: &mut Window, cx: &mut App, x: f32, y: f32, dy: f32) {
     );
 }
 
+/// Moves the pointer to `x`, `y` and rests it there, as a hover does, for what shows on one such as a tooltip.
+fn hover(window: &mut Window, cx: &mut App, x: f32, y: f32) {
+    let position = point(px(x), px(y));
+    for _ in 0..2 {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        let _ = window.draw(cx);
+    }
+}
+
 fn click(window: &mut Window, cx: &mut App, x: f32, y: f32, modifiers: Modifiers) {
     let position = point(px(x), px(y));
     window.dispatch_event(
@@ -75,6 +91,7 @@ fn click(window: &mut Window, cx: &mut App, x: f32, y: f32, modifiers: Modifiers
 /// and checked without a screen or screen recording permission. Steps are separated by spaces: a key such as `j` or
 /// `enter`, `click:X,Y` in window points (half the frame's pixels, which are 2x), with modifiers like `cmd-click:X,Y`,
 /// `scroll:X,Y,DY` to scroll what's at that point by DY points (down, positive), as to reach the foot of Settings,
+/// `hover:X,Y` to rest the pointer there, followed by `wait`s for a tooltip to show,
 /// `wait` for half a second, or `window:last` (and `window:first`) to send what follows to the newest window, such as
 /// Welcome or Settings, rather than the first.
 pub fn capture(cx: &mut App) {
@@ -119,6 +136,13 @@ pub fn capture(cx: &mut App) {
                                 parts.next().expect("DY"),
                             );
                             scroll(window, cx, x, y, dy);
+                            window.refresh();
+                            let _ = window.draw(cx);
+                            return;
+                        }
+                        if let Some(place) = step.strip_prefix("hover:") {
+                            let (x, y) = place.split_once(',').expect("hover:X,Y");
+                            hover(window, cx, x.parse().expect("X"), y.parse().expect("Y"));
                             window.refresh();
                             let _ = window.draw(cx);
                             return;

@@ -13,7 +13,9 @@ use gpui_kit::component::diff::{
     DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, Theme, h_flex, v_flex,
 };
@@ -1670,6 +1672,56 @@ fn margin_note(color: Hsla, current: bool, cx: &App) -> Div {
         )
 }
 
+/// A button that shows a small panel when it's hovered: its title, a sentence on what it does, and its key.
+#[derive(IntoElement)]
+struct Hinted {
+    button: Button,
+    id: ElementId,
+    title: String,
+    detail: String,
+    key: Option<&'static str>,
+}
+
+impl Hinted {
+    fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.button = self.button.on_click(handler);
+        self
+    }
+}
+
+impl RenderOnce for Hinted {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Hinted {
+            button,
+            id,
+            title,
+            detail,
+            key,
+        } = self;
+        div()
+            .id(id)
+            .tooltip(move |window, cx| {
+                let (title, detail) = (title.clone(), detail.clone());
+                Tooltip::element(move |_, cx| {
+                    v_flex()
+                        .max_w(rems(17.))
+                        .py_1()
+                        .gap_0p5()
+                        .not_italic()
+                        .child(div().font_semibold().child(title.clone()))
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail.clone()),
+                        )
+                })
+                .key_binding(key.and_then(|key| Keystroke::parse(key).ok()).map(Kbd::new))
+                .build(window, cx)
+            })
+            .child(button)
+    }
+}
+
 /// The rule above a note: the squiggle, or a straight line as thick as the squiggle's stroke.
 fn rule(color: Hsla, heavy: bool, wavy: bool) -> Div {
     if wavy {
@@ -1726,15 +1778,20 @@ fn thread(
     let color = ink(root.ink, theme);
     let id = root.id;
     let resolved = root.resolved.is_some();
-    let button = |name: &'static str, label: String, tip: String| {
-        // Outlined, so they read as buttons, and upright, which the note's italic would otherwise reach.
-        Button::new((name, id as usize))
-            .outline()
-            .xsmall()
-            .not_italic()
-            .label(label)
-            .tooltip(tip)
-    };
+    // Outlined, so they read as buttons, and upright, which the note's italic would otherwise reach; on hover, a panel
+    // saying what each does and its key.
+    let button =
+        |name: &'static str, label: String, (detail, key): (String, Option<&'static str>)| Hinted {
+            button: Button::new((name, id as usize))
+                .outline()
+                .xsmall()
+                .not_italic()
+                .label(label.clone()),
+            id: ElementId::from((name, id as usize)),
+            title: label,
+            detail,
+            key,
+        };
     let (reply, resolve, delete, promote) = (view.clone(), view.clone(), view.clone(), view);
     let promotable = root.ink != Ink::House && root.posted.is_none();
     let promoted = root.promoted;
@@ -1813,7 +1870,10 @@ fn thread(
                     head.child(button(
                         "note-propose",
                         t!("Propose").into_owned(),
-                        t!("Open a pull request adding this as a file in docs/house-notes").into_owned(),
+                        (
+                            t!("Open a pull request adding this as a file in docs/house-notes").into_owned(),
+                            None,
+                        ),
                     )
                     .on_click(
                         move |_, window, cx| {
@@ -1827,7 +1887,7 @@ fn thread(
                         button(
                             "note-posted",
                             t!("On the Forge").into_owned(),
-                            t!("Open it on the forge").into_owned(),
+                            (t!("Open it on the forge").into_owned(), None),
                         )
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
@@ -1846,18 +1906,21 @@ fn thread(
                                 t!("Promote")
                             }
                             .into_owned(),
-                            if answering {
-                                t!("Post this answer in the comment's thread on the forge now, as you (p)")
-                            } else if promoted && forge {
-                                t!("Take it out of your review; it stays here, private (p)")
-                            } else if promoted {
-                                t!("Take it out of the next round (p)")
-                            } else if forge {
-                                t!("Put it in your review, to post on the forge with ⌘Return (p)")
-                            } else {
-                                t!("Put it in the next round for the agent (p)")
-                            }
-                            .into_owned(),
+                            (
+                                if answering {
+                                    t!("Posts this answer in the comment's thread on the forge now, as you.")
+                                } else if promoted && forge {
+                                    t!("Takes it out of your review. It stays here, private.")
+                                } else if promoted {
+                                    t!("Takes it out of the next round.")
+                                } else if forge {
+                                    t!("Puts it in your review, which ⌘Return posts on the forge.")
+                                } else {
+                                    t!("Puts it in the next round, which ⌘Return sends to the agent.")
+                                }
+                                .into_owned(),
+                                Some("p"),
+                            ),
                         )
                         .on_click(move |_, _, cx| {
                             let _ = promote.update(cx, |this, cx| this.promote(&promoting, cx));
@@ -1867,7 +1930,10 @@ fn thread(
                 .child(button(
                     "note-reply",
                     t!("Reply").into_owned(),
-                    t!("Reply to this note (r)").into_owned(),
+                    (
+                        t!("Answers this note, in its thread.").into_owned(),
+                        Some("r"),
+                    ),
                 )
                 .on_click(
                     move |_, window, cx| {
@@ -1884,12 +1950,15 @@ fn thread(
                             t!("Resolve")
                         }
                         .into_owned(),
-                        if resolved {
-                            t!("Open this note again (e)")
-                        } else {
-                            t!("Mark this note dealt with (e)")
-                        }
-                        .into_owned(),
+                        (
+                            if resolved {
+                                t!("Opens this note again.")
+                            } else {
+                                t!("Marks this note dealt with, and fades it.")
+                            }
+                            .into_owned(),
+                            Some("e"),
+                        ),
                     )
                     .on_click(move |_, _, cx| {
                         let _ = resolve.update(cx, |this, cx| this.resolve(id, !resolved, cx));
@@ -1898,7 +1967,7 @@ fn thread(
                 .child(button(
                     "note-delete",
                     t!("Delete").into_owned(),
-                    t!("Delete this note and its replies").into_owned(),
+                    (t!("Deletes this note and its replies for good.").into_owned(), None),
                 )
                 .on_click(
                     move |_, _, cx| {
@@ -2000,19 +2069,23 @@ fn forge_thread(
         .children(said.comments.iter().enumerate().map(|(index, comment)| {
             let answer = (index == 0).then(|| {
                 let (view, marks, id) = (view.clone(), marks.clone(), id.clone());
-                Button::new(SharedString::from(format!("answer {key}")))
-                    .outline()
-                    .xsmall()
-                    .not_italic()
-                    .label(t!("Answer").into_owned())
-                    .tooltip(
-                        t!("Start your answer to this comment, to post on the forge").into_owned(),
-                    )
-                    .on_click(move |_, window, cx| {
-                        if let Some(Mark::Comments(said)) = marks.get(&id) {
-                            let _ = view.update(cx, |this, cx| this.answer(said, window, cx));
-                        }
-                    })
+                Hinted {
+                    button: Button::new(SharedString::from(format!("answer {key}")))
+                        .outline()
+                        .xsmall()
+                        .not_italic()
+                        .label(t!("Answer").into_owned())
+                        .on_click(move |_, window, cx| {
+                            if let Some(Mark::Comments(said)) = marks.get(&id) {
+                                let _ = view.update(cx, |this, cx| this.answer(said, window, cx));
+                            }
+                        }),
+                    id: ElementId::from(SharedString::from(format!("answer-hint {key}"))),
+                    title: t!("Answer").into_owned(),
+                    detail: t!("Starts your answer to this comment, which you post on the forge.")
+                        .into_owned(),
+                    key: None,
+                }
             });
             v_flex()
                 .when(index > 0, |reply| {
