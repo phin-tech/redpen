@@ -14,7 +14,7 @@ use redpen_core::{
 use rust_i18n::t;
 use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
 
-use crate::changes::{ChangesView, Replied};
+use crate::changes::{Asking, ChangesView, Replied};
 use crate::commands::{self, COMMANDS};
 use crate::guides::{Guide, Setup};
 use crate::palette::{self, Palette, Target};
@@ -146,6 +146,7 @@ pub struct MainView {
     changes: Option<Entity<ChangesView>>,
     /// Hears replies to the agent's notes in the changes, to pass them to it.
     _replies: Option<Subscription>,
+    _asks: Option<Subscription>,
     /// Changes show the two sides apart, rather than in one column.
     split: bool,
     /// The tour, while there's one to draw: it's made for the window opened by `open_tour`.
@@ -225,6 +226,7 @@ impl MainView {
             lists_share: restore::lists_share(cx).unwrap_or(LISTS_SHARE),
             changes: None,
             _replies: None,
+            _asks: None,
             split: false,
             tour: None,
         }
@@ -409,6 +411,13 @@ impl MainView {
                 this.reply_to_agent(replied, window, cx)
             },
         ));
+        self._asks = Some(cx.subscribe_in(
+            &changes,
+            window,
+            |this: &mut MainView, _, asking: &Asking, window, cx| {
+                this.ask_agent(Some(asking.text.clone()), window, cx)
+            },
+        ));
         self.changes = Some(changes);
         // Filled from the queue when the diff arrives, or at once if it's been fetched since the last commit.
         // With what's been said on it, for the review comments on its lines.
@@ -534,6 +543,7 @@ impl MainView {
         let changes = cx.new(|cx| ChangesView::local(checkout, split, queue, window, cx));
         changes.read(cx).state.focus_handle(cx).focus(window, cx);
         self._replies = None;
+        self._asks = None;
         self.changes = Some(changes);
         cx.notify();
     }
@@ -744,6 +754,10 @@ impl MainView {
                 "queue.previous" => {
                     return changes.update(cx, |changes, cx| changes.step_file(-1, cx));
                 }
+                // A tour's card is put away first, so Escape doesn't close the changes it's walking through.
+                "app.hide" if changes.read(cx).tour_shown() => {
+                    return changes.update(cx, |changes, cx| changes.tour_hide(cx));
+                }
                 "app.hide" | "queue.changes" => return self.close_changes(window, cx),
                 // Local Changes are read from the clone, so refreshing reads them again, not the forges.
                 "queue.refresh" if local::is_local(&changes.read(cx).key()) => {
@@ -777,6 +791,13 @@ impl MainView {
                 }
                 "changes.since" => {
                     return changes.update(cx, |changes, cx| changes.toggle_since(window, cx));
+                }
+                "changes.tour" => return changes.update(cx, |changes, cx| changes.tour_next(cx)),
+                "changes.tour-back" => {
+                    return changes.update(cx, |changes, cx| changes.tour_back(cx));
+                }
+                "changes.tour-end" => {
+                    return changes.update(cx, |changes, cx| changes.tour_hide(cx));
                 }
                 "changes.promote" => {
                     return changes.update(cx, |changes, cx| changes.promote_current(cx));
@@ -827,6 +848,9 @@ impl MainView {
             | "changes.delete-note"
             | "changes.promote"
             | "changes.since"
+            | "changes.tour"
+            | "changes.tour-back"
+            | "changes.tour-end"
             | "changes.propose"
             | "changes.review"
             | "changes.post-review" => {}

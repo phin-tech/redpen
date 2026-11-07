@@ -121,6 +121,13 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE notes ADD COLUMN suggestion TEXT;",
     // 14: the Forge's review comment a note is a draft answer to, by the Forge's number for it.
     "ALTER TABLE notes ADD COLUMN answers INTEGER;",
+    // 15: the tour an agent made of a pull request's changes, or of Local Changes, by their key: one each, as JSON.
+    "CREATE TABLE tours (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pull TEXT NOT NULL UNIQUE,
+        tour TEXT NOT NULL,
+        seen INTEGER NOT NULL DEFAULT 0
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -622,15 +629,86 @@ impl Database {
         Ok(())
     }
 
-    /// A number that changes whenever a note is added, resolved or deleted, so a view can tell when to read them again.
+    /// A number that changes whenever a note is added, resolved or deleted, or a tour made or ended, so a view can tell
+    /// when to read them again.
     pub fn notes_changed(&self) -> Result<i64, DatabaseError> {
         Ok(self.connection.query_row(
             "SELECT COUNT(*) * 1000003 + COALESCE(MAX(id), 0) * 31 + COUNT(resolved)
                     + COALESCE(SUM(promoted), 0) * 7919 + COUNT(posted) * 104729
+                    + (SELECT COALESCE(MAX(id), 0) * 1299709 + COUNT(*) * 15485863 FROM tours)
              FROM notes",
             [],
             |row| row.get(0),
         )?)
+    }
+
+    /// Keeps `tour` as the tour of the changes `pull` names (by `Pull::key`, or a Local Changes key), in place of any
+    /// before it, and says its id.
+    pub fn set_tour(&self, pull: &str, tour: &crate::tours::NewTour) -> Result<i64, DatabaseError> {
+        let kept = crate::tours::Tour {
+            id: 0,
+            title: tour.title.clone(),
+            by: tour.by.clone(),
+            at: Timestamp::now(),
+            head: tour.head.clone(),
+            seen: false,
+            stops: tour.stops.clone(),
+        };
+        let json = serde_json::to_string(&kept).expect("a tour is plain data");
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute("DELETE FROM tours WHERE pull = ?1", params![pull])?;
+        transaction.execute(
+            "INSERT INTO tours (pull, tour) VALUES (?1, ?2)",
+            params![pull, json],
+        )?;
+        let id = transaction.last_insert_rowid();
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    /// The tour of the changes `pull` names, if there is one made on `head`, their head commit now. One made on
+    /// another is forgotten, since new commits may have moved its stops.
+    pub fn tour(
+        &self,
+        pull: &str,
+        head: &str,
+    ) -> Result<Option<crate::tours::Tour>, DatabaseError> {
+        let row: Option<(i64, String, bool)> = self
+            .connection
+            .query_row(
+                "SELECT id, tour, seen FROM tours WHERE pull = ?1",
+                params![pull],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        // A tour that can't be read, from a newer app, is as good as none.
+        let tour = row.and_then(|(id, json, seen)| {
+            serde_json::from_str::<crate::tours::Tour>(&json)
+                .ok()
+                .map(|tour| crate::tours::Tour { id, seen, ..tour })
+        });
+        match tour {
+            Some(tour) if tour.head == head => Ok(Some(tour)),
+            Some(_) => {
+                self.end_tour(pull)?;
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Notes that you've been shown the tour of `pull`'s changes.
+    pub fn see_tour(&self, pull: &str) -> Result<(), DatabaseError> {
+        self.connection
+            .execute("UPDATE tours SET seen = 1 WHERE pull = ?1", params![pull])?;
+        Ok(())
+    }
+
+    /// Forgets the tour of `pull`'s changes.
+    pub fn end_tour(&self, pull: &str) -> Result<(), DatabaseError> {
+        self.connection
+            .execute("DELETE FROM tours WHERE pull = ?1", params![pull])?;
+        Ok(())
     }
 
     /// Your marks on pull requests, by `Pull::key`, each pull request's in the order they were put on.
@@ -752,6 +830,65 @@ mod tests {
     use crate::notes::{Ink, Lines, NewNote, Side};
     use crate::{Forge, Hold, TokenSource};
     use jiff::Timestamp;
+
+    #[test]
+    fn a_tour_is_kept_for_its_changes_replaced_by_the_next_and_ends() {
+        use crate::tours::{NewTour, Stop};
+        let database = Database::in_memory().unwrap();
+        let tour = |title: &str| NewTour {
+            title: title.into(),
+            by: "Claude Code".into(),
+            head: "h1".into(),
+            stops: vec![Stop {
+                path: "src/pool.rs".into(),
+                lines: Some(Lines {
+                    side: Side::New,
+                    start: 3,
+                    end: 4,
+                }),
+                code: "pub struct Pool {".into(),
+                title: "The pool".into(),
+                body: "Start here.".into(),
+            }],
+        };
+        assert_eq!(database.tour("acme/api#1", "h1").unwrap(), None);
+        let before = database.notes_changed().unwrap();
+        let first = database
+            .set_tour("acme/api#1", &tour("Moving to tokio"))
+            .unwrap();
+        let kept = database.tour("acme/api#1", "h1").unwrap().unwrap();
+        assert_eq!(
+            (kept.id, kept.title.as_str(), kept.stops.len()),
+            (first, "Moving to tokio", 1)
+        );
+        assert_eq!(kept.stops[0].lines.map(|lines| lines.end), Some(4));
+        assert_ne!(
+            database.notes_changed().unwrap(),
+            before,
+            "a view should read it"
+        );
+        // Another for the same changes takes its place, as a new tour, and another pull request has its own.
+        let second = database.set_tour("acme/api#1", &tour("Again")).unwrap();
+        assert!(second > first);
+        assert_eq!(
+            database.tour("acme/api#1", "h1").unwrap().unwrap().title,
+            "Again"
+        );
+        database.set_tour("acme/api#2", &tour("Other")).unwrap();
+        // Kept until you've seen it, and told so, and after that for as long as the head commit is the same.
+        assert!(!database.tour("acme/api#2", "h1").unwrap().unwrap().seen);
+        database.see_tour("acme/api#2").unwrap();
+        assert!(database.tour("acme/api#2", "h1").unwrap().unwrap().seen);
+        assert_eq!(
+            database.tour("acme/api#2", "h1").unwrap().unwrap().title,
+            "Other"
+        );
+        // A new commit ends it, for good, even if the old head comes back.
+        assert_eq!(database.tour("acme/api#2", "h2").unwrap(), None);
+        assert_eq!(database.tour("acme/api#2", "h1").unwrap(), None);
+        database.end_tour("acme/api#1").unwrap();
+        assert_eq!(database.tour("acme/api#1", "h1").unwrap(), None);
+    }
 
     fn new_note(pull: Option<&str>, ink: Ink, body: &str) -> NewNote {
         NewNote {

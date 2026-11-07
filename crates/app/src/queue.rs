@@ -278,6 +278,19 @@ impl Queue {
         self.data(cx, "no notes", |database| database.notes(key, repo))
     }
 
+    /// The tour an agent made of the changes `key` names, a pull request's or Local Changes', if there is one made on
+    /// `head`, their head commit now.
+    pub fn tour_on(&self, key: &str, head: &str, cx: &App) -> Option<redpen_core::tours::Tour> {
+        self.data(cx, "no tour", |database| database.tour(key, head))
+    }
+
+    /// Notes that you've been shown the tour of the changes `key` names.
+    pub fn see_tour(&self, key: &str, cx: &App) {
+        self.data(cx, "tour not marked seen", |database| {
+            database.see_tour(key)
+        });
+    }
+
     /// The note with `id`, if it's still kept.
     pub fn note(&self, id: i64, cx: &App) -> Option<Note> {
         self.data(cx, "no note", |database| database.note(id))
@@ -771,6 +784,10 @@ impl Queue {
                 for note in sample::notes(pull, &diff) {
                     self.add_note(&note, cx);
                 }
+                let tour = sample::tour(&diff, &pull.head);
+                self.data(cx, "tour not kept", |database| {
+                    database.set_tour(&pull.key(), &tour).map(|_| ())
+                });
             }
             let patch = Patch::Loaded(diff.into());
             self.patches.insert(key, (head, patch));
@@ -1018,6 +1035,57 @@ mod sample {
                 "A lease that can't be had ends the worker here. Log it and take the next job instead?",
             ),
         ]
+    }
+
+    /// A made-up tour of [`diff`]: where to start, and what to notice on the way.
+    pub fn tour(diff: &str, head: &str) -> redpen_core::tours::NewTour {
+        use redpen_core::tours::Stop;
+        let stop = |path: &str, code: &str, title: &str, body: &str| {
+            let shown = lines_of(diff, path, Side::New);
+            Stop {
+                path: path.to_string(),
+                lines: redpen_core::notes::find(code, None, Side::New, &shown)
+                    .filter(|_| !code.is_empty()),
+                code: code.to_string(),
+                title: title.to_string(),
+                body: body.to_string(),
+            }
+        };
+        redpen_core::tours::NewTour {
+            title: "Moving the pool onto tokio".to_string(),
+            by: "Claude Code".to_string(),
+            head: head.to_string(),
+            stops: vec![
+                stop(
+                    "Cargo.toml",
+                    "tokio = { version = \"1\", features = [\"rt-multi-thread\", \"sync\", \"time\"] }",
+                    "It starts with a dependency",
+                    "Everything else follows from this line: the pool no longer owns threads, it asks tokio's \
+                     runtime for tasks. Only the features it needs are on.",
+                ),
+                stop(
+                    "src/pool.rs",
+                    "workers: JoinSet<()>,",
+                    "Workers are tasks now",
+                    "A `JoinSet` takes the place of a vector of thread handles. Dropping the pool drops the set, \
+                     which cancels its tasks, so there's no `join` loop to write any more.",
+                ),
+                stop(
+                    "src/pool.rs",
+                    "let (sender, receiver) = mpsc::channel(size * 4);",
+                    "The queue's depth",
+                    "The channel holds four jobs per worker before a sender waits. That number is a guess, which \
+                     is worth asking about.",
+                ),
+                stop(
+                    "docs/pool.md",
+                    "",
+                    "The docs say it too",
+                    "A new page describes the same change for readers who never open the code, and says when a \
+                     lease runs out.",
+                ),
+            ],
+        }
     }
 
     /// A made-up conversation: a bot's summary, a review, a comment on a line, and a reply.

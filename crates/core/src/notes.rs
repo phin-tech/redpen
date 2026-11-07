@@ -75,7 +75,7 @@ impl Side {
 }
 
 /// The lines a note is on, one-based and inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lines {
     pub side: Side,
     pub start: u32,

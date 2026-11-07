@@ -43,6 +43,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   (`changes::Subject::Local`), read with `git` by `redpen_core::local`. Its notes never go to a Forge
   (`docs/adr/0002-…`); ⌘Return sends a Round (`redpen_core::rounds`) to the agent writing it, which `redpen poll`
   hands over. `redpen skill` is the skill telling an agent so (`crates/mcp/src/skill.md`).
+- Agent tours: an agent offers one with `start_tour` (`redpen tour`), stops on lines of a pull request's diff or of
+  Local Changes, kept in the database (`redpen_core::tours`) because the agent's MCP server is another process. It's
+  kept while the head commit is the one it was made on (new commits end it), and replaced when the agent makes another.
+  `changes.rs` shows it as a card floating over the diff (`tour_card`), offered first if unseen, then stop by stop (`t`,
+  `⇧T`, Escape puts it away), scrolling the diff to each stop; the Tour button in the heading brings it back or, with
+  none, asks the agent for one, and the card's Ask starts a message to the agent about the stop.
 - `cli.rs`: installs the `redpen` command (a link in `~/.local/bin`, `redpen_core::cli`) and the skill, from Settings
   or the Red Pen menu.
 - `hooks.rs`: runs the Hooks in `hooks.toml` (`docs/hooks.md`); `redpen_core::hooks` tells what's new at each

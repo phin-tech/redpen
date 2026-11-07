@@ -130,6 +130,12 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                 run(t!("Post Your Review"), "changes.post-review"),
                 run(t!("Propose the House Note to the Team"), "changes.propose"),
                 run(t!("Ask the Agent about the Selection"), "changes.ask"),
+                run(
+                    t!("Show the Agent's Tour or Go On to Its Next Stop"),
+                    "changes.tour",
+                ),
+                run(t!("Go Back a Stop in the Tour"), "changes.tour-back"),
+                run(t!("Put the Tour Away"), "changes.tour-end"),
                 run(t!("Show Only What's New since You Looked"), "changes.since"),
                 run(t!("Show or Hide Bots' Comments"), "queue.bots"),
                 run(t!("Next Pull Request"), "queue.next"),

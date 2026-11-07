@@ -27,6 +27,7 @@ use redpen_core::notes::{
     Ink, Lines, NewNote, Note, Side, code_at, commented, find, lines_of, place, review,
 };
 use redpen_core::rounds;
+use redpen_core::tours::{self, Tour};
 use redpen_core::{Comment, CommentKind, Pull, Verdict};
 use rust_i18n::t;
 
@@ -62,6 +63,15 @@ struct Writing {
     summary: String,
     verdict: Verdict,
     promoted: Vec<(Note, Option<Lines>)>,
+}
+
+/// A tour an agent made of these changes, and where in it you are: none while it's only offered, and the card up or
+/// put away.
+struct TourView {
+    tour: Tour,
+    at: Option<usize>,
+    /// Whether its card is up. Put away, the tour is kept for the Tour button to bring back.
+    shown: bool,
 }
 
 /// A note being written, at the foot of the diff.
@@ -214,6 +224,8 @@ pub struct ChangesView {
     /// What [`Queue::notes_changed`] said when they were read.
     read: i64,
     composing: Option<Composing>,
+    /// The tour an agent has made of them, offered or under way.
+    tour: Option<TourView>,
     /// A note asked to be shown before the diff had arrived to show it in.
     revealing: Option<i64>,
     /// The note or review comment moved to last, which the keys act on.
@@ -236,7 +248,13 @@ pub struct ChangesView {
     _reading: Task<()>,
 }
 
+/// You've asked about a stop of the tour, so the agent panel gets a message started about it, to finish.
+pub struct Asking {
+    pub text: String,
+}
+
 impl EventEmitter<Replied> for ChangesView {}
+impl EventEmitter<Asking> for ChangesView {}
 
 impl ChangesView {
     /// The changes of `pull`, with `since`, the head commit they were last looked at, if it's changed since.
@@ -308,6 +326,7 @@ impl ChangesView {
             notes: vec![],
             read: i64::MIN,
             composing: None,
+            tour: None,
             revealing: None,
             current: None,
             said: since.as_ref().map(|base| {
@@ -336,8 +355,349 @@ impl ChangesView {
             return;
         }
         self.notes = queue.notes_on(&self.subject.key(), self.subject.repo(), cx);
+        // A tour comes from the agent's process like the notes, and a new one starts over, offered.
+        let made = queue.tour_on(&self.subject.key(), self.subject.head(), cx);
+        match (&self.tour, made) {
+            (Some(shown), Some(made)) if shown.tour.id == made.id => {}
+            // One you haven't been shown is offered; one you have waits for the Tour button.
+            (_, Some(made)) => {
+                self.tour = Some(TourView {
+                    shown: !made.seen,
+                    tour: made,
+                    at: None,
+                })
+            }
+            (_, None) => self.tour = None,
+        }
         self.read = changed;
         cx.notify();
+    }
+
+    /// Whether the tour's card is up, which Escape puts away before it closes the changes.
+    pub fn tour_shown(&self) -> bool {
+        self.tour.as_ref().is_some_and(|tour| tour.shown)
+    }
+
+    /// What the tour does next. With none, it asks the agent for one. If it's been put away, it brings it back, where
+    /// you were. Offered, it starts; under way, it goes on to the next stop, and after the last, finishes.
+    pub fn tour_next(&mut self, cx: &mut Context<Self>) {
+        let Some(TourView { tour, at, shown }) = &mut self.tour else {
+            return self.ask_for_tour(cx);
+        };
+        match (*shown, *at) {
+            (false, _) => *shown = true,
+            (true, None) => *at = Some(0),
+            (true, Some(stop)) if stop + 1 < tour.stops.len() => *at = Some(stop + 1),
+            // After the last, it's put away, and starts again from the first the next time.
+            (true, Some(_)) => {
+                *shown = false;
+                *at = None;
+                self.tour_seen(cx);
+                return cx.notify();
+            }
+        }
+        self.tour_seen(cx);
+        self.show_stop(cx);
+    }
+
+    /// The Tour button: puts the card away if it's up, and otherwise does what [`ChangesView::tour_next`] does.
+    fn tour_button(&mut self, cx: &mut Context<Self>) {
+        if self.tour_shown() {
+            self.tour_hide(cx);
+        } else {
+            self.tour_next(cx);
+        }
+    }
+
+    /// Goes back to the stop before, if a tour's under way and past its first.
+    pub fn tour_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(TourView {
+            at: Some(stop),
+            shown: true,
+            ..
+        }) = &mut self.tour
+            && *stop > 0
+        {
+            *stop -= 1;
+            self.show_stop(cx);
+        }
+    }
+
+    /// Puts the tour's card away. The tour stays, as long as the head commit does, to bring back with the Tour button.
+    pub fn tour_hide(&mut self, cx: &mut Context<Self>) {
+        if let Some(tour) = self.tour.as_mut().filter(|tour| tour.shown) {
+            tour.shown = false;
+            self.tour_seen(cx);
+            cx.notify();
+        }
+    }
+
+    /// Keeps that you've been shown the tour, so it isn't offered again when the changes are opened another time.
+    fn tour_seen(&self, cx: &mut Context<Self>) {
+        self.queue.read(cx).see_tour(&self.subject.key(), cx);
+    }
+
+    /// Asks the agent to make a tour, in the pull request's conversation, if it's one the agent talks about.
+    fn ask_for_tour(&mut self, cx: &mut Context<Self>) {
+        if self.subject.pull().is_none() {
+            self.said = Some(t!("The agent hasn't made a tour of these changes yet.").into_owned());
+            return cx.notify();
+        }
+        self.said = Some(t!("Asked the agent for a tour.").into_owned());
+        cx.emit(Replied {
+            pull: self.name.clone(),
+            message: t!(
+                "Give me a guided tour of this pull request: offer it with start_tour, the few places that matter, in the order that makes sense of the change."
+            )
+            .into_owned(),
+        });
+        cx.notify();
+    }
+
+    /// Starts a message to the agent about the stop the tour is at, to ask it about it.
+    fn ask_about_stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.asking(cx) {
+            cx.emit(Asking { text });
+        }
+    }
+
+    /// Scrolls the diff to the tour's current stop and selects its lines, where its code is now.
+    fn show_stop(&mut self, cx: &mut Context<Self>) {
+        let Some(TourView {
+            tour,
+            at: Some(stop),
+            ..
+        }) = &self.tour
+        else {
+            return;
+        };
+        let stop = tour.stops[*stop].clone();
+        let Showing::Files(files) = &self.showing else {
+            return cx.notify();
+        };
+        let index = files
+            .iter()
+            .position(|file| file.path.as_ref() == stop.path);
+        let now = self
+            .diff
+            .as_deref()
+            .and_then(|diff| tours::place(&stop, diff));
+        match index {
+            Some(index) => self.go_to(index, &stop.path, now, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// The Tour button in the heading: shows the tour, or puts it away, or asks the agent for one.
+    fn tour_button_element(&self, cx: &mut Context<Self>) -> Option<Hinted> {
+        // Local Changes' agent is the one writing them, so there's no one to ask for a tour of them.
+        if self.tour.is_none() && self.subject.pull().is_none() {
+            return None;
+        }
+        let detail = match &self.tour {
+            Some(tour) if tour.shown => t!("Puts the tour away. This button brings it back."),
+            Some(_) => t!("Shows the agent's tour of these changes, where you left off."),
+            None => t!("Asks the agent to walk you through these changes."),
+        }
+        .into_owned();
+        Some(Hinted {
+            button: Button::new("tour")
+                .small()
+                .label(t!("Tour").into_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.tour_button(cx))),
+            id: ElementId::from("tour-hint"),
+            title: t!("Tour").into_owned(),
+            detail,
+            key: Some("t"),
+        })
+    }
+
+    /// The card over the diff: the tour on offer, or the stop it's at.
+    fn tour_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let TourView { tour, at, shown } = self.tour.as_ref()?;
+        if !shown {
+            return None;
+        }
+        let total = tour.stops.len();
+        let button =
+            |name: &'static str, label: String, detail: String, key: Option<&'static str>| Hinted {
+                button: Button::new(name).outline().xsmall().label(label.clone()),
+                id: ElementId::from(name),
+                title: label,
+                detail,
+                key,
+            };
+        let theme = cx.theme();
+        let shown = |at: Option<usize>| match at {
+            Some(stop) => t!("Stop %{n} of %{total}", n = stop + 1, total = total).into_owned(),
+            None => t!("%{total} stops", total = total).into_owned(),
+        };
+        let head = h_flex()
+            .gap_2()
+            .text_sm()
+            .child(
+                div()
+                    .font_semibold()
+                    .text_color(theme.primary)
+                    .child(t!("TOUR").into_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(tour.title.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child(shown(*at)),
+            );
+        let card = v_flex()
+            .id("tour-card")
+            .occlude()
+            .absolute()
+            .right_6()
+            .bottom_6()
+            .w(rems(27.))
+            .max_w_full()
+            .p_4()
+            .gap_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_lg()
+            .child(head);
+        let card = match at {
+            None => card
+                .child(
+                    div().text_sm().child(
+                        t!(
+                            "%{agent} made a tour of this change, to walk you through it.",
+                            agent = tour.by.clone()
+                        )
+                        .into_owned(),
+                    ),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            button(
+                                "tour-start",
+                                t!("Start").into_owned(),
+                                t!("Scrolls to the first stop, and shows what to notice there.")
+                                    .into_owned(),
+                                Some("t"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.tour_next(cx))),
+                        )
+                        .child(
+                            button(
+                                "tour-dismiss",
+                                t!("Not now").into_owned(),
+                                t!("Puts the tour away. The Tour button brings it back.")
+                                    .into_owned(),
+                                Some("escape"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx))),
+                        ),
+                ),
+            Some(at) => {
+                let stop = &tour.stops[*at];
+                let in_files = matches!(&self.showing, Showing::Files(files)
+                    if files.iter().any(|file| file.path.as_ref() == stop.path));
+                let gone = !in_files
+                    || (stop.lines.is_some()
+                        && self
+                            .diff
+                            .as_deref()
+                            .is_none_or(|diff| tours::place(stop, diff).is_none()));
+                let last = *at + 1 == total;
+                card.child(div().font_semibold().child(stop.title.clone()))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .font_family(theme.mono_font_family.clone())
+                            .child(stop.at())
+                            .when(gone, |row| {
+                                row.child(t!("· its code has changed since").into_owned())
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("tour-body")
+                            .max_h(rems(12.))
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .child(
+                                TextView::markdown(
+                                    SharedString::from(format!("tour {} stop {at}", tour.id)),
+                                    stop.body.clone(),
+                                )
+                                .selectable(true),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "tour-back",
+                                    t!("Back").into_owned(),
+                                    t!("Goes back to the stop before.").into_owned(),
+                                    Some("shift-t"),
+                                )
+                                .disabled(*at == 0)
+                                .on_click(cx.listener(|this, _, _, cx| this.tour_back(cx))),
+                            )
+                            .child(
+                                button(
+                                    "tour-next",
+                                    if last { t!("Finish") } else { t!("Next") }.into_owned(),
+                                    if last {
+                                        t!("Ends the tour.")
+                                    } else {
+                                        t!("Scrolls to the next stop.")
+                                    }
+                                    .into_owned(),
+                                    Some("t"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.tour_next(cx))),
+                            )
+                            .child(
+                                button(
+                                    "tour-ask",
+                                    t!("Ask").into_owned(),
+                                    t!("Starts a message to the agent about this stop, to finish with your question.")
+                                        .into_owned(),
+                                    Some("a"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_about_stop(cx))),
+                            )
+                            .child(div().flex_1())
+                            .when(!last, |row| {
+                                row.child(
+                                    button(
+                                        "tour-close",
+                                        t!("Close").into_owned(),
+                                        t!("Puts the tour away, where you are in it. The Tour button brings it back.")
+                                            .into_owned(),
+                                        Some("escape"),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx))),
+                                )
+                            }),
+                    )
+            }
+        };
+        Some(card.into_any_element())
     }
 
     /// Starts a note on the selected lines, or says to select some.
@@ -1065,6 +1425,28 @@ impl ChangesView {
     /// What to start a message to the agent with, to ask about what's selected: the lines, quoted, or else the note or
     /// review comment moved to last.
     pub fn asking(&self, cx: &App) -> Option<String> {
+        let said = self.asking_about_selection(cx);
+        // At a stop of the tour, it's the stop that's asked about, with the lines it's on quoted if it has some.
+        match &self.tour {
+            Some(TourView {
+                tour,
+                at: Some(at),
+                shown: true,
+            }) => {
+                let stop = &tour.stops[*at];
+                let about = format!("About stop {} of the tour “{}”, ", at + 1, tour.title);
+                Some(
+                    match said.as_deref().and_then(|said| said.strip_prefix("About ")) {
+                        Some(rest) => format!("{about}{rest}"),
+                        None => format!("{about}{}: ", stop.at()),
+                    },
+                )
+            }
+            _ => said,
+        }
+    }
+
+    fn asking_about_selection(&self, cx: &App) -> Option<String> {
         if let (Some(range), Some(diff)) = (self.state.read(cx).selected_lines(), &self.diff) {
             let side = match range.side() {
                 DiffSide::Original => Side::Old,
@@ -1683,6 +2065,11 @@ struct Hinted {
 }
 
 impl Hinted {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.button = self.button.disabled(disabled);
+        self
+    }
+
     fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.button = self.button.on_click(handler);
         self
@@ -2141,6 +2528,8 @@ impl Render for ChangesView {
         let view = cx.entity().downgrade();
         let adding = view.clone();
         let composer = self.composer(cx);
+        let tour_card = self.tour_card(cx);
+        let tour_button = self.tour_button_element(cx);
         let forge = self.subject.pull().is_some();
         let theme = cx.theme();
         let heading = v_flex()
@@ -2160,6 +2549,7 @@ impl Render for ChangesView {
                             .font_semibold()
                             .child(self.subject.title()),
                     )
+                    .children(tour_button)
                     .child(
                         div().tour_target("review").child(Button::new("review")
                             .small()
@@ -2326,13 +2716,18 @@ impl Render for ChangesView {
                             .flex_col()
                             .tour_target("diff")
                             .child(
-                                div().flex_1().min_h_0().child(
-                                    Diff::new(&self.state)
-                                        .soft_wrap(true)
-                                        .annotations(annotations)
-                                        .decorations(decorations)
-                                        .render_annotation(move |annotation, _, cx| {
-                                            match shown.get(annotation.id()) {
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .child(
+                                        Diff::new(&self.state)
+                                            .soft_wrap(true)
+                                            .annotations(annotations)
+                                            .decorations(decorations)
+                                            .render_annotation(move |annotation, _, cx| match shown
+                                                .get(annotation.id())
+                                            {
                                                 Some(Mark::Note(shown)) => thread(
                                                     shown,
                                                     current.as_ref() == Some(annotation.id()),
@@ -2354,15 +2749,15 @@ impl Render for ChangesView {
                                                     cx,
                                                 ),
                                                 None => Empty.into_any_element(),
-                                            }
-                                        })
-                                        .on_add_annotation(move |range, window, cx| {
-                                            let _ = adding.update(cx, |this, cx| {
-                                                this.compose_on(range, window, cx)
-                                            });
-                                        })
-                                        .size_full(),
-                                ),
+                                            })
+                                            .on_add_annotation(move |range, window, cx| {
+                                                let _ = adding.update(cx, |this, cx| {
+                                                    this.compose_on(range, window, cx)
+                                                });
+                                            })
+                                            .size_full(),
+                                    )
+                                    .children(tour_card),
                             )
                             .children(composer),
                     )

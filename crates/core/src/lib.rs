@@ -17,6 +17,7 @@ pub mod rounds;
 pub mod seen;
 mod settings;
 mod state;
+pub mod tours;
 
 pub use agent::{AcpAgent, AgentKind, Chosen};
 pub use files::{move_files, write_atomically};

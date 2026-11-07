@@ -121,6 +121,9 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("shift-p", "changes.propose", Some(CHANGES)),
     ("a", "changes.ask", Some(CHANGES)),
     ("shift-s", "changes.since", Some(CHANGES)),
+    // The tour an agent made: start it or go on, and back. Escape ends it, as it closes the changes.
+    ("t", "changes.tour", Some(CHANGES)),
+    ("shift-t", "changes.tour-back", Some(CHANGES)),
     ("primary-enter", "changes.review", Some(CHANGES)),
     // In the review being written, the same key posts it.
     (

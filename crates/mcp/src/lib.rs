@@ -201,6 +201,42 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "start_tour",
+            "description": "Offers the user a guided tour of a pull request's changes (or of Local Changes, named by a \
+                folder): stops in the order to read them, each on some lines of the diff with a title and a few words \
+                on what to notice. The user starts it in Red Pen, which scrolls the diff to each stop and shows what \
+                you wrote over it, one at a time, with Back and Next. Use it when they ask to be walked through a \
+                change, not for a list of problems (use notes for those). Begin with the change that makes the others \
+                make sense, and keep to the few places that matter, at most 20. A tour is kept only \
+                in Red Pen, for as long as the changes' head commit is the one it was made on; a new one replaces the last for the \
+                same changes. Tell the user to open the changes (c) if \
+                they aren't looking at them.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "title": { "type": "string", "description": "What the tour is of, such as \"Moving the pool onto tokio\"." },
+                    "stops": {
+                        "type": "array",
+                        "description": "The places to stop, in reading order.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "The file, as the diff names it." },
+                                "start": { "type": "integer", "description": "The first line, by the diff's numbering; leave out for the whole file." },
+                                "end": { "type": "integer", "description": "The last line; the first if left out." },
+                                "side": { "type": "string", "enum": ["new", "old"], "description": "new (the default) for the lines as the change makes them, old for removed lines." },
+                                "title": { "type": "string", "description": "A few words: what this stop is." },
+                                "body": { "type": "string", "description": "What to notice and why, in Markdown. A short paragraph." },
+                            },
+                            "required": ["path", "title", "body"],
+                        },
+                    },
+                },
+                "required": ["pull", "title", "stops"],
+            },
+        },
+        {
             "name": "draft_reply",
             "description": "Drafts an answer to a review comment someone left on a pull request's lines on the forge. \
                 The conversation from pull_request numbers those comments. The draft is a note on that thread in Red \
@@ -259,6 +295,7 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "add_note" => return add_note(database, arguments),
         "suggest_change" => return suggest_change(database, arguments),
         "draft_reply" => return draft_reply(database, arguments),
+        "start_tour" => return start_tour(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -463,6 +500,17 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
                 }),
             )
         }
+        // `tour owner/repo#1 '{"title": "…", "stops": [{"path": "…", "start": 3, "title": "…", "body": "…"}]}'`.
+        Some("tour") => {
+            let mut arguments: Value = words
+                .get(2)
+                .and_then(|json| serde_json::from_str(json).ok())
+                .ok_or(
+                    "Give the tour as JSON after the pull request: {\"title\": \"…\", \"stops\": [{\"path\": \"…\", \"start\": 3, \"title\": \"…\", \"body\": \"…\"}]}",
+                )?;
+            arguments["pull"] = json!(words.get(1));
+            ("start_tour", arguments)
+        }
         // `answer owner/repo#1 901 The words`: a draft answer to the forge's comment 901.
         Some("answer") => (
             "draft_reply",
@@ -491,7 +539,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 16] = [
+pub const COMMANDS: [&str; 17] = [
     "queue",
     "mine",
     "following",
@@ -502,6 +550,7 @@ pub const COMMANDS: [&str; 16] = [
     "note",
     "suggest",
     "answer",
+    "tour",
     "reply",
     "resolve",
     "poll",
@@ -525,6 +574,8 @@ pub const USAGE: &str = "Usage: redpen <command>
   suggest owner/repo#123 path:start[-end] code [why]
                            suggests code, one argument, in place of those lines; the user may promote it
                            to their review on the forge as a suggested change
+  tour owner/repo#123 json   offers a guided tour of its changes, as JSON with a title and stops, each stop
+                           having path, start, end, title and body; the user starts it in Red Pen
   answer owner/repo#123 comment text
                            drafts an answer to a review comment on the forge, by the number show gives it;
                            the user posts it from Red Pen
@@ -819,6 +870,110 @@ fn suggest_change(database: &Database, arguments: &Value) -> Result<String, Stri
     // A fenced answer would nest its fence in the block the forge shows.
     arguments["suggestion"] = json!(unfenced(suggestion));
     add_note(database, &arguments)
+}
+
+/// A tour of `pull`'s changes, kept for Red Pen to show. Each stop is checked against the diff, so a tour doesn't send
+/// the user to lines that aren't there.
+fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> {
+    let title = arguments
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let given = arguments
+        .get("stops")
+        .and_then(Value::as_array)
+        .filter(|stops| !stops.is_empty())
+        .ok_or("A tour needs stops: where to look, with a title and what to notice.")?;
+    if title.is_empty() {
+        return Err("Give the tour a title, what it's of.".to_string());
+    }
+    if given.len() > redpen_core::tours::MOST_STOPS {
+        return Err(format!(
+            "A tour has at most {} stops. Keep to the places that matter, and say the rest in the conversation.",
+            redpen_core::tours::MOST_STOPS
+        ));
+    }
+    let on = on(database, arguments)?;
+    let diff = on.diff(database);
+    let mut stops = vec![];
+    for (number, stop) in given.iter().enumerate() {
+        let number = number + 1;
+        let text = |key: &str| {
+            stop.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let path = text("path");
+        let (stop_title, body) = (text("title"), text("body"));
+        if path.is_empty() || stop_title.is_empty() || body.is_empty() {
+            return Err(format!("Stop {number} needs a path, a title and a body."));
+        }
+        let side = match stop.get("side").and_then(Value::as_str) {
+            Some("old") => Side::Old,
+            _ => Side::New,
+        };
+        let start = stop
+            .get("start")
+            .and_then(Value::as_u64)
+            .map(|line| line as u32);
+        let end = stop
+            .get("end")
+            .and_then(Value::as_u64)
+            .map(|line| line as u32);
+        let lines = start.map(|start| Lines {
+            side,
+            start,
+            end: end.unwrap_or(start).max(start),
+        });
+        let code = match (&lines, &diff) {
+            (Some(lines), Some(diff)) => {
+                let code = code_at(&lines_of(diff, &path, lines.side), lines.start, lines.end);
+                if code.is_empty() {
+                    return Err(format!(
+                        "Stop {number}: {path} lines {}-{} aren't in the diff, which numbers the {} side. Stops \
+                         are on lines the diff shows.",
+                        lines.start,
+                        lines.end,
+                        side.key()
+                    ));
+                }
+                code
+            }
+            _ => String::new(),
+        };
+        stops.push(redpen_core::tours::Stop {
+            path,
+            lines,
+            code,
+            title: stop_title,
+            body,
+        });
+    }
+    database
+        .set_tour(
+            &on.key(),
+            &redpen_core::tours::NewTour {
+                title: title.to_string(),
+                by: writer(),
+                head: on.head().to_string(),
+                stops: stops.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    let list: Vec<String> = stops
+        .iter()
+        .enumerate()
+        .map(|(index, stop)| format!("{}. {}: {}", index + 1, stop.at(), stop.title))
+        .collect();
+    Ok(format!(
+        "Tour \"{title}\" is ready, {} stops:\n{}\nThe user starts it in Red Pen, over the changes (c): tell them \
+         to open those if they aren't looking at them.",
+        stops.len(),
+        list.join("\n")
+    ))
 }
 
 /// A draft answer to the review comment on the forge numbered `comment`, kept as a note on its lines for the user to
@@ -1465,6 +1620,7 @@ mod tests {
                 "notes",
                 "add_note",
                 "suggest_change",
+                "start_tour",
                 "draft_reply",
                 "resolve_note",
                 "diff"
@@ -1879,6 +2035,99 @@ diff --git a/README.md b/README.md
         let key = Checkout::open(&root).unwrap().key();
         let notes = database.notes(&key, "anything").unwrap();
         assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn an_agent_offers_a_tour_whose_stops_are_checked_against_the_diff_and_kept_for_red_pen() {
+        let database = database();
+        let root = clone("tour");
+        let folder = root.display().to_string();
+        let key = Checkout::open(&root).unwrap().key();
+        let head = Checkout::open(&root).unwrap().head;
+        let tour = json!({
+            "pull": folder, "title": "Leases",
+            "stops": [
+                {"path": "pool.rs", "start": 2, "title": "Where it's taken", "body": "The lease starts here."},
+                {"path": "pool.rs", "title": "The whole file", "body": "Read it top to bottom."},
+            ],
+        });
+        let said = call(&database, "start_tour", tour.clone());
+        assert!(
+            said.starts_with("Tour \"Leases\" is ready, 2 stops:"),
+            "{said}"
+        );
+        assert!(
+            said.contains("1. pool.rs:2: Where it's taken")
+                && said.contains("2. pool.rs: The whole file"),
+            "{said}"
+        );
+        let kept = database.tour(&key, &head).unwrap().unwrap();
+        // The code on its lines is kept, which finds them again after new commits.
+        assert_eq!(kept.stops[0].code.trim(), "lease();");
+        assert_eq!(kept.stops[1].lines, None);
+        assert_eq!(kept.by, "an agent");
+        // Another replaces it.
+        let mut again = tour.clone();
+        again["title"] = json!("Leases, again");
+        call(&database, "start_tour", again);
+        assert_eq!(
+            database.tour(&key, &head).unwrap().unwrap().title,
+            "Leases, again"
+        );
+        for (change, wanted) in [
+            (json!({"stops": []}), "needs stops"),
+            (json!({"title": " "}), "Give the tour a title"),
+            (
+                json!({"stops": [{"path": "pool.rs", "start": 99, "title": "x", "body": "y"}]}),
+                "aren't in the diff",
+            ),
+            (
+                json!({"stops": [{"path": "pool.rs", "title": "x"}]}),
+                "Stop 1 needs a path, a title and a body",
+            ),
+        ] {
+            let mut arguments = tour.clone();
+            for (key, value) in change.as_object().unwrap() {
+                arguments[key] = value.clone();
+            }
+            let error = super::call(&database, "start_tour", &arguments).unwrap_err();
+            assert!(error.contains(wanted), "{error}");
+        }
+        let many = vec![json!({"path": "pool.rs", "title": "x", "body": "y"}); 21];
+        let mut arguments = tour.clone();
+        arguments["stops"] = json!(many);
+        assert!(
+            super::call(&database, "start_tour", &arguments)
+                .unwrap_err()
+                .contains("at most 20")
+        );
+    }
+
+    #[test]
+    fn the_tour_command_takes_its_stops_as_json_and_a_pull_requests_tour_is_kept_for_it() {
+        let database = database();
+        let words = [
+            "tour",
+            "acme/api#1",
+            r#"{"title": "Pool", "stops": [{"path": "src/pool.rs", "start": 3, "end": 4, "title": "The pool", "body": "Start here."}]}"#,
+        ]
+        .map(str::to_string);
+        // The forge can't be asked offline, so the lines are taken as given.
+        assert!(
+            command(&database, &words)
+                .unwrap()
+                .starts_with("Tour \"Pool\" is ready, 1 stops:")
+        );
+        let kept = database
+            .tour(&pull(1, "ana").key(), &pull(1, "ana").head)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            kept.stops[0].lines.map(|lines| (lines.start, lines.end)),
+            Some((3, 4))
+        );
+        let bad = ["tour", "acme/api#1", "not json"].map(str::to_string);
+        assert!(command(&database, &bad).unwrap_err().contains("as JSON"));
     }
 
     #[test]
