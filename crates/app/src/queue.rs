@@ -380,6 +380,28 @@ impl Queue {
         cx.background_spawn(async move { redpen_forges::post_review(&account, &pull, &review) })
     }
 
+    /// Posts `answer` to a review comment on `pull`'s Forge as you, and says where it is.
+    pub fn post_answer(
+        &self,
+        pull: &Pull,
+        answer: redpen_core::notes::Answer,
+        cx: &App,
+    ) -> Task<anyhow::Result<String>> {
+        if self.made_up() {
+            return Task::ready(Ok(pull.url.clone()));
+        }
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned()
+        else {
+            return Task::ready(Err(anyhow::anyhow!("its Account has been removed")));
+        };
+        let pull = pull.clone();
+        cx.background_spawn(async move { redpen_forges::post_answer(&account, &pull, &answer) })
+    }
+
     pub fn delete_note(&self, id: i64, cx: &App) {
         self.data(cx, "note not deleted", |database| database.delete_note(id));
     }
@@ -934,7 +956,7 @@ mod sample {
         }
     }
 
-    /// Made-up notes on [`diff`]: a Finding of each kind, a reply, and a House note.
+    /// Made-up notes on [`diff`]: a Finding of each kind, one with a suggested change, and a House note.
     pub fn notes(pull: &Pull, diff: &str) -> Vec<NewNote> {
         let lines = lines_of(diff, "src/pool.rs", Side::New);
         let note = |start: u32, ink: Ink, by: &str, body: &str| NewNote {
@@ -952,8 +974,29 @@ mod sample {
             body: body.to_string(),
             by: by.to_string(),
             reply_to: None,
+            suggestion: None,
+            answers: None,
         };
+        let mut suggesting = note(
+            17,
+            Ink::Consider,
+            "Claude Code",
+            "`size * 4` overflows for a huge pool; saturate it.",
+        );
+        suggesting.suggestion = Some(
+            "        let (sender, receiver) = mpsc::channel(size.saturating_mul(4));".to_string(),
+        );
+        // A draft answer to ana's comment on line 17 (`conversation`'s), for you to post.
+        let mut answering = note(
+            17,
+            Ink::Note,
+            "Claude Code",
+            "Four per worker was a guess from the benchmarks; it can come from the settings.",
+        );
+        answering.answers = Some(9001);
         vec![
+            suggesting,
+            answering,
             note(
                 7,
                 Ink::House,
@@ -1006,6 +1049,8 @@ mod sample {
                     path: "src/pool.rs".to_string(),
                     line: Some(17),
                     code: "+        let (sender, receiver) = mpsc::channel(size * 4);".to_string(),
+                    id: Some(9001),
+                    reply_to: None,
                 },
                 bot: false,
             },

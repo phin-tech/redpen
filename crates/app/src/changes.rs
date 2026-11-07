@@ -488,6 +488,8 @@ impl ChangesView {
             body,
             by: "you".to_string(),
             reply_to,
+            suggestion: None,
+            answers: None,
         };
         // The Agent panel talks about pull requests; Local Changes' agent is the one writing them.
         let told = match &composing.target {
@@ -668,7 +670,10 @@ impl ChangesView {
         };
         let mut said: Vec<(String, Option<u32>, String, Vec<Comment>)> = vec![];
         for comment in comments {
-            let CommentKind::Inline { path, line, code } = &comment.kind else {
+            let CommentKind::Inline {
+                path, line, code, ..
+            } = &comment.kind
+            else {
                 continue;
             };
             if !files.iter().any(|file| file.path.as_ref() == path) {
@@ -1113,10 +1118,49 @@ impl ChangesView {
         if note.ink == Ink::House || note.posted.is_some() {
             return;
         }
+        // An answer to a comment on the Forge isn't part of a review: it's posted to that comment's thread, now.
+        if note.answers.is_some() {
+            return self.post_answer(note, cx);
+        }
         self.queue
             .read(cx)
             .promote_note(note.id, !note.promoted, cx);
         self.read_notes(true, cx);
+    }
+
+    /// Posts the draft answer `note` to the Forge comment it answers, as you.
+    fn post_answer(&mut self, note: &Note, cx: &mut Context<Self>) {
+        let (Some(pull), Some(answer)) = (
+            self.subject.pull().cloned(),
+            redpen_core::notes::answer(note),
+        ) else {
+            return;
+        };
+        if self.posting {
+            return;
+        }
+        let task = self.queue.read(cx).post_answer(&pull, answer, cx);
+        let id = note.id;
+        self.posting = true;
+        self.said = Some(t!("Posting your answer…").into_owned());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let posted = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.posting = false;
+                match posted {
+                    Ok(url) => {
+                        this.queue.read(cx).posted_notes(&[id], &url, cx);
+                        this.said = Some(t!("Your answer is on the forge.").into_owned());
+                        this.read_notes(true, cx);
+                    }
+                    // The draft stays, to post again once whatever's wrong is put right.
+                    Err(error) => this.said = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Proposes the current House note, a draft, as a file in the repository.
@@ -1179,7 +1223,12 @@ impl ChangesView {
     fn promoted(&self) -> Vec<&Note> {
         self.notes
             .iter()
-            .filter(|note| note.promoted && note.posted.is_none() && note.reply_to.is_none())
+            .filter(|note| {
+                note.promoted
+                    && note.posted.is_none()
+                    && note.reply_to.is_none()
+                    && note.answers.is_none()
+            })
             .collect()
     }
 
@@ -1688,6 +1737,7 @@ fn thread(
     let promoted = root.promoted;
     let posted = root.posted.clone();
     let promoting = root.clone();
+    let answering = root.answers.is_some();
     // A House note written here is a draft until it's proposed as a file, which only people do.
     let draft = root.ink == Ink::House && root.posted.is_none() && root.reply_to.is_none();
     let proposable = forge && draft;
@@ -1723,6 +1773,11 @@ fn thread(
                             .text_color(theme.muted_foreground)
                             .child(t!("· resolved").into_owned()),
                     )
+                })
+                .when(answering && posted.is_none(), |head| {
+                    head.child(div().text_color(theme.muted_foreground).child(
+                        t!("· your answer to the comment below, not posted yet").into_owned(),
+                    ))
                 })
                 .when(draft, |head| {
                     head.child(
@@ -1769,7 +1824,9 @@ fn thread(
                     head.child(
                         button(
                             "note-promote",
-                            if promoted && forge {
+                            if answering {
+                                t!("Post Reply")
+                            } else if promoted && forge {
                                 t!("Keep Private")
                             } else if promoted {
                                 t!("Take Out of Round")
@@ -1810,8 +1867,11 @@ fn thread(
                 )),
         )
         .child(
-            TextView::markdown(SharedString::from(format!("note {id}")), root.body.clone())
-                .selectable(true),
+            TextView::markdown(
+                SharedString::from(format!("note {id}")),
+                redpen_core::notes::shown(root),
+            )
+            .selectable(true),
         )
         .children(shown.replies.iter().map(|reply| {
             v_flex()

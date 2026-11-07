@@ -217,7 +217,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: 50) {
         nodes {
           author { __typename login } state body submittedAt
-          comments(first: 30) { nodes { author { __typename login } body createdAt path line originalLine diffHunk } }
+          comments(first: 30) { nodes { databaseId replyTo { databaseId } author { __typename login } body createdAt path line originalLine diffHunk } }
         }
       }
     }
@@ -276,7 +276,15 @@ struct ReviewWithComments {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CommentRef {
+    database_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct LineComment {
+    database_id: Option<u64>,
+    reply_to: Option<CommentRef>,
     author: Option<Login>,
     body: String,
     created_at: Timestamp,
@@ -336,6 +344,8 @@ impl ConversationData {
                     path: comment.path,
                     line: comment.line.or(comment.original_line),
                     code: commented_line(comment.diff_hunk.as_deref()),
+                    id: comment.database_id,
+                    reply_to: comment.reply_to.and_then(|parent| parent.database_id),
                 },
             }));
         }
@@ -924,13 +934,28 @@ mod tests {
     }
 
     #[test]
+    fn a_review_comment_keeps_its_number_and_the_comment_it_answers() {
+        let comment: super::LineComment = serde_json::from_str(
+            r#"{"databaseId": 902, "replyTo": {"databaseId": 901}, "author": {"login": "ana"}, "body": "A burst.",
+                "createdAt": "2026-11-04T10:30:00Z", "path": "src/lib.rs", "line": 42, "originalLine": 42,
+                "diffHunk": null}"#,
+        )
+        .unwrap();
+        assert_eq!(comment.database_id, Some(902));
+        assert_eq!(
+            comment.reply_to.and_then(|parent| parent.database_id),
+            Some(901)
+        );
+    }
+
+    #[test]
     fn a_conversation_takes_in_replies_reviews_and_lines() {
         let data: super::ConversationData = serde_json::from_str(
             r#"{"repository": {"pullRequest": {
                 "comments": {"nodes": [{"author": {"login": "ana"}, "body": "Ping?", "createdAt": "2026-11-04T12:00:00Z"}]},
                 "reviews": {"nodes": [
                     {"author": {"login": "bo"}, "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-11-04T10:00:00Z",
-                     "comments": {"nodes": [{"author": {"login": "bo"}, "body": "Off by one", "createdAt": "2026-11-04T10:00:00Z",
+                     "comments": {"nodes": [{"databaseId": 901, "author": {"login": "bo"}, "body": "Off by one", "createdAt": "2026-11-04T10:00:00Z",
                                              "path": "src/lib.rs", "line": null, "originalLine": 42,
                                              "diffHunk": "@@ -40,3 +40,3 @@\n fn a() {}\n-let i = 0;\n+let i = 1;"}]}},
                     {"author": {"login": "cy"}, "state": "COMMENTED", "body": "", "submittedAt": "2026-11-04T11:00:00Z",
@@ -952,6 +977,8 @@ mod tests {
                     path: "src/lib.rs".to_string(),
                     line: Some(42),
                     code: "+let i = 1;".to_string(),
+                    id: Some(901),
+                    reply_to: None,
                 },
                 CommentKind::Reply,
             ]

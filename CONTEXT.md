@@ -77,6 +77,17 @@ What a branch in a clone on your Mac changes, reviewed before it's a pull reques
 branch, and whatever isn't committed yet. Notes on it stay in Red Pen; no Forge has seen it.
 _Avoid_: working copy, diff, local PR
 
+**Suggestion**:
+A note that carries code to put in place of the lines it's on, which an Agent writes with `suggest_change`. Promoted
+into your review, it goes to the Forge as a suggested change the author can commit with a click. Only on lines the
+pull request keeps or adds.
+_Avoid_: patch, fix, edit
+
+**Answer**:
+A draft reply to a review comment on a Forge, kept as a note on that comment's line, usually written by an Agent with
+`draft_reply`. Nothing reaches the Forge until you press Post Reply, which posts it as you.
+_Avoid_: response, comment (the Forge's word for what someone else wrote)
+
 **Round**:
 Feedback on Local Changes sent at once to the agent writing them: a verdict, what to do first, and the notes promoted
 into it. The agent gets each Round once, from `redpen poll`, and answers its notes in Red Pen.

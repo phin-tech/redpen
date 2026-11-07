@@ -110,6 +110,10 @@ pub struct Note {
     pub promoted: bool,
     /// The review on the Forge it went in, once it has.
     pub posted: Option<String>,
+    /// The code to put in place of the lines it's on, for a note that suggests a change. Empty suggests removing them.
+    pub suggestion: Option<String>,
+    /// The Forge's number for the review comment this is a draft answer to, which goes there once you post it.
+    pub answers: Option<u64>,
 }
 
 /// A note to keep, before it has an id.
@@ -125,6 +129,8 @@ pub struct NewNote {
     pub body: String,
     pub by: String,
     pub reply_to: Option<i64>,
+    pub suggestion: Option<String>,
+    pub answers: Option<u64>,
 }
 
 /// The side and code of a review comment's line, from what [`crate::CommentKind::Inline`] keeps of it.
@@ -142,6 +148,27 @@ pub struct Review {
     pub body: String,
     pub verdict: crate::Verdict,
     pub comments: Vec<LineComment>,
+}
+
+/// An answer to a review comment on the Forge, posted on its own rather than in a review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// The Forge's number for the comment answered.
+    pub comment: u64,
+    pub path: String,
+    /// Where the comment is, for a Forge that can only take a new comment on the same line.
+    pub lines: Option<Lines>,
+    pub body: String,
+}
+
+/// The answer `note` is, if it's a draft answer to a comment on the Forge.
+pub fn answer(note: &Note) -> Option<Answer> {
+    Some(Answer {
+        comment: note.answers?,
+        path: note.path.clone(),
+        lines: note.lines,
+        body: forge_body(note, true),
+    })
 }
 
 /// A comment in a [`Review`], on `lines` of `path`.
@@ -163,13 +190,18 @@ pub fn review(summary: &str, verdict: crate::Verdict, notes: &[(Note, Option<Lin
             Some(lines) => comments.push(LineComment {
                 path: note.path.clone(),
                 lines: *lines,
-                body: note.body.clone(),
+                // The Forge only turns a suggestion into a change on the lines as the pull request makes them.
+                body: forge_body(note, lines.side == Side::New),
             }),
             None => {
                 if !body.is_empty() {
                     body.push_str("\n\n");
                 }
-                body.push_str(&format!("**{}**: {}", note.path, note.body.trim()));
+                body.push_str(&format!(
+                    "**{}**: {}",
+                    note.path,
+                    forge_body(note, false).trim()
+                ));
             }
         }
     }
@@ -177,6 +209,53 @@ pub fn review(summary: &str, verdict: crate::Verdict, notes: &[(Note, Option<Lin
         body,
         verdict,
         comments,
+    }
+}
+
+/// A fence of backticks longer than any run in `text`, so that code containing a fence stays inside its block.
+fn fence(text: &str) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    "`".repeat(longest.max(2) + 1)
+}
+
+/// What `note` says on the Forge: its words, and any suggested change as a block the Forge offers to commit when
+/// `suggestible`, or else as plain code, since a suggestion on lines it can't change would be a block it can't apply.
+fn forge_body(note: &Note, suggestible: bool) -> String {
+    let Some(code) = &note.suggestion else {
+        return note.body.clone();
+    };
+    let language = if suggestible { "suggestion" } else { "" };
+    let code = code.trim_end_matches('\n');
+    let fence = fence(code);
+    let block = format!("{fence}{language}\n{code}\n{fence}");
+    match note.body.trim() {
+        "" => block,
+        said => format!("{said}\n\n{block}"),
+    }
+}
+
+/// What `note` shows in Red Pen: its words, then the change it suggests as a diff of its lines, which is the code the
+/// note was written on, going, and the suggestion, coming.
+pub fn shown(note: &Note) -> String {
+    let Some(code) = &note.suggestion else {
+        return note.body.clone();
+    };
+    let mut diff = String::new();
+    for line in note.code.lines() {
+        diff.push_str(&format!("-{line}\n"));
+    }
+    for line in code.lines() {
+        diff.push_str(&format!("+{line}\n"));
+    }
+    let fence = fence(&diff);
+    let block = format!("{fence}diff\n{diff}{fence}");
+    match note.body.trim() {
+        "" => block,
+        said => format!("{said}\n\n{block}"),
     }
 }
 
@@ -290,7 +369,8 @@ pub fn find(code: &str, near: Option<Lines>, side: Side, lines: &[(u32, String)]
 #[cfg(test)]
 mod tests {
     use super::{
-        Ink, Lines, Note, Side, code_at, commented, find, lines_of, link, linked, place, review,
+        Ink, Lines, Note, Side, answer, code_at, commented, find, forge_body, lines_of, link,
+        linked, place, review, shown,
     };
 
     const DIFF: &str = "diff --git a/src/pool.rs b/src/pool.rs
@@ -333,6 +413,8 @@ diff --git a/README.md b/README.md
             resolved: None,
             promoted: false,
             posted: None,
+            suggestion: None,
+            answers: None,
         }
     }
 
@@ -420,6 +502,87 @@ diff --git a/README.md b/README.md
         );
         // With no code kept, the line the Forge said.
         assert_eq!(find("", near, side, &new), near);
+    }
+
+    #[test]
+    fn a_suggestion_goes_to_the_forge_as_a_block_it_can_commit_and_to_you_as_a_diff() {
+        let on = Lines {
+            side: Side::New,
+            start: 3,
+            end: 4,
+        };
+        let mut suggesting = note("pub struct Pool {\n    workers: Vec<Worker>,", 3, 4);
+        suggesting.body = "Hold the workers in an Arc.".into();
+        suggesting.suggestion = Some("pub struct Pool {\n    workers: Arc<[Worker]>,".into());
+        let made = review(
+            "",
+            crate::Verdict::Commented,
+            &[(suggesting.clone(), Some(on))],
+        );
+        insta::assert_snapshot!(made.comments[0].body, @"
+        Hold the workers in an Arc.
+
+        ```suggestion
+        pub struct Pool {
+            workers: Arc<[Worker]>,
+        ```
+        ");
+        insta::assert_snapshot!(shown(&suggesting), @"
+        Hold the workers in an Arc.
+
+        ```diff
+        -pub struct Pool {
+        -    workers: Vec<Worker>,
+        +pub struct Pool {
+        +    workers: Arc<[Worker]>,
+        ```
+        ");
+        // Whose lines the diff no longer shows, or that are removed ones, it can't apply, so it's only code.
+        let old = Lines {
+            side: Side::Old,
+            ..on
+        };
+        let made = review(
+            "",
+            crate::Verdict::Commented,
+            &[(suggesting.clone(), Some(old)), (suggesting, None)],
+        );
+        assert!(!made.comments[0].body.contains("```suggestion"));
+        assert!(made.comments[0].body.contains("```\npub struct Pool"));
+        assert!(!made.body.contains("```suggestion"));
+    }
+
+    #[test]
+    fn an_answer_to_a_forge_comment_says_where_it_goes_and_carries_any_suggestion() {
+        let mut drafting = note("let n = size * 4;", 17, 17);
+        drafting.body = "Sized for a burst.".into();
+        assert_eq!(answer(&drafting), None);
+        drafting.answers = Some(901);
+        drafting.suggestion = Some("let n = size;".into());
+        let said = answer(&drafting).unwrap();
+        assert_eq!(said.comment, 901);
+        assert_eq!(said.path, "src/pool.rs");
+        assert_eq!(said.lines.map(|lines| lines.start), Some(17));
+        insta::assert_snapshot!(said.body, @"
+        Sized for a burst.
+
+        ```suggestion
+        let n = size;
+        ```
+        ");
+    }
+
+    #[test]
+    fn a_suggestion_holding_a_fence_gets_a_longer_one_and_an_empty_one_removes_the_lines() {
+        let mut suggesting = note("x", 1, 1);
+        suggesting.body = String::new();
+        suggesting.suggestion = Some("```\nnested\n```".into());
+        assert_eq!(
+            forge_body(&suggesting, true),
+            "````suggestion\n```\nnested\n```\n````"
+        );
+        suggesting.suggestion = Some(String::new());
+        assert_eq!(forge_body(&suggesting, true), "```suggestion\n\n```");
     }
 
     #[test]

@@ -155,6 +155,8 @@ pub fn conversation(account: &Account, token: &str, pull: &Pull) -> anyhow::Resu
                         path: line.path,
                         line: line.position.filter(|line| *line > 0),
                         code: crate::github::commented_line(line.diff_hunk.as_deref()),
+                        id: line.id,
+                        reply_to: None,
                     },
                 }
             }));
@@ -547,6 +549,7 @@ struct Comment {
 
 #[derive(Deserialize)]
 struct LineComment {
+    id: Option<u64>,
     user: Option<User>,
     #[serde(default)]
     body: String,

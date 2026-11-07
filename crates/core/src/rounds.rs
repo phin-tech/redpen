@@ -65,7 +65,7 @@ pub fn text(
         if !note.code.trim().is_empty() {
             text.push_str(&format!("```\n{}\n```\n", note.code.trim_end()));
         }
-        text.push_str(&format!("{}\n", note.body.trim()));
+        text.push_str(&format!("{}\n", crate::notes::shown(note).trim()));
     }
     text
 }
@@ -93,6 +93,8 @@ mod tests {
             resolved: None,
             promoted: true,
             posted: None,
+            suggestion: None,
+            answers: None,
         }
     }
 

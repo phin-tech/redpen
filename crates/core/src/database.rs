@@ -117,6 +117,10 @@ const MIGRATIONS: &[&str] = &[
         taken TEXT
     );
     CREATE INDEX rounds_by_key ON rounds (key);",
+    // 13: the code a note suggests in place of the lines it's on, which goes to the Forge as a suggested change.
+    "ALTER TABLE notes ADD COLUMN suggestion TEXT;",
+    // 14: the Forge's review comment a note is a draft answer to, by the Forge's number for it.
+    "ALTER TABLE notes ADD COLUMN answers INTEGER;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -411,8 +415,8 @@ impl Database {
             note.code = parent.code;
         }
         self.connection.execute(
-            "INSERT INTO notes (repo, pull, head, path, side, start, end, code, ink, body, by, at, reply_to)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO notes (repo, pull, head, path, side, start, end, code, ink, body, by, at, reply_to, suggestion, answers)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 note.repo,
                 note.pull,
@@ -427,6 +431,8 @@ impl Database {
                 note.by,
                 Timestamp::now().to_string(),
                 note.reply_to,
+                note.suggestion,
+                note.answers.map(|id| id as i64),
             ],
         )?;
         Ok(self.connection.last_insert_rowid())
@@ -452,7 +458,7 @@ impl Database {
     ) -> Result<Vec<Note>, DatabaseError> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT id, repo, pull, head, path, side, start, end, code, ink, body, by, at, reply_to, resolved,
-                    promoted, posted
+                    promoted, posted, suggestion, answers
              FROM notes WHERE {condition} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
@@ -482,6 +488,8 @@ impl Database {
                 resolved: resolved.and_then(|at| at.parse().ok()),
                 promoted: row.get(15)?,
                 posted: row.get(16)?,
+                suggestion: row.get(17)?,
+                answers: row.get::<_, Option<i64>>(18)?.map(|id| id as u64),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -761,6 +769,8 @@ mod tests {
             body: body.into(),
             by: "you".into(),
             reply_to: None,
+            suggestion: None,
+            answers: None,
         }
     }
 

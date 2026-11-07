@@ -173,6 +173,55 @@ pub fn post_review(
         .to_string())
 }
 
+/// Posts `answer` to a review comment on `pull` as the Account's user, and says where it is. GitHub answers in the
+/// comment's thread. Forgejo and Gitea have no such call, so it goes as a comment of its own on the same line, which
+/// they show in that line's conversation.
+pub fn post_answer(
+    account: &Account,
+    pull: &Pull,
+    answer: &redpen_core::notes::Answer,
+) -> anyhow::Result<String> {
+    let token = token::get(account)?;
+    let refused = || format!("the answer on {}#{} wasn't posted", pull.repo, pull.number);
+    match account.forge {
+        Forge::GitHub => {
+            let url = format!(
+                "{}/repos/{}/pulls/{}/comments/{}/replies",
+                github::rest(&account.host),
+                pull.repo,
+                pull.number,
+                answer.comment
+            );
+            let said = post_json(
+                &url,
+                &format!("bearer {token}"),
+                &serde_json::json!({ "body": answer.body }),
+            )
+            .with_context(refused)?;
+            Ok(said
+                .get("html_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&pull.url)
+                .to_string())
+        }
+        Forge::Forgejo | Forge::Gitea => {
+            let lines = answer
+                .lines
+                .context("this forge answers on a line, and Red Pen doesn't know the comment's")?;
+            let review = redpen_core::notes::Review {
+                body: String::new(),
+                verdict: redpen_core::Verdict::Commented,
+                comments: vec![redpen_core::notes::LineComment {
+                    path: answer.path.clone(),
+                    lines,
+                    body: answer.body.clone(),
+                }],
+            };
+            post_review(account, pull, &review).with_context(refused)
+        }
+    }
+}
+
 /// Sends `body` to `url`, and the answer, or what the Forge said was wrong.
 fn post_json(url: &str, auth: &str, body: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
     call_json("POST", url, auth, Some(body))

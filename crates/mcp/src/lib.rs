@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use redpen_core::database::Database;
 use redpen_core::house::HouseNote;
 use redpen_core::local::Checkout;
-use redpen_core::notes::{Ink, Lines, NewNote, Side, code_at, lines_of};
+use redpen_core::notes::{Ink, Lines, NewNote, Side, code_at, commented, lines_of};
 use redpen_core::{
     Change, Comment, CommentKind, Item, Lists, Narrow, Pull, Section, Verdict, mark_said,
 };
@@ -179,6 +179,47 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "suggest_change",
+            "description": "Suggests replacing some lines of a pull request's changes with code you give, as a note the \
+                user sees in Red Pen's diff as the lines going and your code coming. If the user promotes it, it goes \
+                in their review on the forge as a suggested change they or the author can commit with a click. Only \
+                for lines the pull request adds or leaves, as the diff numbers the new side, and the replacement has \
+                to be the whole new text of those lines, indented as the file is. An empty `suggestion` removes the \
+                lines. Kept in Red Pen until the user promotes it; the forge never sees it before.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "path": { "type": "string", "description": "The file, as the diff names it." },
+                    "start": { "type": "integer", "description": "The first line to replace, by the diff's numbering of the new side." },
+                    "end": { "type": "integer", "description": "The last line to replace; the first if left out." },
+                    "suggestion": { "type": "string", "description": "The code that takes their place, without a Markdown fence." },
+                    "body": { "type": "string", "description": "Why, in a sentence or two of Markdown; may be left out." },
+                    "ink": { "type": "string", "enum": ["wrong", "consider", "note"], "description": "consider if left out." },
+                },
+                "required": ["pull", "path", "start", "suggestion"],
+            },
+        },
+        {
+            "name": "draft_reply",
+            "description": "Drafts an answer to a review comment someone left on a pull request's lines on the forge. \
+                The conversation from pull_request numbers those comments. The draft is a note on that thread in Red \
+                Pen's diff; nothing goes to the forge until the user reads it and presses Post Reply, when it is \
+                posted as them, in the comment's thread. Use it for what the user would say back: agreeing, \
+                explaining, or offering the change. It may carry a suggestion, as suggest_change does, for the line \
+                the comment is on.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": "owner/name#number, or the pull request's address." },
+                    "comment": { "type": "integer", "description": "The comment's number, as the conversation shows it." },
+                    "body": { "type": "string", "description": "The answer, in Markdown, in the user's voice. Short." },
+                    "suggestion": { "type": "string", "description": "Code to put in place of the comment's line, without a fence; may be left out." },
+                },
+                "required": ["pull", "comment", "body"],
+            },
+        },
+        {
             "name": "resolve_note",
             "description": "Marks a note resolved, as when the code it's about has been fixed, or open again.",
             "inputSchema": {
@@ -216,6 +257,8 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
     match name {
         "notes" => return notes_said(database, &on(database, arguments)?),
         "add_note" => return add_note(database, arguments),
+        "suggest_change" => return suggest_change(database, arguments),
+        "draft_reply" => return draft_reply(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -395,6 +438,40 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
                 }),
             )
         }
+        // `suggest owner/repo#1 path:12-14 "replacement code" Why`, the replacement being one argument.
+        Some("suggest") => {
+            let (path, lines) = words
+                .get(2)
+                .map(|at| {
+                    at.split_once(':')
+                        .map_or((at.as_str(), None), |(path, lines)| (path, Some(lines)))
+                })
+                .unwrap_or_default();
+            let (start, end) = lines
+                .map(|lines| {
+                    lines
+                        .split_once('-')
+                        .map_or((lines, lines), |(start, end)| (start, end))
+                })
+                .map(|(start, end)| (start.parse::<u64>().ok(), end.parse::<u64>().ok()))
+                .unwrap_or_default();
+            (
+                "suggest_change",
+                json!({
+                    "pull": words.get(1), "path": path, "start": start, "end": end,
+                    "suggestion": words.get(3), "body": words.get(4..).unwrap_or_default().join(" "),
+                }),
+            )
+        }
+        // `answer owner/repo#1 901 The words`: a draft answer to the forge's comment 901.
+        Some("answer") => (
+            "draft_reply",
+            json!({
+                "pull": words.get(1),
+                "comment": words.get(2).and_then(|id| id.trim_start_matches('#').parse::<u64>().ok()),
+                "body": words.get(3..).unwrap_or_default().join(" "),
+            }),
+        ),
         // `reply owner/repo#1 12 The words`.
         Some("reply") => (
             "add_note",
@@ -414,7 +491,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 16] = [
     "queue",
     "mine",
     "following",
@@ -423,6 +500,8 @@ pub const COMMANDS: [&str; 14] = [
     "diff",
     "notes",
     "note",
+    "suggest",
+    "answer",
     "reply",
     "resolve",
     "poll",
@@ -443,6 +522,12 @@ pub const USAGE: &str = "Usage: redpen <command>
                            (here and in note and reply, a folder such as . names its clone's Local Changes)
   note owner/repo#123 path[:start[-end]] wrong|consider|note|house text
                            writes a note on those lines of the diff, as it numbers them
+  suggest owner/repo#123 path:start[-end] code [why]
+                           suggests code, one argument, in place of those lines; the user may promote it
+                           to their review on the forge as a suggested change
+  answer owner/repo#123 comment text
+                           drafts an answer to a review comment on the forge, by the number show gives it;
+                           the user posts it from Red Pen
   reply owner/repo#123 id text   answers a note
   resolve id               marks a note resolved
   poll [folder] [--timeout seconds]
@@ -703,13 +788,161 @@ fn writer() -> String {
         .unwrap_or_else(|| "an agent".to_string())
 }
 
-fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
+/// `add_note` for a note that also carries replacement code, which needs lines to replace and something to say they
+/// are replaced by, even if that is nothing.
+fn suggest_change(database: &Database, arguments: &Value) -> Result<String, String> {
+    if arguments.get("start").and_then(Value::as_u64).is_none()
+        || arguments.get("path").and_then(Value::as_str).is_none()
+    {
+        return Err("Say which lines to replace, with path and start.".to_string());
+    }
+    if arguments.get("side").and_then(Value::as_str) == Some("old") {
+        return Err(
+            "Only lines the pull request keeps or adds can be replaced; use the new side."
+                .to_string(),
+        );
+    }
+    let suggestion = arguments.get("suggestion").and_then(Value::as_str).ok_or(
+        "Give the code to put in their place as suggestion; an empty one removes the lines.",
+    )?;
+    let mut arguments = arguments.clone();
+    arguments["side"] = json!("new");
+    if arguments.get("ink").is_none_or(Value::is_null) {
+        arguments["ink"] = json!("consider");
+    }
+    if arguments.get("ink").and_then(Value::as_str) == Some("house") {
+        return Err(
+            "A suggested change belongs to one pull request, so it can't be a house note."
+                .to_string(),
+        );
+    }
+    // A fenced answer would nest its fence in the block the forge shows.
+    arguments["suggestion"] = json!(unfenced(suggestion));
+    add_note(database, &arguments)
+}
+
+/// A draft answer to the review comment on the forge numbered `comment`, kept as a note on its lines for the user to
+/// post, since what's said on the forge is said as them.
+fn draft_reply(database: &Database, arguments: &Value) -> Result<String, String> {
+    let item = find(database, arguments)?;
+    let wanted = arguments
+        .get("comment")
+        .and_then(Value::as_u64)
+        .ok_or("Which comment? Give its number, as the conversation shows it.")?;
     let body = arguments
         .get("body")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    if body.is_empty() {
+    let suggestion = arguments
+        .get("suggestion")
+        .and_then(Value::as_str)
+        .map(unfenced);
+    if body.is_empty() && suggestion.is_none() {
+        return Err("An answer needs a body.".to_string());
+    }
+    let pull = &item.pull;
+    let comments =
+        said_on(database, pull).ok_or("The conversation couldn't be fetched from the forge.")?;
+    let inline = |wanted: u64| {
+        comments.iter().find_map(|comment| match &comment.kind {
+            CommentKind::Inline {
+                path,
+                line,
+                code,
+                id: Some(id),
+                reply_to,
+            } if *id == wanted => Some((&comment.author, path, *line, code, *reply_to)),
+            _ => None,
+        })
+    };
+    // GitHub takes an answer only to the first comment of a thread, so an answer to a reply goes to the one it
+    // follows up to, which is that thread's.
+    let (mut root, mut found) = (wanted, inline(wanted));
+    for _ in 0..comments.len() {
+        let Some((.., Some(parent))) = found else {
+            break;
+        };
+        root = parent;
+        found = inline(parent).or(found);
+        // A parent Red Pen didn't fetch is still the right one to send to; it just can't say where it is.
+        if inline(parent).is_none() {
+            break;
+        }
+    }
+    let (author, path, line, code, _) = found
+        .ok_or(format!(
+            "{}#{} has no review comment numbered {wanted} that Red Pen can answer. Only comments on lines can be, \
+             and pull_request shows their numbers; if it shows none, Red Pen fetched them before it kept the numbers, \
+             and has them once the pull request next changes.",
+            pull.repo, pull.number
+        ))?;
+    let (side, text) = commented(code);
+    if suggestion.is_some() && (side == Side::Old || line.is_none()) {
+        return Err(
+            "That comment isn't on a line the pull request keeps or adds, which is all a suggestion can replace."
+                .to_string(),
+        );
+    }
+    let lines = line.map(|line| Lines {
+        side,
+        start: line,
+        end: line,
+    });
+    let id = database
+        .add_note(&NewNote {
+            repo: pull.repo.clone(),
+            pull: Some(pull.key()),
+            head: pull.head.clone(),
+            path: path.clone(),
+            lines,
+            code: text.to_string(),
+            ink: Ink::Note,
+            body: body.to_string(),
+            by: writer(),
+            reply_to: None,
+            suggestion,
+            answers: Some(root),
+        })
+        .map_err(|error| error.to_string())?;
+    let thread = if root == wanted {
+        String::new()
+    } else {
+        format!(" (comment {wanted} is a reply, so it answers the thread's first, {root})")
+    };
+    Ok(format!(
+        "Kept as #{id}, a draft answer to {author}'s comment{thread}. The user reads it on that thread in Red Pen and \
+         posts it with Post Reply; nothing is on the forge until they do. Link to it as [{path}]({link}).",
+        link = redpen_core::notes::link(id),
+    ))
+}
+
+/// `code` without the Markdown fence an agent may have put round it.
+fn unfenced(code: &str) -> String {
+    let trimmed = code.trim_matches('\n');
+    let mut lines: Vec<&str> = trimmed.lines().collect();
+    if lines.len() >= 2
+        && lines[0].trim_start().starts_with("```")
+        && lines[lines.len() - 1].trim() == "```"
+    {
+        lines.remove(0);
+        lines.pop();
+        return lines.join("\n");
+    }
+    code.trim_end_matches('\n').to_string()
+}
+
+fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
+    let suggestion = arguments
+        .get("suggestion")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let body = arguments
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if body.is_empty() && suggestion.is_none() {
         return Err("A note needs a body.".to_string());
     }
     let on = on(database, arguments)?;
@@ -772,6 +1005,8 @@ fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
             body: body.to_string(),
             by: writer(),
             reply_to,
+            suggestion: suggestion.filter(|_| reply_to.is_none()),
+            answers: None,
         })
         .map_err(|error| error.to_string())?;
     Ok(format!(
@@ -828,6 +1063,13 @@ fn notes_said(database: &Database, on: &On) -> Result<String, String> {
         };
         let resolved = if note.resolved.is_some() {
             " · resolved"
+        } else if let Some(comment) = note.answers {
+            // Not said yet, so it isn't "by" anyone on the forge.
+            if note.posted.is_some() {
+                &format!(" · posted as an answer to comment {comment}")
+            } else {
+                &format!(" · draft answer to comment {comment}, not posted")
+            }
         } else {
             ""
         };
@@ -847,6 +1089,15 @@ fn notes_said(database: &Database, on: &On) -> Result<String, String> {
         }
         for line in note.body.lines() {
             text.push_str(&format!("  {line}\n"));
+        }
+        if let Some(suggestion) = &note.suggestion {
+            text.push_str("  suggests replacing those lines with:\n");
+            for line in suggestion.lines() {
+                text.push_str(&format!("  | {line}\n"));
+            }
+            if suggestion.is_empty() {
+                text.push_str("  | (nothing: removing them)\n");
+            }
         }
         for reply in notes.iter().filter(|reply| reply.reply_to == Some(note.id)) {
             text.push_str(&format!(
@@ -994,10 +1245,25 @@ fn detail(database: &Database, item: &Item) -> String {
                 let what = match &comment.kind {
                     CommentKind::Reply => String::new(),
                     CommentKind::Review(verdict_given) => format!(" ({})", verdict(*verdict_given)),
-                    CommentKind::Inline { path, line, .. } => match line {
-                        Some(line) => format!(" (on {path}:{line})"),
-                        None => format!(" (on {path})"),
-                    },
+                    CommentKind::Inline {
+                        path,
+                        line,
+                        id,
+                        reply_to,
+                        ..
+                    } => {
+                        let number = match (id, reply_to) {
+                            (Some(id), Some(parent)) => {
+                                format!(", comment {id}, reply to {parent}")
+                            }
+                            (Some(id), None) => format!(", comment {id}"),
+                            _ => String::new(),
+                        };
+                        match line {
+                            Some(line) => format!(" (on {path}:{line}{number})"),
+                            None => format!(" (on {path}{number})"),
+                        }
+                    }
                 };
                 let bot = if comment.bot { " [bot]" } else { "" };
                 text.push_str(&format!(
@@ -1057,6 +1323,7 @@ mod tests {
     };
     use redpen_core::Verdict;
     use redpen_core::local::Checkout;
+    use redpen_core::notes::{Ink, Lines, Side};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -1197,6 +1464,8 @@ mod tests {
                 "pull_request",
                 "notes",
                 "add_note",
+                "suggest_change",
+                "draft_reply",
                 "resolve_note",
                 "diff"
             ]
@@ -1280,6 +1549,230 @@ diff --git a/README.md b/README.md
         assert_eq!(
             command(&database, &words("note acme/api#1 src/pool.rs purple Hmm")),
             Err("No ink called purple: wrong, consider, note or house.".to_string())
+        );
+    }
+
+    #[test]
+    fn an_agent_suggests_a_change_for_lines_and_it_reads_back_as_the_code_to_put_there() {
+        let database = database();
+        let said = call(
+            &database,
+            "suggest_change",
+            json!({
+                "pull": "acme/api#1", "path": "src/pool.rs", "start": 3, "end": 4,
+                // Fenced, as an agent may well send it.
+                "suggestion": "```rust\nlet lease = queue.lease(30)?;\nlease.release();\n```",
+                "body": "Give the lease back.",
+            }),
+        );
+        assert!(said.starts_with("Kept as #1."), "{said}");
+        let note = database.note(1).unwrap().unwrap();
+        assert_eq!(
+            note.suggestion.as_deref(),
+            Some("let lease = queue.lease(30)?;\nlease.release();")
+        );
+        // Left out, the ink is the mildest that asks for something.
+        assert_eq!(note.ink, Ink::Consider);
+        assert_eq!(note.lines.map(|lines| lines.side), Some(Side::New));
+        insta::assert_snapshot!(call(&database, "notes", json!({ "pull": "acme/api#1" })), @"
+        #1 consider · src/pool.rs:3-4 (new) · by an agent
+          Give the lease back.
+          suggests replacing those lines with:
+          | let lease = queue.lease(30)?;
+          | lease.release();
+        ");
+    }
+
+    #[test]
+    fn a_suggestion_can_remove_lines_but_needs_lines_on_the_new_side() {
+        let database = database();
+        let removed = call(
+            &database,
+            "suggest_change",
+            json!({ "pull": "acme/api#1", "path": "src/pool.rs", "start": 5, "suggestion": "" }),
+        );
+        assert!(removed.starts_with("Kept as #1."), "{removed}");
+        assert_eq!(
+            database.note(1).unwrap().unwrap().suggestion.as_deref(),
+            Some("")
+        );
+        for (arguments, wanted) in [
+            (
+                json!({ "pull": "acme/api#1", "path": "a.rs", "start": 1, "side": "old", "suggestion": "x" }),
+                "Only lines the pull request keeps or adds",
+            ),
+            (
+                json!({ "pull": "acme/api#1", "path": "a.rs", "suggestion": "x" }),
+                "Say which lines to replace",
+            ),
+            (
+                json!({ "pull": "acme/api#1", "path": "a.rs", "start": 1 }),
+                "Give the code to put in their place",
+            ),
+            (
+                json!({ "pull": "acme/api#1", "path": "a.rs", "start": 1, "suggestion": "x", "ink": "house" }),
+                "belongs to one pull request",
+            ),
+        ] {
+            let error = super::call(&database, "suggest_change", &arguments).unwrap_err();
+            assert!(error.contains(wanted), "{error}");
+        }
+    }
+
+    /// `database` with ana's pull request carrying bo's review comment 901 on line 17, as Red Pen last fetched it.
+    fn with_a_review_comment(database: &Database) {
+        let pull = pull(1, "ana");
+        let comment = redpen_core::Comment {
+            author: "bo".into(),
+            at: "2026-11-06T09:00:00Z".parse().unwrap(),
+            body: "Why size * 4?".into(),
+            kind: redpen_core::CommentKind::Inline {
+                path: "src/pool.rs".into(),
+                line: Some(17),
+                code: "+let n = size * 4;".into(),
+                id: Some(901),
+                reply_to: None,
+            },
+            bot: false,
+        };
+        // And ana's answer to it, which is comment 902.
+        let answer = redpen_core::Comment {
+            author: "ana".into(),
+            body: "A burst.".into(),
+            kind: redpen_core::CommentKind::Inline {
+                path: "src/pool.rs".into(),
+                line: Some(17),
+                code: "+let n = size * 4;".into(),
+                id: Some(902),
+                reply_to: Some(901),
+            },
+            ..comment.clone()
+        };
+        database
+            .cache_conversation(&pull.key(), pull.activity, &[comment, answer])
+            .unwrap();
+    }
+
+    #[test]
+    fn the_conversation_numbers_review_comments_and_an_agent_drafts_an_answer_to_one() {
+        let database = database();
+        with_a_review_comment(&database);
+        let shown = call(&database, "pull_request", json!({ "pull": "acme/api#1" }));
+        assert!(
+            shown.contains("(on src/pool.rs:17, comment 901)"),
+            "{shown}"
+        );
+        let said = call(
+            &database,
+            "draft_reply",
+            json!({
+                "pull": "acme/api#1", "comment": 901, "body": "Sized for a burst of four per worker.",
+                "suggestion": "let n = size.saturating_mul(4);",
+            }),
+        );
+        assert!(
+            said.starts_with("Kept as #1, a draft answer to bo's comment."),
+            "{said}"
+        );
+        let note = database.note(1).unwrap().unwrap();
+        // On the comment's line, as the forge numbered it, and for you to post, not yet on the forge.
+        assert_eq!(note.answers, Some(901));
+        assert_eq!(note.path, "src/pool.rs");
+        assert_eq!(note.code, "let n = size * 4;");
+        assert_eq!(
+            note.lines,
+            Some(Lines {
+                side: Side::New,
+                start: 17,
+                end: 17
+            })
+        );
+        assert!(note.posted.is_none() && !note.promoted);
+        insta::assert_snapshot!(call(&database, "notes", json!({ "pull": "acme/api#1" })), @"
+        #1 note · src/pool.rs:17 (new) · by an agent · draft answer to comment 901, not posted
+          on: let n = size * 4;
+          Sized for a burst of four per worker.
+          suggests replacing those lines with:
+          | let n = size.saturating_mul(4);
+        ");
+    }
+
+    #[test]
+    fn an_answer_to_a_reply_goes_to_the_first_comment_of_its_thread() {
+        let database = database();
+        with_a_review_comment(&database);
+        let shown = call(&database, "pull_request", json!({ "pull": "acme/api#1" }));
+        assert!(shown.contains("comment 902, reply to 901"), "{shown}");
+        let said = call(
+            &database,
+            "draft_reply",
+            json!({ "pull": "acme/api#1", "comment": 902, "body": "Thanks." }),
+        );
+        assert!(
+            said.contains("comment 902 is a reply, so it answers the thread's first, 901"),
+            "{said}"
+        );
+        let note = database.note(1).unwrap().unwrap();
+        assert_eq!(note.answers, Some(901));
+        assert_eq!(note.code, "let n = size * 4;");
+        // The comment that is first needs no redirecting.
+        let first = call(
+            &database,
+            "draft_reply",
+            json!({ "pull": "acme/api#1", "comment": 901, "body": "Yes." }),
+        );
+        assert!(!first.contains("is a reply"), "{first}");
+    }
+
+    #[test]
+    fn an_answer_needs_a_comment_the_forge_numbered_and_a_suggestion_a_line_it_can_replace() {
+        let database = database();
+        with_a_review_comment(&database);
+        for (arguments, wanted) in [
+            (
+                json!({ "pull": "acme/api#1", "comment": 5, "body": "Hm." }),
+                "no review comment numbered 5",
+            ),
+            (
+                json!({ "pull": "acme/api#1", "body": "Hm." }),
+                "Which comment?",
+            ),
+            (
+                json!({ "pull": "acme/api#1", "comment": 901, "body": " " }),
+                "needs a body",
+            ),
+        ] {
+            let error = super::call(&database, "draft_reply", &arguments).unwrap_err();
+            assert!(error.contains(wanted), "{error}");
+        }
+        let words = ["answer", "acme/api#1", "#901", "Fair", "point."].map(str::to_string);
+        assert!(
+            command(&database, &words)
+                .unwrap()
+                .starts_with("Kept as #1")
+        );
+        assert_eq!(database.note(1).unwrap().unwrap().body, "Fair point.");
+    }
+
+    #[test]
+    fn the_suggest_command_takes_the_code_as_one_argument_and_the_reason_after_it() {
+        let database = database();
+        let words = [
+            "suggest",
+            "acme/api#1",
+            "src/pool.rs:3-4",
+            "let a = 1;\nlet b = 2;",
+            "Name",
+            "them.",
+        ]
+        .map(str::to_string);
+        command(&database, &words).unwrap();
+        let note = database.note(1).unwrap().unwrap();
+        assert_eq!(note.suggestion.as_deref(), Some("let a = 1;\nlet b = 2;"));
+        assert_eq!(note.body, "Name them.");
+        assert_eq!(
+            note.lines.map(|lines| (lines.start, lines.end)),
+            Some((3, 4))
         );
     }
 

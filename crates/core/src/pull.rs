@@ -410,6 +410,14 @@ pub enum CommentKind {
         /// new commits move it; empty when the Forge didn't say.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         code: String,
+        /// The Forge's own number for the comment, which an answer to it is sent to; none when it wasn't fetched
+        /// with one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        /// The comment this one answers, when the Forge keeps threads and says: GitHub only takes an answer to the
+        /// first comment of a thread, so an answer to this one goes to that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<u64>,
     },
 }
 
