@@ -5,6 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::*;
 use redpen_core::Appearance;
 
+use crate::guides::Guide;
 use crate::{about, cli, logging, palette, queue, settings, view, welcome};
 use rust_i18n::t;
 
@@ -28,6 +29,7 @@ pub const COMMANDS: &[&str] = &[
     "app.quit",
     "app.settings",
     "app.show-all",
+    "app.tour",
     "app.welcome",
     "changes.ask",
     "changes.cancel-note",
@@ -46,6 +48,10 @@ pub const COMMANDS: &[&str] = &[
     "changes.split",
     "file.close",
     "file.new",
+    "guide.agent",
+    "guide.local",
+    "guide.review",
+    "guide.triage",
     "local.open",
     "queue.bots",
     "queue.bottom",
@@ -137,6 +143,21 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             window,
             cx,
         ),
+        "app.tour" => {
+            view::open_guide(Guide::Overview, cx);
+        }
+        "guide.review" => {
+            view::open_guide(Guide::Review, cx);
+        }
+        "guide.triage" => {
+            view::open_guide(Guide::Triage, cx);
+        }
+        "guide.local" => {
+            view::open_guide(Guide::Local, cx);
+        }
+        "guide.agent" => {
+            view::open_guide(Guide::Agent, cx);
+        }
         "app.welcome" => welcome::open(cx),
         "app.examples" => {
             view::open_examples(cx);

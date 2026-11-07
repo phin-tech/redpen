@@ -24,6 +24,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   menu. The window, stepper and key list are Typecase's `welcome`; the steps' words are here. Its examples are
   `view::open_examples`: a window over `queue::examples`, made-up pull requests with a database of their own in memory,
   so nothing done to them is kept.
+- `guides.rs`: Take a Tour (`app.tour`) and Help › How To (`guide.review`, `.triage`, `.local`, `.agent`), each a
+  `Guide`: Typecase's `tour::Tour` over the made-up pull requests (`view::open_guide`). A guide's steps point at
+  `.tour_target(…)` names drawn in `MainView` and `ChangesView`, and say what the window needs for them (`Setup`: a
+  row selected, the changes open). Local and Agent can't run on made-up pull requests, so their steps are cards only.
+  While a tour runs the view's key context is `Tour`, so Return and Escape are the tour's and not the lists'; a
+  `Setup` mustn't move focus, which the tour holds.
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in

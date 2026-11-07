@@ -28,6 +28,8 @@ use redpen_core::rounds;
 use redpen_core::{Comment, CommentKind, Pull, Verdict};
 use rust_i18n::t;
 
+use typecase::tour::TourTargetExt as _;
+
 use crate::queue::{Patch, Queue, Talk};
 
 /// What a note sent in a round of feedback keeps for where it went, with the round's id after it.
@@ -1954,7 +1956,7 @@ impl Render for ChangesView {
                             .child(self.subject.title()),
                     )
                     .child(
-                        Button::new("review")
+                        div().tour_target("review").child(Button::new("review")
                             .small()
                             .label(match (forge, self.promoted().len()) {
                                 (true, 0) => t!("Review…").into_owned(),
@@ -1964,7 +1966,7 @@ impl Render for ChangesView {
                                     t!("Send to Agent (%{count})…", count = count).into_owned()
                                 }
                             })
-                            .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.review(window, cx)))),
                     ),
             )
             .child(
@@ -2024,6 +2026,7 @@ impl Render for ChangesView {
                     .fold((0, 0), |(a, t), file| (a + file.added, t + file.taken));
                 let list = v_flex()
                     .id("changed-files")
+                    .tour_target("changed-files")
                     .w(rems(18.))
                     .flex_none()
                     .h_full()
@@ -2116,6 +2119,7 @@ impl Render for ChangesView {
                             .h_full()
                             .flex()
                             .flex_col()
+                            .tour_target("diff")
                             .child(
                                 div().flex_1().min_h_0().child(
                                     Diff::new(&self.state)

@@ -263,16 +263,17 @@ fn keys() -> AnyElement {
     v_flex()
         .gap_4()
         .child(paragraph(t!(
-            "Red Pen is made for the keyboard. These are the keys worth knowing first; the rest are in the menus."
+            "Red Pen is made for the keyboard. These are the keys worth knowing first; the rest are in the menus. A tour on \
+             made-up pull requests shows where things are, and is in the Help menu after."
         )))
         .child(KeyList::new().lines(lines))
         .child(
             h_flex().child(
                 Button::new("examples")
                     .primary()
-                    .label(t!("Try Them on Made-Up Pull Requests").into_owned())
+                    .label(t!("Take a Tour on Made-Up Pull Requests").into_owned())
                     .on_click(|_, _, cx| {
-                        view::open_examples(cx);
+                        view::open_guide(crate::guides::Guide::Overview, cx);
                     }),
             ),
         )

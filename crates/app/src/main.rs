@@ -7,6 +7,7 @@ mod cli;
 mod commands;
 mod crash;
 mod database;
+mod guides;
 mod hooks;
 mod language;
 mod leader;
