@@ -1726,11 +1726,14 @@ fn thread(
     let color = ink(root.ink, theme);
     let id = root.id;
     let resolved = root.resolved.is_some();
-    let button = |name: &'static str, label: String| {
+    let button = |name: &'static str, label: String, tip: String| {
+        // Outlined, so they read as buttons, and upright, which the note's italic would otherwise reach.
         Button::new((name, id as usize))
-            .ghost()
+            .outline()
             .xsmall()
+            .not_italic()
             .label(label)
+            .tooltip(tip)
     };
     let (reply, resolve, delete, promote) = (view.clone(), view.clone(), view.clone(), view);
     let promotable = root.ink != Ink::House && root.posted.is_none();
@@ -1776,7 +1779,7 @@ fn thread(
                 })
                 .when(answering && posted.is_none(), |head| {
                     head.child(div().text_color(theme.muted_foreground).child(
-                        t!("· your answer to the comment below, not posted yet").into_owned(),
+                        t!("· draft answer, not posted").into_owned(),
                     ))
                 })
                 .when(draft, |head| {
@@ -1807,7 +1810,12 @@ fn thread(
                 })
                 .child(div().flex_1())
                 .when(proposable, |head| {
-                    head.child(button("note-propose", t!("Propose").into_owned()).on_click(
+                    head.child(button(
+                        "note-propose",
+                        t!("Propose").into_owned(),
+                        t!("Open a pull request adding this as a file in docs/house-notes").into_owned(),
+                    )
+                    .on_click(
                         move |_, window, cx| {
                             let _ =
                                 propose.update(cx, |this, cx| this.propose(&proposing, window, cx));
@@ -1816,7 +1824,11 @@ fn thread(
                 })
                 .when_some(posted.filter(|_| forge), |head, url| {
                     head.child(
-                        button("note-posted", t!("On the Forge").into_owned())
+                        button(
+                            "note-posted",
+                            t!("On the Forge").into_owned(),
+                            t!("Open it on the forge").into_owned(),
+                        )
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
                 })
@@ -1834,13 +1846,30 @@ fn thread(
                                 t!("Promote")
                             }
                             .into_owned(),
+                            if answering {
+                                t!("Post this answer in the comment's thread on the forge now, as you (p)")
+                            } else if promoted && forge {
+                                t!("Take it out of your review; it stays here, private (p)")
+                            } else if promoted {
+                                t!("Take it out of the next round (p)")
+                            } else if forge {
+                                t!("Put it in your review, to post on the forge with ⌘Return (p)")
+                            } else {
+                                t!("Put it in the next round for the agent (p)")
+                            }
+                            .into_owned(),
                         )
                         .on_click(move |_, _, cx| {
                             let _ = promote.update(cx, |this, cx| this.promote(&promoting, cx));
                         }),
                     )
                 })
-                .child(button("note-reply", t!("Reply").into_owned()).on_click(
+                .child(button(
+                    "note-reply",
+                    t!("Reply").into_owned(),
+                    t!("Reply to this note (r)").into_owned(),
+                )
+                .on_click(
                     move |_, window, cx| {
                         let _ = reply
                             .update(cx, |this, cx| this.compose(Target::Reply(id), window, cx));
@@ -1855,12 +1884,23 @@ fn thread(
                             t!("Resolve")
                         }
                         .into_owned(),
+                        if resolved {
+                            t!("Open this note again (e)")
+                        } else {
+                            t!("Mark this note dealt with (e)")
+                        }
+                        .into_owned(),
                     )
                     .on_click(move |_, _, cx| {
                         let _ = resolve.update(cx, |this, cx| this.resolve(id, !resolved, cx));
                     }),
                 )
-                .child(button("note-delete", t!("Delete").into_owned()).on_click(
+                .child(button(
+                    "note-delete",
+                    t!("Delete").into_owned(),
+                    t!("Delete this note and its replies").into_owned(),
+                )
+                .on_click(
                     move |_, _, cx| {
                         let _ = delete.update(cx, |this, cx| this.delete(id, cx));
                     },
@@ -1961,9 +2001,13 @@ fn forge_thread(
             let answer = (index == 0).then(|| {
                 let (view, marks, id) = (view.clone(), marks.clone(), id.clone());
                 Button::new(SharedString::from(format!("answer {key}")))
-                    .ghost()
+                    .outline()
                     .xsmall()
+                    .not_italic()
                     .label(t!("Answer").into_owned())
+                    .tooltip(
+                        t!("Start your answer to this comment, to post on the forge").into_owned(),
+                    )
                     .on_click(move |_, window, cx| {
                         if let Some(Mark::Comments(said)) = marks.get(&id) {
                             let _ = view.update(cx, |this, cx| this.answer(said, window, cx));
