@@ -4,7 +4,7 @@ members = ["crates/*"]
 
 # The first `version` in this file is the app's: app-release reads and bumps it.
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 # An app, not a library: nothing here goes to crates.io.
 publish = false
@@ -31,7 +31,7 @@ gpui-kit = "=0.9.0"
 
 # The build number, which app-release bumps along with the version above.
 [workspace.metadata.release]
-build = "14"
+build = "15"
 
 # GPUI is slow unoptimised, so a debug build still optimises it, and only it.
 [profile.dev]
