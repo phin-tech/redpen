@@ -1,6 +1,8 @@
 //! The Agent panel, beside the lists: Typecase's (`typecase::agent`), set up for Red Pen. Conversations are about
 //! pull requests, one for each, named `owner/repo#number`, which follows the selection; the agent is the one chosen
-//! in Settings, given Red Pen's MCP server, or the `redpen` command for the Pi family, and nothing else.
+//! in Settings, given Red Pen's MCP server (or the `redpen` command, for a Pi too old for MCP), and nothing else. An
+//! ACP agent is the one chosen from the ACP registry in Settings; each agent's model and effort, chosen in the panel,
+//! are kept in the settings.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,6 +34,10 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
         folder: home.join("Library/Caches/tech.phin.redpen/agent"),
         conversations: settings::file("conversations"),
         agent: Rc::new(|cx| settings::current(cx).agent),
+        acp: Some(Rc::new(|cx| {
+            settings::current(cx).acp.map(|choice| choice.agent)
+        })),
+        chosen: Some(Rc::new(|cx, agent| settings::current(cx).chosen(agent))),
         wording: Wording {
             placeholder: t!("Ask about this pull request…").into_owned(),
             general: t!("All pull requests").into_owned(),

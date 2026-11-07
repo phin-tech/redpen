@@ -1,7 +1,7 @@
 //! What Red Pen tells an Agent: a coding agent of your own, run by Typecase's Agent panel (`typecase::agent`) over
 //! `typecase_agent`, given only Red Pen's tools, as its MCP server or the `redpen` command.
 
-pub use typecase_agent::AgentKind;
+pub use typecase_agent::{AcpAgent, AgentKind, Chosen};
 
 /// What every Agent is told about Red Pen, and about the pull request being looked at, if one is.
 pub fn prompt(command: &str) -> String {

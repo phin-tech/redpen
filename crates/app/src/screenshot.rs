@@ -15,6 +15,29 @@ fn redraw(cx: &mut AsyncApp) {
 }
 
 /// Clicks at window coordinates, holding `modifiers`, by way of the same input path as a real mouse.
+/// Scrolls what's at `x`, `y` by `dy` points, down when it's positive, as a trackpad would.
+fn scroll(window: &mut Window, cx: &mut App, x: f32, y: f32, dy: f32) {
+    let position = point(px(x), px(y));
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::default(),
+        }),
+        cx,
+    );
+}
+
 fn click(window: &mut Window, cx: &mut App, x: f32, y: f32, modifiers: Modifiers) {
     let position = point(px(x), px(y));
     window.dispatch_event(
@@ -51,6 +74,7 @@ fn click(window: &mut Window, cx: &mut App, x: f32, y: f32, modifiers: Modifiers
 /// `cmd-,`) to `REDPEN_SHOT` and quits, so the UI can be driven
 /// and checked without a screen or screen recording permission. Steps are separated by spaces: a key such as `j` or
 /// `enter`, `click:X,Y` in window points (half the frame's pixels, which are 2x), with modifiers like `cmd-click:X,Y`,
+/// `scroll:X,Y,DY` to scroll what's at that point by DY points (down, positive), as to reach the foot of Settings,
 /// `wait` for half a second, or `window:last` (and `window:first`) to send what follows to the newest window, such as
 /// Welcome or Settings, rather than the first.
 pub fn capture(cx: &mut App) {
@@ -85,6 +109,20 @@ pub fn capture(cx: &mut App) {
                 };
                 target
                     .update(cx, |_, window, cx| {
+                        if let Some(place) = step.strip_prefix("scroll:") {
+                            let mut parts = place
+                                .split(',')
+                                .map(|part| part.parse::<f32>().expect("scroll:X,Y,DY"));
+                            let (x, y, dy) = (
+                                parts.next().expect("X"),
+                                parts.next().expect("Y"),
+                                parts.next().expect("DY"),
+                            );
+                            scroll(window, cx, x, y, dy);
+                            window.refresh();
+                            let _ = window.draw(cx);
+                            return;
+                        }
                         match step.split_once("click:") {
                             Some((held, place)) => {
                                 let (x, y) = place.split_once(',').expect("click:X,Y");

@@ -339,6 +339,9 @@ impl MainView {
                     None => tracing::info!("no such link from the agent: {url}"),
                 },
                 AgentEvent::Resized(width) => restore::set_agent_width(*width, cx),
+                AgentEvent::Chose { agent, chosen } => {
+                    settings::set_chosen(*agent, chosen.clone(), cx);
+                }
             },
         );
         self.agent = Some((panel.clone(), heard));

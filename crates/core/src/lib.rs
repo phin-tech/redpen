@@ -18,7 +18,7 @@ pub mod seen;
 mod settings;
 mod state;
 
-pub use agent::AgentKind;
+pub use agent::{AcpAgent, AgentKind, Chosen};
 pub use files::{move_files, write_atomically};
 pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
 pub use links::{link_target, path_from_file_url, repo_to_follow};
@@ -33,8 +33,8 @@ pub use pull::{
 };
 pub use seen::{Change, Seen, changes};
 pub use settings::{
-    Appearance, ExcludeFor, Excluded, SavedSearch, Settings, TEXT_SCALES, exclude, excludes,
-    step_text_scale,
+    AcpChoice, Appearance, ExcludeFor, Excluded, SavedSearch, Settings, TEXT_SCALES, exclude,
+    excludes, step_text_scale,
 };
 pub use state::{Frame, Screen, State};
 
