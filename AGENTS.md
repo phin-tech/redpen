@@ -20,9 +20,10 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   `~/Library/Logs/tech.phin.redpen/`; `crash.rs` writes a report there on a panic and says so at the next launch.
 - `opened.rs`: `redpen:` links. Each target is something a web page may ask for, since one can.
   `theme.rs` and `assets/theme.json`: the look, which follows the appearance and text size set there.
-- `welcome.rs`: Welcome, shown once at a first launch with no Accounts (`welcomed` in `state.toml`) and from the
-  Help menu. Its examples are `view::open_examples`: a window over `queue::examples`, made-up pull requests with a
-  database of their own in memory, so nothing done to them is kept.
+- `welcome.rs`: Welcome, shown once at a first launch with no Accounts (`welcomed` in `state.toml`) and from the Help
+  menu. The window, stepper and key list are Typecase's `welcome`; the steps' words are here. Its examples are
+  `view::open_examples`: a window over `queue::examples`, made-up pull requests with a database of their own in memory,
+  so nothing done to them is kept.
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in

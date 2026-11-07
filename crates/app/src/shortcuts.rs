@@ -215,6 +215,15 @@ pub fn key_for(name: &str) -> Option<String> {
         .map(|(shortcut, _, _)| symbols(shortcut))
 }
 
+/// The first key bound to a Command, as the keymap writes it, with GPUI's `secondary` for `primary`: what
+/// gpui-kit's `Kbd` reads, as Welcome's key list does.
+pub fn written_key_for(name: &str) -> Option<String> {
+    SHORTCUTS
+        .iter()
+        .find(|(_, bound, _)| *bound == name)
+        .map(|(shortcut, _, _)| shortcut.replace("primary", "secondary"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::symbols;
