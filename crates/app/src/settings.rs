@@ -175,6 +175,11 @@ pub fn set_group_by_repo(on: bool, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.group_by_repo = on);
 }
 
+/// Rules notes off with a wavy line, or a straight one.
+pub fn set_wavy_notes(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.wavy_notes = on);
+}
+
 /// Asks every Account again this often.
 pub fn set_refresh_minutes(minutes: u32, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.refresh_minutes = minutes);
@@ -969,6 +974,13 @@ impl Render for SettingsView {
                     .child(section(t!("Following"), following))
                     .child(section(t!("Excluded Repositories"), excluded))
                     .child(section(t!("Saved Searches"), searches_section(&settings.searches, muted)))
+                    .child(section(
+                        t!("Notes on a Diff"),
+                        RadioGroup::horizontal("note-rule")
+                            .children([t!("Wavy line").into_owned(), t!("Straight line").into_owned()])
+                            .selected_index(Some(usize::from(!settings.wavy_notes)))
+                            .on_click(|ix, window, cx| set_wavy_notes(*ix == 0, window, cx)),
+                    ))
                     .child(section(
                         t!("Refresh Every"),
                         RadioGroup::horizontal("refresh")

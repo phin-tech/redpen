@@ -576,7 +576,7 @@ impl ChangesView {
                         );
                         decorations.push(
                             DiffDecoration::new(range)
-                                .with_background(ink(root.ink, theme).opacity(0.12)),
+                                .with_background(ink(root.ink, theme).opacity(0.07)),
                         );
                     }
                     DiffAnnotation::line(
@@ -633,7 +633,7 @@ impl ChangesView {
                     lines.end as usize,
                 );
                 decorations
-                    .push(DiffDecoration::new(range).with_background(theme.info.opacity(0.12)));
+                    .push(DiffDecoration::new(range).with_background(theme.info.opacity(0.07)));
             }
             annotations.push(match lines {
                 Some(lines) => DiffAnnotation::line(
@@ -1599,6 +1599,70 @@ fn ink(ink: Ink, theme: &Theme) -> Hsla {
     }
 }
 
+/// A note set like an editor's mark in the margin, not a card: a wavy rule in its ink under the line it's about, the
+/// words indented beneath and slanted, as handwriting is. The one the keys act on has the heavier rule.
+fn margin_note(color: Hsla, current: bool, cx: &App) -> Div {
+    let wavy = crate::settings::current(cx).wavy_notes;
+    v_flex()
+        .mx_3()
+        .mt_0p5()
+        .mb_2()
+        .pl_4()
+        .gap_1()
+        .italic()
+        // Stretches back over the indent, so the squiggle runs the note's whole width.
+        .child(
+            rule(
+                color.opacity(if current { 1.0 } else { 0.7 }),
+                current,
+                wavy,
+            )
+            .ml(px(-16.)),
+        )
+}
+
+/// The rule above a note: the squiggle, or a straight line as thick as the squiggle's stroke.
+fn rule(color: Hsla, heavy: bool, wavy: bool) -> Div {
+    if wavy {
+        squiggle(color, heavy)
+    } else {
+        div().h(px(6.)).child(
+            div()
+                .mt(px(2.5))
+                .h(px(if heavy { 1.5 } else { 1.0 }))
+                .bg(color),
+        )
+    }
+}
+
+/// A hand-drawn-looking underline: a gentle sine wave, a few pixels tall, across whatever width it's given.
+fn squiggle(color: Hsla, heavy: bool) -> Div {
+    div().h(px(6.)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let (step, amplitude) = (px(3.), px(1.5));
+                let mid = bounds.center().y;
+                let mut path = PathBuilder::stroke(px(if heavy { 1.5 } else { 1.0 }));
+                let mut x = bounds.left();
+                let mut up = true;
+                path.move_to(point(x, mid));
+                while x < bounds.right() {
+                    let to = x + step * 2.;
+                    let bend = if up { -amplitude } else { amplitude };
+                    path.curve_to(point(to, mid), point(x + step, mid + bend * 2.));
+                    x = to;
+                    up = !up;
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 /// A note and its replies, beneath its lines: who wrote it in its ink, what it says, and what can be done with it.
 /// With `forge` false, for Local Changes, nothing that goes to a Forge is offered.
 fn thread(
@@ -1628,20 +1692,8 @@ fn thread(
     let draft = root.ink == Ink::House && root.posted.is_none() && root.reply_to.is_none();
     let proposable = forge && draft;
     let (proposing, propose) = (root.clone(), promote.clone());
-    v_flex()
-        .mx_3()
-        .my_1()
-        .px_3()
-        .py_2()
-        .gap_1()
-        .border_l_2()
-        .border_color(color)
-        .rounded_r_md()
-        .bg(color.opacity(0.06))
-        // The one the keys act on.
-        .when(current, |thread| {
-            thread.border_1().border_l_4().bg(color.opacity(0.1))
-        })
+    // The one the keys act on is ruled twice as heavily.
+    margin_note(color, current, cx)
         .when(resolved, |thread| thread.opacity(0.6))
         .child(
             h_flex()
@@ -1651,7 +1703,7 @@ fn thread(
                     div()
                         .font_semibold()
                         .text_color(color)
-                        .child(t!(root.ink.label()).into_owned()),
+                        .child(t!(root.ink.label()).to_uppercase()),
                 )
                 .child(
                     div()
@@ -1789,19 +1841,7 @@ fn thread(
 fn house_thread(note: &HouseNote, current: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let color = theme.info;
-    v_flex()
-        .mx_3()
-        .my_1()
-        .px_3()
-        .py_2()
-        .gap_1()
-        .border_l_2()
-        .border_color(color)
-        .rounded_r_md()
-        .bg(color.opacity(0.06))
-        .when(current, |thread| {
-            thread.border_1().border_l_4().bg(color.opacity(0.1))
-        })
+    margin_note(color, current, cx)
         .child(
             h_flex()
                 .gap_2()
@@ -1810,7 +1850,7 @@ fn house_thread(note: &HouseNote, current: bool, cx: &App) -> AnyElement {
                     div()
                         .font_semibold()
                         .text_color(color)
-                        .child(t!("House note").into_owned()),
+                        .child(t!("House note").to_uppercase()),
                 )
                 .when(!note.by.is_empty(), |head| {
                     head.child(
@@ -1856,19 +1896,7 @@ fn forge_thread(
     let theme = cx.theme();
     let color = theme.muted_foreground;
     let key = SharedString::from(format!("{id}"));
-    v_flex()
-        .mx_3()
-        .my_1()
-        .px_3()
-        .py_2()
-        .gap_1()
-        .border_l_2()
-        .border_color(color)
-        .rounded_r_md()
-        .bg(theme.secondary.opacity(0.5))
-        .when(current, |thread| {
-            thread.border_1().border_l_4().bg(theme.secondary)
-        })
+    margin_note(color, current, cx)
         .children(said.comments.iter().enumerate().map(|(index, comment)| {
             let answer = (index == 0).then(|| {
                 let (view, marks, id) = (view.clone(), marks.clone(), id.clone());
@@ -1895,7 +1923,7 @@ fn forge_thread(
                                 div()
                                     .font_semibold()
                                     .text_color(color)
-                                    .child(t!("Review comment").into_owned()),
+                                    .child(t!("Review comment").to_uppercase()),
                             )
                         })
                         .child(div().text_color(color).child(comment.author.clone()))

@@ -3,7 +3,7 @@
 
 use gpui_kit::base::{TextViewDefaults, TextViewStyle};
 use gpui_kit::{
-    App, Global, HighlightStyle, Pixels, StyleRefinement, Styled as _, Window,
+    App, FontStyle, Global, HighlightStyle, Pixels, StyleRefinement, Styled as _, Window,
     component::{ActiveTheme as _, Theme, ThemeMode, highlighter::HighlightTheme},
     rems,
 };
@@ -156,6 +156,8 @@ fn code_style(theme: &Theme) -> HighlightStyle {
     HighlightStyle {
         color: Some(theme.info),
         background_color: Some(theme.secondary_hover),
+        // Upright even inside slanted text, as a note's handwriting is, so code stays code.
+        font_style: Some(FontStyle::Normal),
         ..Default::default()
     }
 }

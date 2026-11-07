@@ -98,6 +98,8 @@ pub struct Settings {
     pub beta_updates: bool,
     /// Each list's pull requests under a heading for each repository.
     pub group_by_repo: bool,
+    /// Notes on a diff are ruled off with a wavy line, as an editor underlines; off, with a straight one.
+    pub wavy_notes: bool,
     /// The coding agent of your own that the Agent panel talks to.
     pub agent: AgentKind,
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
@@ -119,6 +121,7 @@ impl Default for Settings {
             refresh_minutes: 3,
             beta_updates: crate::VERSION.contains("-beta"),
             group_by_repo: false,
+            wavy_notes: true,
             agent: AgentKind::default(),
             excluded: vec![],
             searches: vec![],
@@ -243,6 +246,7 @@ mod tests {
             refresh_minutes: 10,
             beta_updates: true,
             group_by_repo: true,
+            wavy_notes: false,
             agent: AgentKind::Pig,
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
@@ -268,6 +272,7 @@ mod tests {
             refresh_minutes: 3,
             beta_updates: false,
             group_by_repo: false,
+            wavy_notes: true,
             agent: AgentKind::Claude,
             excluded: vec![],
             searches: vec![SavedSearch {
@@ -285,6 +290,7 @@ mod tests {
         refresh_minutes = 3
         beta_updates = false
         group_by_repo = false
+        wavy_notes = true
         agent = "claude"
         excluded = []
 
