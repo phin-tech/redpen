@@ -1,6 +1,6 @@
-//! Changes: what a pull request changes, as a diff over the window, with its files listed beside it, and the notes
-//! on it in ink beneath their lines. The diff is the kit's, which scrolls, highlights and selects lines itself; this
-//! lays it out, moves through it, and puts the notes on it.
+//! Changes: what a pull request changes, or Local Changes, as a diff over the window, with its files listed beside it,
+//! and the notes on it in ink beneath their lines. The diff is the kit's, which scrolls, highlights and selects lines
+//! itself; this lays it out, moves through it, and puts the notes on it.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -20,13 +20,18 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use redpen_core::house::{self, HouseNote};
+use redpen_core::local::Checkout;
 use redpen_core::notes::{
     Ink, Lines, NewNote, Note, Side, code_at, commented, find, lines_of, place, review,
 };
+use redpen_core::rounds;
 use redpen_core::{Comment, CommentKind, Pull, Verdict};
 use rust_i18n::t;
 
 use crate::queue::{Patch, Queue, Talk};
+
+/// What a note sent in a round of feedback keeps for where it went, with the round's id after it.
+const ROUND_LINK: &str = "redpen:round/";
 
 /// How often the notes are read again while the changes are open, to show an agent's as it writes them.
 const READ_NOTES_EVERY: Duration = Duration::from_millis(1500);
@@ -45,6 +50,14 @@ enum Target {
     },
     /// Your review on the Forge: its summary, with the promoted notes as its comments.
     Review,
+}
+
+/// A review or a round, as it stands when it's sent: what it says, its verdict, and the promoted notes in it, each on
+/// its lines as the diff now has them, or none if it's on a whole file or its code has gone.
+struct Writing {
+    summary: String,
+    verdict: Verdict,
+    promoted: Vec<(Note, Option<Lines>)>,
 }
 
 /// A note being written, at the foot of the diff.
@@ -116,6 +129,64 @@ enum Showing {
     Failed(String),
 }
 
+/// What the changes are of: a pull request on a Forge, or Local Changes, a branch in a clone here, which no Forge has
+/// seen, so nothing that posts to one, or reads from one, is offered on them.
+pub enum Subject {
+    Pull(Box<Pull>),
+    Local(Checkout),
+}
+
+impl Subject {
+    /// What the notes on these changes are kept under.
+    fn key(&self) -> String {
+        match self {
+            Subject::Pull(pull) => pull.key(),
+            Subject::Local(checkout) => checkout.key(),
+        }
+    }
+
+    fn repo(&self) -> &str {
+        match self {
+            Subject::Pull(pull) => &pull.repo,
+            Subject::Local(checkout) => &checkout.repo,
+        }
+    }
+
+    fn head(&self) -> &str {
+        match self {
+            Subject::Pull(pull) => &pull.head,
+            Subject::Local(checkout) => &checkout.head,
+        }
+    }
+
+    /// For the heading: `owner/repo#number`, or the repository and branch.
+    fn name(&self) -> String {
+        match self {
+            Subject::Pull(pull) => format!("{}#{}", pull.repo, pull.number),
+            Subject::Local(checkout) => checkout.name(),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Subject::Pull(pull) => pull.title.clone(),
+            Subject::Local(checkout) => t!(
+                "Local changes on %{branch}, against %{base}",
+                branch = checkout.branch,
+                base = checkout.base
+            )
+            .into_owned(),
+        }
+    }
+
+    fn pull(&self) -> Option<&Pull> {
+        match self {
+            Subject::Pull(pull) => Some(pull),
+            Subject::Local(_) => None,
+        }
+    }
+}
+
 /// You've replied to a note an agent wrote or answered, so it's said to the agent too: the pull request's thread, by
 /// `owner/repo#number`, and what to tell it.
 pub struct Replied {
@@ -124,8 +195,8 @@ pub struct Replied {
 }
 
 pub struct ChangesView {
-    pull: Pull,
-    /// `owner/repo#number`, for the heading.
+    subject: Subject,
+    /// `owner/repo#number`, or the repository and branch, for the heading.
     name: String,
     pub state: Entity<DiffState>,
     showing: Showing,
@@ -153,6 +224,11 @@ pub struct ChangesView {
     only_since: bool,
     /// The whole diff, to go back to from what's new.
     whole: Option<Arc<str>>,
+    /// Local Changes' House note files, read from the clone with its diff.
+    local_house: Vec<HouseNote>,
+    /// Reading Local Changes again, which isn't done twice at once.
+    rereading: Option<Task<()>>,
+    _activation: Option<Subscription>,
     _reading: Task<()>,
 }
 
@@ -162,6 +238,41 @@ impl ChangesView {
     /// The changes of `pull`, with `since`, the head commit they were last looked at, if it's changed since.
     pub fn new(
         pull: &Pull,
+        split: bool,
+        since: Option<String>,
+        queue: Entity<Queue>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::of(
+            Subject::Pull(Box::new(pull.clone())),
+            split,
+            since,
+            queue,
+            cx,
+        )
+    }
+
+    /// Local Changes in `checkout`, read from it at once.
+    pub fn local(
+        checkout: Checkout,
+        split: bool,
+        queue: Entity<Queue>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::of(Subject::Local(checkout), split, None, queue, cx);
+        // Coming back from wherever they were being changed, an editor or an agent's terminal, they're read again.
+        view._activation = Some(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.reread(cx);
+            }
+        }));
+        view.reread(cx);
+        view
+    }
+
+    fn of(
+        subject: Subject,
         split: bool,
         since: Option<String>,
         queue: Entity<Queue>,
@@ -183,8 +294,8 @@ impl ChangesView {
         // The Forge's comments arrive in the queue, maybe after the diff.
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
         ChangesView {
-            pull: pull.clone(),
-            name: format!("{}#{}", pull.repo, pull.number),
+            name: subject.name(),
+            subject,
             state,
             showing: Showing::Loading,
             file: 0,
@@ -206,6 +317,9 @@ impl ChangesView {
             since,
             only_since: false,
             whole: None,
+            local_house: vec![],
+            rereading: None,
+            _activation: None,
             _reading: reading,
         }
     }
@@ -217,7 +331,7 @@ impl ChangesView {
         if !anyway && changed == self.read {
             return;
         }
-        self.notes = queue.notes(&self.pull, cx);
+        self.notes = queue.notes_on(&self.subject.key(), self.subject.repo(), cx);
         self.read = changed;
         cx.notify();
     }
@@ -274,6 +388,9 @@ impl ChangesView {
                 .submit_on_enter(true)
                 .placeholder(
                     match target {
+                        Target::Review if self.subject.pull().is_none() => {
+                            t!("What should the agent do first?")
+                        }
                         Target::Review => t!("What should the author read first?"),
                         _ => t!("What about these lines?"),
                     }
@@ -343,7 +460,6 @@ impl ChangesView {
         if body.is_empty() {
             return;
         }
-        let pull = &self.pull;
         let (path, lines, code, reply_to) = match &composing.target {
             Target::Lines(lines, path) | Target::Answer { lines, path, .. } => {
                 let lines = (lines.start > 0).then_some(*lines);
@@ -360,9 +476,9 @@ impl ChangesView {
         };
         let ink = composing.ink;
         let note = NewNote {
-            repo: pull.repo.clone(),
-            pull: (ink != Ink::House).then(|| pull.key()),
-            head: pull.head.clone(),
+            repo: self.subject.repo().to_string(),
+            pull: (ink != Ink::House).then(|| self.subject.key()),
+            head: self.subject.head().to_string(),
             path,
             lines,
             code,
@@ -371,7 +487,9 @@ impl ChangesView {
             by: "you".to_string(),
             reply_to,
         };
+        // The Agent panel talks about pull requests; Local Changes' agent is the one writing them.
         let told = match &composing.target {
+            _ if self.subject.pull().is_none() => None,
             Target::Answer { about, .. } => Some(format!("{about}\n\n{}", note.body)),
             _ => reply_to.and_then(|root| self.telling(root, &note.body)),
         };
@@ -487,7 +605,11 @@ impl ChangesView {
             );
         }
         // House note files: only those on code this diff shows, or on a whole file it changes, are about it.
-        for (index, note) in self.queue.read(cx).house(&self.pull).iter().enumerate() {
+        let house = match &self.subject {
+            Subject::Pull(pull) => self.queue.read(cx).house(pull),
+            Subject::Local(_) => &self.local_house,
+        };
+        for (index, note) in house.iter().enumerate() {
             if !files.iter().any(|file| file.path.as_ref() == note.path) {
                 continue;
             }
@@ -536,7 +658,10 @@ impl ChangesView {
 
     /// The Forge's review comments on the files this diff shows, those on one line together, each found by its code.
     fn commented(&self, diff: &str, files: &[File], cx: &App) -> Vec<Commented> {
-        let Some(Talk::Loaded(comments)) = self.queue.read(cx).talk(&self.pull) else {
+        let Some(pull) = self.subject.pull() else {
+            return vec![];
+        };
+        let Some(Talk::Loaded(comments)) = self.queue.read(cx).talk(pull) else {
             return vec![];
         };
         let mut said: Vec<(String, Option<u32>, String, Vec<Comment>)> = vec![];
@@ -622,7 +747,8 @@ impl ChangesView {
 
     /// Shows `patch`, once it's arrived. A diff the kit can't read says why rather than showing nothing.
     pub fn fill(&mut self, patch: Option<&Patch>, cx: &mut Context<Self>) {
-        if !matches!(self.showing, Showing::Loading) {
+        // Local Changes are read from the clone, not handed over by the queue.
+        if !matches!(self.showing, Showing::Loading) || self.subject.pull().is_none() {
             return;
         }
         match patch {
@@ -682,7 +808,10 @@ impl ChangesView {
             self.said = None;
             return;
         }
-        let task = self.queue.read(cx).compare(&self.pull, &base, cx);
+        let Some(pull) = self.subject.pull() else {
+            return;
+        };
+        let task = self.queue.read(cx).compare(pull, &base, cx);
         self.said = Some(t!("Asking for what's new…").into_owned());
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -710,7 +839,84 @@ impl ChangesView {
 
     /// Whether these are `pull`'s changes.
     pub fn is_of(&self, pull: &Pull) -> bool {
-        self.pull.key() == pull.key()
+        self.subject.key() == pull.key()
+    }
+
+    /// The files shown, in order, and what was said last, for tests to read.
+    #[cfg(test)]
+    pub fn shown(&self) -> (Vec<String>, Option<String>) {
+        let paths = match &self.showing {
+            Showing::Files(files) => files.iter().map(|file| file.path.to_string()).collect(),
+            _ => vec![],
+        };
+        (paths, self.said.clone())
+    }
+
+    /// What the notes on these changes are kept under, to tell whether a note is on them.
+    pub fn key(&self) -> String {
+        self.subject.key()
+    }
+
+    /// Reads Local Changes from the clone again: the diff, the House note files and the branch, which may have
+    /// changed under it. A pull request's changes come from the queue instead, so this leaves them be.
+    pub fn reread(&mut self, cx: &mut Context<Self>) {
+        let Subject::Local(checkout) = &self.subject else {
+            return;
+        };
+        if self.rereading.is_some() {
+            return;
+        }
+        let root = checkout.root.clone();
+        let read = cx.background_spawn(async move {
+            let checkout = Checkout::open(&root)?;
+            let diff = checkout.diff()?;
+            let house = checkout.house_notes();
+            anyhow::Ok((checkout, diff, house))
+        });
+        self.rereading = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.rereading = None;
+                match read {
+                    Ok((checkout, diff, house)) => {
+                        this.name = checkout.name();
+                        this.subject = Subject::Local(checkout);
+                        this.local_house = house;
+                        // The same diff again keeps your place in it; a changed one starts it over.
+                        if this.diff.as_deref() != Some(diff.as_str()) {
+                            this.whole = Some(diff.clone().into());
+                            this.show(diff.into(), cx);
+                        }
+                        // The branch may be another now, with notes of its own.
+                        this.read_notes(true, cx);
+                    }
+                    Err(error) => {
+                        let why =
+                            format!("{}: {error:#}", t!("The local changes couldn't be read"));
+                        // Shown in place of the diff the first time, and over the last one read after that.
+                        if this.diff.is_none() {
+                            this.showing = Showing::Failed(why);
+                        } else {
+                            this.said = Some(why);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Says that what was asked needs a pull request, which Local Changes aren't yet.
+    fn needs_pull(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.subject.pull().is_some() {
+            return false;
+        }
+        self.said = Some(
+            t!("Local changes stay here: a House note is proposed through a pull request, which these aren't yet.")
+                .into_owned(),
+        );
+        cx.notify();
+        true
     }
 
     /// Scrolls to note `id` and selects its lines, or its file's header if its code has gone; a reply shows the note
@@ -920,23 +1126,26 @@ impl ChangesView {
 
     /// Opens a pull request adding `note`'s file to `docs/house-notes`, and keeps where, so it's proposed only once.
     fn propose(&mut self, note: &Note, window: &mut Window, cx: &mut Context<Self>) {
-        if note.ink != Ink::House || note.posted.is_some() || self.posting {
+        if note.ink != Ink::House || note.posted.is_some() || self.posting || self.needs_pull(cx) {
             return;
         }
+        let Some(pull) = self.subject.pull().cloned() else {
+            return;
+        };
         let file = HouseNote {
             file: house::file_name(&note.body),
             path: note.path.clone(),
             code: note.code.clone(),
             // You, as the Forge knows you; an agent's note keeps its name.
             by: if note.by == "you" {
-                self.pull.viewer.clone()
+                pull.viewer.clone()
             } else {
                 note.by.clone()
             },
             body: note.body.clone(),
         };
         let (id, name) = (note.id, file.file.clone());
-        let task = self.queue.read(cx).propose_house(&self.pull, file, cx);
+        let task = self.queue.read(cx).propose_house(&pull, file, cx);
         self.posting = true;
         self.said = Some(t!("Proposing the House note…").into_owned());
         cx.notify();
@@ -995,14 +1204,12 @@ impl ChangesView {
         }
     }
 
-    /// Posts the review being written, with the promoted notes on their lines as it now has them.
-    fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The review or round being written: its summary, its verdict, and the promoted notes on their lines as the
+    /// diff now has them. None, and says why, if there's nothing in it to send.
+    fn writing(&mut self, cx: &mut Context<Self>) -> Option<Writing> {
         let (Some(composing), Some(diff)) = (&self.composing, self.diff.clone()) else {
-            return;
+            return None;
         };
-        if self.posting {
-            return;
-        }
         let summary = composing.input.read(cx).value().to_string();
         let verdict = composing.verdict;
         let promoted: Vec<(Note, Option<Lines>)> = self
@@ -1019,11 +1226,92 @@ impl ChangesView {
         if summary.trim().is_empty() && promoted.is_empty() && verdict != Verdict::Approved {
             self.said = Some(t!("Write a summary or promote a note (p) first.").into_owned());
             cx.notify();
+            return None;
+        }
+        Some(Writing {
+            summary,
+            verdict,
+            promoted,
+        })
+    }
+
+    /// The round being written, as the agent will read it.
+    fn round_text(&mut self, cx: &mut Context<Self>) -> Option<(String, Verdict, Vec<i64>)> {
+        let Subject::Local(checkout) = &self.subject else {
+            return None;
+        };
+        let branch = checkout.branch.clone();
+        let Writing {
+            summary,
+            verdict,
+            promoted,
+        } = self.writing(cx)?;
+        let ids = promoted.iter().map(|(note, _)| note.id).collect();
+        Some((
+            rounds::text(&branch, &summary, verdict, &promoted),
+            verdict,
+            ids,
+        ))
+    }
+
+    /// Sends the round being written to the agent writing Local Changes: kept for `redpen poll` to hand over, with its
+    /// notes noted as sent in it.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, verdict, ids)) = self.round_text(cx) else {
+            return;
+        };
+        let key = self.subject.key();
+        let Some(id) = self.queue.read(cx).send_round(&key, verdict, &text, cx) else {
+            self.said = Some(t!("The round couldn't be kept. The log says why.").into_owned());
+            cx.notify();
+            return;
+        };
+        self.queue
+            .read(cx)
+            .posted_notes(&ids, &format!("{ROUND_LINK}{id}"), cx);
+        self.said = Some(
+            t!("Sent. An agent running `redpen poll .` in the clone has it now; one that isn't gets it when it does.")
+                .into_owned(),
+        );
+        self.cancel_note(window, cx);
+        self.read_notes(true, cx);
+    }
+
+    /// Copies the round being written as a prompt, for an agent that doesn't poll, leaving it unsent.
+    pub fn copy_round(&mut self, cx: &mut Context<Self>) {
+        let Some((text, _, _)) = self.round_text(cx) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.said = Some(
+            t!("Copied as a prompt. It's not sent, so its notes stay in the round.").into_owned(),
+        );
+        cx.notify();
+    }
+
+    /// Posts the review being written, with the promoted notes on their lines as it now has them; for Local Changes,
+    /// sends it to the agent instead.
+    fn post(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subject.pull().is_none() {
+            return self.send(window, cx);
+        }
+        let Some(pull) = self.subject.pull().cloned() else {
+            return;
+        };
+        if self.posting {
             return;
         }
+        let Some(Writing {
+            summary,
+            verdict,
+            promoted,
+        }) = self.writing(cx)
+        else {
+            return;
+        };
         let ids: Vec<i64> = promoted.iter().map(|(note, _)| note.id).collect();
         let review = review(&summary, verdict, &promoted);
-        let task = self.queue.read(cx).post_review(&self.pull, review, cx);
+        let task = self.queue.read(cx).post_review(&pull, review, cx);
         self.posting = true;
         self.said = Some(t!("Posting your review…").into_owned());
         cx.notify();
@@ -1102,6 +1390,7 @@ impl ChangesView {
     /// The note being written, at the foot of the diff: what it's on, its ink, and the words.
     fn composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let composing = self.composing.as_ref()?;
+        let forge = self.subject.pull().is_some();
         let theme = cx.theme();
         let on = match &composing.target {
             Target::Lines(lines, path) if lines.start == 0 => {
@@ -1121,6 +1410,15 @@ impl ChangesView {
             Target::Answer { .. } => {
                 t!("Your answer, kept here and told to the agent").into_owned()
             }
+            Target::Review if !forge => match self.promoted().len() {
+                0 => t!("Feedback for the agent. Promote notes (p) to send them with it."),
+                1 => t!("Feedback for the agent, with 1 promoted note"),
+                count => t!(
+                    "Feedback for the agent, with %{count} promoted notes",
+                    count = count
+                ),
+            }
+            .into_owned(),
             Target::Review => match self.promoted().len() {
                 0 => t!("Your review on the forge. Promote notes (p) to add them as its comments."),
                 1 => t!("Your review on the forge, with 1 promoted note as its comment"),
@@ -1158,7 +1456,7 @@ impl ChangesView {
                         cx.notify();
                     }
                 }))
-                .child(verdict_label(choice))
+                .child(verdict_label(choice, forge))
         });
         let chosen = composing.ink;
         let chips = Ink::ALL.map(|choice| {
@@ -1216,7 +1514,9 @@ impl ChangesView {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(
-                                    if reviewing {
+                                    if reviewing && !forge {
+                                        t!("Return or ⌘Return sends it to the agent, which gets it from `redpen poll .` in the clone. ⌥I changes the verdict, Escape puts it away.")
+                                    } else if reviewing {
                                         t!("Return or ⌘Return posts it on the forge as you, for everyone on the pull request to read. ⌥I changes the verdict, Escape puts it away.")
                                     } else {
                                         t!("Return keeps it, ⇧Return starts a new line, ⌥I changes the ink, Escape puts it away. Only you and your agent see it.")
@@ -1224,6 +1524,15 @@ impl ChangesView {
                                     .into_owned(),
                                 ),
                         )
+                        .when(reviewing && !forge, |footer| {
+                            footer.child(
+                                Button::new("copy-round")
+                                    .flex_none()
+                                    .small()
+                                    .label(t!("Copy as Prompt").into_owned())
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_round(cx))),
+                            )
+                        })
                         .when(reviewing, |footer| {
                             footer.child(
                                 Button::new("post-review")
@@ -1234,8 +1543,10 @@ impl ChangesView {
                                     .label(
                                         if self.posting {
                                             t!("Posting…")
-                                        } else {
+                                        } else if forge {
                                             t!("Post Review")
+                                        } else {
+                                            t!("Send to Agent")
                                         }
                                         .into_owned(),
                                     )
@@ -1257,11 +1568,14 @@ const VERDICTS: [Verdict; 3] = [
     Verdict::ChangesRequested,
 ];
 
-fn verdict_label(verdict: Verdict) -> String {
-    match verdict {
-        Verdict::Commented => t!("Comment"),
-        Verdict::Approved => t!("Approve"),
-        Verdict::ChangesRequested => t!("Request Changes"),
+/// A verdict as a review on a Forge says it, or with `forge` false, as a round to the agent does.
+fn verdict_label(verdict: Verdict, forge: bool) -> String {
+    match (verdict, forge) {
+        (Verdict::Commented, _) => t!("Comment"),
+        (Verdict::Approved, true) => t!("Approve"),
+        (Verdict::ChangesRequested, true) => t!("Request Changes"),
+        (Verdict::Approved, false) => t!("Looks Good"),
+        (Verdict::ChangesRequested, false) => t!("Needs Changes"),
     }
     .into_owned()
 }
@@ -1284,7 +1598,14 @@ fn ink(ink: Ink, theme: &Theme) -> Hsla {
 }
 
 /// A note and its replies, beneath its lines: who wrote it in its ink, what it says, and what can be done with it.
-fn thread(shown: &Shown, current: bool, view: WeakEntity<ChangesView>, cx: &App) -> AnyElement {
+/// With `forge` false, for Local Changes, nothing that goes to a Forge is offered.
+fn thread(
+    shown: &Shown,
+    current: bool,
+    forge: bool,
+    view: WeakEntity<ChangesView>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let root = &shown.root;
     let color = ink(root.ink, theme);
@@ -1303,6 +1624,7 @@ fn thread(shown: &Shown, current: bool, view: WeakEntity<ChangesView>, cx: &App)
     let promoting = root.clone();
     // A House note written here is a draft until it's proposed as a file, which only people do.
     let draft = root.ink == Ink::House && root.posted.is_none() && root.reply_to.is_none();
+    let proposable = forge && draft;
     let (proposing, propose) = (root.clone(), promote.clone());
     v_flex()
         .mx_3()
@@ -1357,13 +1679,25 @@ fn thread(shown: &Shown, current: bool, view: WeakEntity<ChangesView>, cx: &App)
                 })
                 .when(promoted, |head| {
                     head.child(
+                        div().text_color(theme.primary).child(
+                            if forge {
+                                t!("· in your review")
+                            } else {
+                                t!("· in your next round")
+                            }
+                            .into_owned(),
+                        ),
+                    )
+                })
+                .when(!forge && posted.is_some(), |head| {
+                    head.child(
                         div()
-                            .text_color(theme.primary)
-                            .child(t!("· in your review").into_owned()),
+                            .text_color(theme.muted_foreground)
+                            .child(t!("· sent to the agent").into_owned()),
                     )
                 })
                 .child(div().flex_1())
-                .when(draft, |head| {
+                .when(proposable, |head| {
                     head.child(button("note-propose", t!("Propose").into_owned()).on_click(
                         move |_, window, cx| {
                             let _ =
@@ -1371,7 +1705,7 @@ fn thread(shown: &Shown, current: bool, view: WeakEntity<ChangesView>, cx: &App)
                         },
                     ))
                 })
-                .when_some(posted, |head, url| {
+                .when_some(posted.filter(|_| forge), |head, url| {
                     head.child(
                         button("note-posted", t!("On the Forge").into_owned())
                             .on_click(move |_, _, cx| cx.open_url(&url)),
@@ -1381,8 +1715,10 @@ fn thread(shown: &Shown, current: bool, view: WeakEntity<ChangesView>, cx: &App)
                     head.child(
                         button(
                             "note-promote",
-                            if promoted {
+                            if promoted && forge {
                                 t!("Keep Private")
+                            } else if promoted {
+                                t!("Take Out of Round")
                             } else {
                                 t!("Promote")
                             }
@@ -1598,6 +1934,7 @@ impl Render for ChangesView {
         let view = cx.entity().downgrade();
         let adding = view.clone();
         let composer = self.composer(cx);
+        let forge = self.subject.pull().is_some();
         let theme = cx.theme();
         let heading = v_flex()
             .px_4()
@@ -1614,14 +1951,18 @@ impl Render for ChangesView {
                             .min_w_0()
                             .text_lg()
                             .font_semibold()
-                            .child(self.pull.title.clone()),
+                            .child(self.subject.title()),
                     )
                     .child(
                         Button::new("review")
                             .small()
-                            .label(match self.promoted().len() {
-                                0 => t!("Review…").into_owned(),
-                                count => t!("Review (%{count})…", count = count).into_owned(),
+                            .label(match (forge, self.promoted().len()) {
+                                (true, 0) => t!("Review…").into_owned(),
+                                (true, count) => t!("Review (%{count})…", count = count).into_owned(),
+                                (false, 0) => t!("Send to Agent…").into_owned(),
+                                (false, count) => {
+                                    t!("Send to Agent (%{count})…", count = count).into_owned()
+                                }
                             })
                             .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
                     ),
@@ -1630,10 +1971,17 @@ impl Render for ChangesView {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t!(
-                        "%{pull} · j and k move between changes, J and K between files, ] and [ between notes, n notes the selected lines, r replies, e resolves, p promotes to your review, ⌘Return writes it, Escape closes",
-                        pull = self.name.clone()
-                    )
+                    .child(if forge {
+                        t!(
+                            "%{pull} · j and k move between changes, J and K between files, ] and [ between notes, n notes the selected lines, r replies, e resolves, p promotes to your review, ⌘Return writes it, Escape closes",
+                            pull = self.name.clone()
+                        )
+                    } else {
+                        t!(
+                            "%{pull} · j and k move between changes, J and K between files, ] and [ between notes, n notes the selected lines, r replies, e resolves, p promotes to the next round, ⌘Return sends it to the agent, ⌘R reads the changes again, Escape closes",
+                            pull = self.name.clone()
+                        )
+                    }
                     .into_owned()),
             )
             .when_some(self.said.clone(), |heading, said| {
@@ -1779,6 +2127,7 @@ impl Render for ChangesView {
                                                 Some(Mark::Note(shown)) => thread(
                                                     shown,
                                                     current.as_ref() == Some(annotation.id()),
+                                                    forge,
                                                     view.clone(),
                                                     cx,
                                                 ),

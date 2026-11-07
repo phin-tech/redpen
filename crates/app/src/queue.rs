@@ -270,9 +270,12 @@ impl Queue {
 
     /// The notes on `pull`'s changes, and its repository's House notes, from this queue's database.
     pub fn notes(&self, pull: &Pull, cx: &App) -> Vec<Note> {
-        self.data(cx, "no notes", |database| {
-            database.notes(&pull.key(), &pull.repo)
-        })
+        self.notes_on(&pull.key(), &pull.repo, cx)
+    }
+
+    /// The notes kept under `key`, a pull request's or Local Changes', and `repo`'s House notes.
+    pub fn notes_on(&self, key: &str, repo: &str, cx: &App) -> Vec<Note> {
+        self.data(cx, "no notes", |database| database.notes(key, repo))
     }
 
     /// The note with `id`, if it's still kept.
@@ -333,6 +336,19 @@ impl Queue {
         self.data(cx, "note not promoted", |database| {
             database.promote_note(id, promoted)
         });
+    }
+
+    /// Keeps a round of feedback on the Local Changes `key` names, and says its id.
+    pub fn send_round(
+        &self,
+        key: &str,
+        verdict: redpen_core::Verdict,
+        text: &str,
+        cx: &App,
+    ) -> Option<i64> {
+        self.data(cx, "round not kept", |database| {
+            database.send_round(key, verdict, text).map(Some)
+        })
     }
 
     pub fn posted_notes(&self, ids: &[i64], url: &str, cx: &App) {

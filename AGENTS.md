@@ -31,6 +31,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.
+- Local Changes (⌘O, `local.open`): a branch in a clone reviewed before it's a pull request, in the same changes view
+  (`changes::Subject::Local`), read with `git` by `redpen_core::local`. Its notes never go to a Forge
+  (`docs/adr/0002-…`); ⌘Return sends a Round (`redpen_core::rounds`) to the agent writing it, which `redpen poll`
+  hands over. `redpen skill` is the skill telling an agent so (`crates/mcp/src/skill.md`).
+- `cli.rs`: installs the `redpen` command (a link in `~/.local/bin`, `redpen_core::cli`) and the skill, from Settings
+  or the Red Pen menu.
 - `hooks.rs`: runs the Hooks in `hooks.toml` (`docs/hooks.md`); `redpen_core::hooks` tells what's new at each
   refresh (`Watch`) and what a hook is given.
 - `update.rs`: Sparkle, which only the released app carries; Check for Updates… and Settings ask it.
@@ -57,6 +63,7 @@ foreground.
   `REDPEN_KEYS="cmd-, wait"` shows Settings and `cmd-k` the palette. Keys and clicks go to the first window until
   `window:last` sends them to the newest, as for stepping through Welcome.
 - The frame is at 2x: divide its pixel coordinates by two for `click:`.
+- `REDPEN_LOCAL=<folder>` answers the folder picker, so `REDPEN_KEYS="cmd-o wait"` shows that clone's Local Changes.
 - Shots read and write no settings, so yours are safe. `REDPEN_SETTINGS=<file>` gives them some, and
   `REDPEN_WIDTH` sets the main window's width.
 - Hidden frames don't show a selection highlight.

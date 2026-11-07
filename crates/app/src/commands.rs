@@ -5,7 +5,7 @@ use gpui_kit::component::{ActiveTheme as _, ThemeMode};
 use gpui_kit::*;
 use redpen_core::Appearance;
 
-use crate::{about, logging, palette, queue, settings, view, welcome};
+use crate::{about, cli, logging, palette, queue, settings, view, welcome};
 use rust_i18n::t;
 
 /// Every Command, by name. Menus and shortcuts name these, and a test holds them to this list.
@@ -19,6 +19,8 @@ pub const COMMANDS: &[&str] = &[
     "app.examples",
     "app.hide",
     "app.hide-others",
+    "app.install-cli",
+    "app.install-skill",
     "app.keys",
     "app.leader",
     "app.logs",
@@ -44,6 +46,7 @@ pub const COMMANDS: &[&str] = &[
     "changes.split",
     "file.close",
     "file.new",
+    "local.open",
     "queue.bots",
     "queue.bottom",
     "queue.changes",
@@ -122,6 +125,18 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             }
         }
         "app.keys" => about::keys(window, cx),
+        "app.install-cli" => install(
+            t!("The redpen Command").into_owned(),
+            cli::install_command,
+            window,
+            cx,
+        ),
+        "app.install-skill" => install(
+            t!("The Agent Skill").into_owned(),
+            cli::install_skill,
+            window,
+            cx,
+        ),
         "app.welcome" => welcome::open(cx),
         "app.examples" => {
             view::open_examples(cx);
@@ -162,6 +177,20 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
         _ => return false,
     }
     true
+}
+
+/// Does `work` off the main thread, as installing asks the login shell for its PATH, and says how it went on `window`.
+fn install(title: String, work: fn() -> anyhow::Result<String>, window: &mut Window, cx: &mut App) {
+    let task = cx.background_spawn(async move { work() });
+    window
+        .spawn(cx, async move |cx| {
+            let said = match task.await {
+                Ok(said) => said,
+                Err(error) => format!("{error:#}"),
+            };
+            let _ = cx.update(|window, cx| tell(&title, &said, window, cx));
+        })
+        .detach();
 }
 
 /// Shows a message on `window`, with an OK button.

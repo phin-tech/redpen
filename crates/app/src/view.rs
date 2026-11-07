@@ -18,6 +18,7 @@ use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{leader, marks, queue, restore, searches, settings, theme, when};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use redpen_core::local::{self, Checkout};
 use typecase::agent::{AgentEvent, AgentPanel};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 
@@ -341,6 +342,21 @@ impl MainView {
             cx.notify();
             return;
         };
+        // Local Changes aren't in the lists, so only the ones open can show it.
+        if let Some(key) = note.pull.as_ref().filter(|key| local::is_local(key)) {
+            match self.changes.clone() {
+                Some(changes) if changes.read(cx).key() == *key => {
+                    changes.update(cx, |changes, cx| changes.reveal(id, cx));
+                    changes.read(cx).state.focus_handle(cx).focus(window, cx);
+                }
+                _ => {
+                    self.said =
+                        Some(t!("That note is on local changes that aren't open.").into_owned());
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if let Some(key) = note.pull {
             let lists = self.lists(cx);
             let Some(row) = lists.rows().position(|item| item.pull.key() == key) else {
@@ -366,6 +382,70 @@ impl MainView {
             changes.update(cx, |changes, cx| changes.reveal(id, cx));
             changes.read(cx).state.focus_handle(cx).focus(window, cx);
         }
+    }
+
+    /// Asks which clone to review the Local Changes of, and opens them over the lists.
+    fn pick_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The examples keep what's done to them in memory, and notes on your own code would be lost with them.
+        if self.examples(cx) {
+            self.say(
+                t!("Local changes open in your own window, not the examples'.").into_owned(),
+                cx,
+            );
+            return;
+        }
+        // A capture can't answer the picker, so `REDPEN_LOCAL` names the folder for it.
+        let named = std::env::var_os("REDPEN_LOCAL")
+            .filter(|_| cfg!(feature = "screenshot"))
+            .map(std::path::PathBuf::from);
+        let picked = named.is_none().then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(t!("Review").into_owned().into()),
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match (named, picked) {
+                (Some(path), _) => path,
+                (None, Some(picked)) => {
+                    let Ok(Ok(Some(paths))) = picked.await else {
+                        return;
+                    };
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    path
+                }
+                (None, None) => return,
+            };
+            let opened = cx
+                .background_spawn(async move { Checkout::open(&path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match opened {
+                Ok(checkout) => this.open_local(checkout, window, cx),
+                Err(error) => {
+                    let error = anyhow::Error::from(error)
+                        .context(t!("The local changes couldn't be opened").into_owned());
+                    this.say(format!("{error:#}"), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the Local Changes in `checkout` over the lists, read from it as they are now.
+    fn open_local(&mut self, checkout: Checkout, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.clone() else {
+            return;
+        };
+        let split = self.split;
+        let changes = cx.new(|cx| ChangesView::local(checkout, split, queue, window, cx));
+        changes.read(cx).state.focus_handle(cx).focus(window, cx);
+        self._replies = None;
+        self.changes = Some(changes);
+        cx.notify();
     }
 
     /// Gives the open changes their diff, once the queue has it.
@@ -575,6 +655,10 @@ impl MainView {
                     return changes.update(cx, |changes, cx| changes.step_file(-1, cx));
                 }
                 "app.hide" | "queue.changes" => return self.close_changes(window, cx),
+                // Local Changes are read from the clone, so refreshing reads them again, not the forges.
+                "queue.refresh" if local::is_local(&changes.read(cx).key()) => {
+                    return changes.update(cx, |changes, cx| changes.reread(cx));
+                }
                 "changes.note" => {
                     return changes.update(cx, |changes, cx| changes.note_selected(window, cx));
                 }
@@ -640,6 +724,7 @@ impl MainView {
         match name {
             "agent.toggle" => self.toggle_agent(window, cx),
             "queue.changes" => self.open_changes(window, cx),
+            "local.open" => self.pick_local(window, cx),
             // Notes are written on the changes, so without them open these do nothing.
             "changes.note"
             | "changes.ink"
@@ -2346,6 +2431,78 @@ mod tests {
         assert_eq!(headings_before(&lists, 0, true), 2, "and a/a's");
         assert_eq!(headings_before(&lists, 1, true), 2);
         assert_eq!(headings_before(&lists, 2, true), 3, "and b/b's");
+    }
+
+    /// A clone of its own in the temporary folder, `main` committed and the branch `lease` off it, kept from the
+    /// owner's own git settings.
+    fn clone(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("redpen-view-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join("pool.rs"), "fn run() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "Start"]);
+        git(&["switch", "--quiet", "-c", "lease"]);
+        root
+    }
+
+    #[gpui_kit::test]
+    fn local_changes_open_over_the_lists_read_again_on_refresh_and_send_rounds_to_the_agent(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        let root = clone("open");
+        std::fs::write(root.join("lease.rs"), "pub fn lease() {}\n").unwrap();
+        let checkout = redpen_core::local::Checkout::open(&root).unwrap();
+        view.update_in(cx, |view, window, cx| view.open_local(checkout, window, cx));
+        cx.run_until_parked();
+        let shown = |view: &Entity<MainView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.changes.as_ref().unwrap().read(cx).shown()
+            })
+        };
+        assert_eq!(shown(&view, cx).0, ["lease.rs"]);
+
+        // Changed in an editor or by an agent, then refreshed.
+        std::fs::write(root.join("pool.rs"), "fn run() {\n    lease();\n}\n").unwrap();
+        cx.simulate_keystrokes("cmd-r");
+        cx.run_until_parked();
+        assert_eq!(shown(&view, cx).0, ["pool.rs", "lease.rs"]);
+
+        // A round of feedback goes to the agent, for `redpen poll` to hand over, not to a forge.
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        cx.simulate_input("Release the lease after every job.");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        let said = shown(&view, cx).1.unwrap_or_default();
+        assert!(said.starts_with("Sent."), "{said}");
+        let key = redpen_core::local::Checkout::open(&root).unwrap().key();
+        let round = cx.update(|_, cx| {
+            database::with_in(None, cx, "no round", |database| database.take_round(&key))
+        });
+        let round = round.expect("a round, kept for poll");
+        assert!(
+            round.text.contains("Release the lease after every job."),
+            "{}",
+            round.text
+        );
+
+        cx.simulate_keystrokes("escape");
+        assert!(view.read_with(cx, |view, _| view.changes.is_none()));
     }
 
     #[gpui_kit::test]

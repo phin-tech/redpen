@@ -49,6 +49,8 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                 run(t!("Check for Updates…"), "app.check-updates"),
                 MenuItem::separator(),
                 run(t!("Settings…"), "app.settings"),
+                run(t!("Install the redpen Command"), "app.install-cli"),
+                run(t!("Install the Agent Skill"), "app.install-skill"),
                 MenuItem::separator(),
                 MenuItem::os_submenu(t!("Services").into_owned(), SystemMenuType::Services),
                 MenuItem::separator(),
@@ -63,6 +65,7 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
             t!("File"),
             vec![
                 run(t!("New Window"), "file.new"),
+                run(t!("Review Local Changes…"), "local.open"),
                 MenuItem::separator(),
                 run(t!("Close Window"), "file.close"),
             ],

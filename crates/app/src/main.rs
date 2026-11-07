@@ -3,6 +3,7 @@
 mod about;
 mod agent;
 mod changes;
+mod cli;
 mod commands;
 mod crash;
 mod database;
@@ -42,6 +43,12 @@ fn main() {
     // `redpen queue`, `redpen diff owner/repo#1` and the rest: the same, as commands, for the Agent panel's agent.
     let words: Vec<String> = std::env::args().skip(1).collect();
     // Only its own words, so whatever else the app is launched with still opens it.
+    // The skill needs no database, so it's there before Red Pen has ever run.
+    if words.first().map(String::as_str) == Some("skill") {
+        std::process::exit(answered(
+            redpen_mcp::skill_command(&words).map(|text| (text, 0)),
+        ));
+    }
     if let Some(first) = words.first()
         && redpen_mcp::COMMANDS.contains(&first.as_str())
     {
@@ -119,10 +126,19 @@ fn command(words: &[String]) -> i32 {
     let Some(database) = open_database() else {
         return 1;
     };
-    match redpen_mcp::command(&database, words) {
-        Ok(text) => {
+    // Polling waits, and says how it ended in its exit status.
+    if words.first().map(String::as_str) == Some("poll") {
+        return answered(redpen_mcp::poll_command(&database, words));
+    }
+    answered(redpen_mcp::command(&database, words).map(|text| (text, 0)))
+}
+
+/// Prints what a command said on stdout and gives its status, or says why it failed on stderr.
+fn answered(answer: Result<(String, i32), String>) -> i32 {
+    match answer {
+        Ok((text, status)) => {
             println!("{text}");
-            0
+            status
         }
         Err(why) => {
             eprintln!("{why}");

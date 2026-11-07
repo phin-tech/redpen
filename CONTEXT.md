@@ -72,6 +72,16 @@ Open pull requests built on one another: each one's base is the branch of the on
 into the default branch.
 _Avoid_: chain, train
 
+**Local Changes**:
+What a branch in a clone on your Mac changes, reviewed before it's a pull request: its commits since it left the default
+branch, and whatever isn't committed yet. Notes on it stay in Red Pen; no Forge has seen it.
+_Avoid_: working copy, diff, local PR
+
+**Round**:
+Feedback on Local Changes sent at once to the agent writing them: a verdict, what to do first, and the notes promoted
+into it. The agent gets each Round once, from `redpen poll`, and answers its notes in Red Pen.
+_Avoid_: review (what goes to a Forge), batch, message
+
 **Snooze**:
 To hide a pull request from your lists until a time you pick. It comes back then, or sooner if anything new happens on
 it. Kept in Red Pen; the Forge never knows.

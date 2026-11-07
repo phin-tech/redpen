@@ -33,6 +33,7 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-h", "app.hide", None),
     ("primary-alt-h", "app.hide-others", None),
     ("primary-n", "file.new", None),
+    ("primary-o", "local.open", None),
     ("primary-w", "file.close", None),
     ("primary-m", "window.minimize", None),
     ("ctrl-primary-f", "window.fullscreen", None),

@@ -10,6 +10,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::notes::{Ink, Lines, NewNote, Note, Side};
+use crate::rounds::{Round, verdict_from_key, verdict_key};
 use crate::{Account, Comment, Forge, Hold, Pull, Seen, TokenSource};
 
 /// The schema, a step at a time. Only ever add to the end: a released step has run on someone's data.
@@ -106,6 +107,16 @@ const MIGRATIONS: &[&str] = &[
         head TEXT NOT NULL,
         at TEXT NOT NULL
     );",
+    // 12: rounds of feedback sent to the agent writing Local Changes, by their key, and when each was handed over.
+    "CREATE TABLE rounds (
+        id INTEGER PRIMARY KEY,
+        key TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        text TEXT NOT NULL,
+        at TEXT NOT NULL,
+        taken TEXT
+    );
+    CREATE INDEX rounds_by_key ON rounds (key);",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -541,6 +552,61 @@ impl Database {
         Ok(())
     }
 
+    /// Keeps a round of feedback on the Local Changes `key` names, saying `text`, and says its id.
+    pub fn send_round(
+        &self,
+        key: &str,
+        verdict: crate::Verdict,
+        text: &str,
+    ) -> Result<i64, DatabaseError> {
+        self.connection.execute(
+            "INSERT INTO rounds (key, verdict, text, at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                key,
+                verdict_key(verdict),
+                text,
+                Timestamp::now().to_string()
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    /// The oldest round on `key` not yet handed over, now noted as handed over, so a second poller or a restarted
+    /// one doesn't act on it again.
+    pub fn take_round(&self, key: &str) -> Result<Option<Round>, DatabaseError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let round = transaction
+            .query_row(
+                "SELECT id, key, verdict, text, at FROM rounds
+                 WHERE key = ?1 AND taken IS NULL ORDER BY id LIMIT 1",
+                params![key],
+                |row| {
+                    let verdict: String = row.get(2)?;
+                    let at: String = row.get(4)?;
+                    Ok(Round {
+                        id: row.get(0)?,
+                        key: row.get(1)?,
+                        verdict: verdict_from_key(&verdict),
+                        text: row.get(3)?,
+                        at: at.parse().unwrap_or_default(),
+                        taken: None,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut round) = round else {
+            return Ok(None);
+        };
+        let now = Timestamp::now();
+        transaction.execute(
+            "UPDATE rounds SET taken = ?2 WHERE id = ?1",
+            params![round.id, now.to_string()],
+        )?;
+        transaction.commit()?;
+        round.taken = Some(now);
+        Ok(Some(round))
+    }
+
     /// Forgets the note with `id`, and its replies.
     pub fn delete_note(&self, id: i64) -> Result<(), DatabaseError> {
         self.connection
@@ -877,6 +943,30 @@ mod tests {
         );
         database.remove_account(work).unwrap();
         assert!(database.fetched().unwrap().unwrap() >= first);
+    }
+
+    #[test]
+    fn a_round_is_handed_over_once_oldest_first_and_only_on_its_own_changes() {
+        let database = Database::in_memory().unwrap();
+        let here = "local:/src/pool#lease";
+        assert_eq!(database.take_round(here).unwrap(), None);
+        let first = database
+            .send_round(here, crate::Verdict::ChangesRequested, "Fix the lease.")
+            .unwrap();
+        database
+            .send_round("local:/src/pool#main", crate::Verdict::Approved, "Fine.")
+            .unwrap();
+        let second = database
+            .send_round(here, crate::Verdict::Approved, "Looks good.")
+            .unwrap();
+        let taken = database.take_round(here).unwrap().unwrap();
+        assert_eq!(
+            (taken.id, taken.verdict, taken.text.as_str()),
+            (first, crate::Verdict::ChangesRequested, "Fix the lease.")
+        );
+        assert!(taken.taken.is_some());
+        assert_eq!(database.take_round(here).unwrap().unwrap().id, second);
+        assert_eq!(database.take_round(here).unwrap(), None);
     }
 
     #[test]

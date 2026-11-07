@@ -5,14 +5,22 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use redpen_core::database::Database;
+use redpen_core::house::HouseNote;
+use redpen_core::local::Checkout;
 use redpen_core::notes::{Ink, Lines, NewNote, Side, code_at, lines_of};
 use redpen_core::{
     Change, Comment, CommentKind, Item, Lists, Narrow, Pull, Section, Verdict, mark_said,
 };
 use serde_json::{Value, json};
+
+/// What names the changes notes are on.
+const PULL_OR_FOLDER: &str = "owner/name#number, or its address; or a folder in a clone, such as `.`, for its Local \
+Changes, the branch there reviewed before it's a pull request.";
 
 /// The protocol versions this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -135,13 +143,13 @@ fn tools() -> Value {
         },
         {
             "name": "notes",
-            "description": "The notes on a pull request's changes, kept in Red Pen and private to the user: Findings \
+            "description": "The notes on a pull request's changes, or on Local Changes (a branch in a clone, named by a folder in it), kept in Red Pen and private to the user: Findings \
                 (wrong: the code is broken or breaks a rule; consider: it could be better), plain notes, and House \
                 notes, which say what the team knows about the repository's code. Each with its id, the lines it's \
                 on, who wrote it, and its replies.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "pull": { "type": "string", "description": "owner/name#number, or its address." } },
+                "properties": { "pull": { "type": "string", "description": PULL_OR_FOLDER } },
                 "required": ["pull"],
             },
         },
@@ -154,7 +162,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "pull": { "type": "string", "description": "owner/name#number, or its address." },
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
                     "path": { "type": "string", "description": "The file, as the diff names it." },
                     "start": { "type": "integer", "description": "The first line, by the diff's numbering." },
                     "end": { "type": "integer", "description": "The last line; the first if left out." },
@@ -206,7 +214,7 @@ fn tools() -> Value {
 
 fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, String> {
     match name {
-        "notes" => return notes_said(database, &find(database, arguments)?),
+        "notes" => return notes_said(database, &on(database, arguments)?),
         "add_note" => return add_note(database, arguments),
         "resolve_note" => {
             let id = arguments
@@ -405,8 +413,8 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
     call(database, tool, &arguments)
 }
 
-/// The first words [`command`] knows.
-pub const COMMANDS: [&str; 12] = [
+/// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
+pub const COMMANDS: [&str; 14] = [
     "queue",
     "mine",
     "following",
@@ -417,6 +425,8 @@ pub const COMMANDS: [&str; 12] = [
     "note",
     "reply",
     "resolve",
+    "poll",
+    "skill",
     "help",
     "--help",
 ];
@@ -430,13 +440,252 @@ pub const USAGE: &str = "Usage: redpen <command>
   show owner/repo#123      one pull request in full, with its conversation
   diff owner/repo#123 [path]  what it changes, or only the files whose path contains path
   notes owner/repo#123     the notes on its changes, and the repository's House notes
+                           (here and in note and reply, a folder such as . names its clone's Local Changes)
   note owner/repo#123 path[:start[-end]] wrong|consider|note|house text
                            writes a note on those lines of the diff, as it numbers them
   reply owner/repo#123 id text   answers a note
   resolve id               marks a note resolved
+  poll [folder] [--timeout seconds]
+                           waits for a round of feedback on the Local Changes there, prints it and exits:
+                           0 to act on, 3 if they look good, 2 if the time ran out
+  skill [install [folder]]  the skill that tells an agent how to poll, printed or installed
+                           (in ~/.claude/skills/redpen unless a folder is given)
   mcp                      the same, as an MCP server on stdin and stdout";
 
+/// How `redpen poll` ended, which its exit status says.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Polled {
+    /// A round to act on, as the agent reads it.
+    Round(String),
+    /// A round saying the changes look good.
+    LooksGood(String),
+    TimedOut,
+}
+
+/// How often [`poll`] looks for a round.
+pub const POLL_EVERY: Duration = Duration::from_secs(1);
+
+/// How many looks go between making sure the branch is still the one being waited on.
+const BRANCH_EVERY: u32 = 5;
+
+/// What to do with a round, after it.
+const NEXT: &str = "Answer each note: fix it, then `redpen reply . <id> <what you changed>` and `redpen resolve <id>`; \
+or reply saying why not and leave it open. Then run `redpen poll .` in the background again.";
+
+const LOOKS_GOOD: &str =
+    "The user says these changes look good. Answer any notes above, then stop polling.";
+
+/// Waits for the next round of feedback on the Local Changes in the clone `folder` is in, looking `every` so often,
+/// and hands it over, or with `timeout`, gives up after that long. Stops with an error if another branch is checked
+/// out there meanwhile, since the round it would wait for is another's.
+pub fn poll(
+    database: &Database,
+    folder: &Path,
+    timeout: Option<Duration>,
+    every: Duration,
+) -> Result<Polled, String> {
+    let checkout = Checkout::open(folder).map_err(|error| error.to_string())?;
+    let key = checkout.key();
+    let started = Instant::now();
+    let mut looks = 0u32;
+    loop {
+        if let Some(round) = database
+            .take_round(&key)
+            .map_err(|error| error.to_string())?
+        {
+            let looks_good = round.verdict == Verdict::Approved;
+            let next = if looks_good { LOOKS_GOOD } else { NEXT };
+            let text = format!("{}\n\n---\n{next}", round.text.trim_end());
+            return Ok(if looks_good {
+                Polled::LooksGood(text)
+            } else {
+                Polled::Round(text)
+            });
+        }
+        if timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
+            return Ok(Polled::TimedOut);
+        }
+        looks += 1;
+        if looks.is_multiple_of(BRANCH_EVERY) {
+            let now = Checkout::open(folder).map_err(|error| error.to_string())?;
+            if now.key() != key {
+                return Err(format!(
+                    "{} has {} checked out now, not {}. Poll again to wait for feedback on the branch being reviewed.",
+                    checkout.root.display(),
+                    now.branch,
+                    checkout.branch
+                ));
+            }
+        }
+        std::thread::sleep(every);
+    }
+}
+
+/// `poll [folder] [--timeout seconds]`: what to print, and the exit status, or why it couldn't wait, for stderr.
+pub fn poll_command(database: &Database, words: &[String]) -> Result<(String, i32), String> {
+    let mut folder = PathBuf::from(".");
+    let mut timeout = None;
+    let mut rest = words.iter().skip(1);
+    while let Some(word) = rest.next() {
+        if word == "--timeout" {
+            let seconds: u64 = rest
+                .next()
+                .and_then(|seconds| seconds.parse().ok())
+                .ok_or("--timeout takes a number of seconds.")?;
+            timeout = Some(Duration::from_secs(seconds));
+        } else {
+            folder = PathBuf::from(word);
+        }
+    }
+    Ok(match poll(database, &folder, timeout, POLL_EVERY)? {
+        Polled::Round(text) => (text, 0),
+        Polled::LooksGood(text) => (text, 3),
+        Polled::TimedOut => ("No round was sent before the time ran out.".to_string(), 2),
+    })
+}
+
+/// The skill that tells an agent how to take rounds of feedback, for this version.
+pub fn skill() -> String {
+    include_str!("skill.md").replace("{version}", redpen_core::VERSION)
+}
+
+/// `skill`, which prints the skill, or `skill install [folder]`, which writes it there, in `~/.claude/skills/redpen`
+/// by default, and says whether `redpen` can be found to run it.
+pub fn skill_command(words: &[String]) -> Result<String, String> {
+    let text = skill();
+    match words.get(1).map(String::as_str) {
+        None => Ok(text),
+        Some("install") => {
+            let folder = match words.get(2) {
+                Some(folder) => PathBuf::from(folder),
+                None => skill_folder()
+                    .ok_or("There's no home folder to install the skill in; give a folder.")?,
+            };
+            let mut said = install_skill(&folder)?;
+            if !on_path("redpen") {
+                let binary = std::env::current_exe()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|_| {
+                        "/Applications/Red Pen.app/Contents/MacOS/redpen".to_string()
+                    });
+                said.push_str(&format!(
+                    "\n\nThe skill runs `redpen`, which isn't on your PATH. Link it there, for example:\n  ln -s '{binary}' ~/.local/bin/redpen"
+                ));
+            }
+            Ok(said)
+        }
+        Some(other) => Err(format!(
+            "No skill command {other}: `redpen skill` prints it, and `redpen skill install [folder]` installs it."
+        )),
+    }
+}
+
+/// Where the skill is installed when no folder is given: Claude Code's, for every project.
+pub fn skill_folder() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude/skills/redpen"))
+}
+
+/// Whether the skill in `folder` is this version's; none if there's none there.
+pub fn skill_is_current(folder: &Path) -> Option<bool> {
+    let installed = std::fs::read_to_string(folder.join("SKILL.md")).ok()?;
+    Some(installed == skill())
+}
+
+/// Writes this version's skill into `folder`, and says whether it was new, updated or already there.
+pub fn install_skill(folder: &Path) -> Result<String, String> {
+    let text = skill();
+    let file = folder.join("SKILL.md");
+    let was = std::fs::read_to_string(&file).ok();
+    redpen_core::write_atomically(&file, text.as_bytes()).map_err(|error| {
+        format!(
+            "The skill couldn't be written to {}: {error}",
+            file.display()
+        )
+    })?;
+    Ok(match was {
+        None => format!("Installed the skill at {}.", file.display()),
+        Some(was) if was == text => format!("The skill at {} is up to date.", file.display()),
+        Some(_) => format!("Updated the skill at {}.", file.display()),
+    })
+}
+
+/// Whether a program called `name` is in a folder on the PATH.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|folder| folder.join(name).is_file()))
+}
+
 /// The pull request `arguments` names in `pull`, snoozed or not.
+/// What notes are on: a pull request Red Pen tracks, or Local Changes, named by a folder in their clone.
+enum On {
+    Pull(Box<Item>),
+    Local(Checkout),
+}
+
+impl On {
+    fn key(&self) -> String {
+        match self {
+            On::Pull(item) => item.pull.key(),
+            On::Local(checkout) => checkout.key(),
+        }
+    }
+
+    fn repo(&self) -> &str {
+        match self {
+            On::Pull(item) => &item.pull.repo,
+            On::Local(checkout) => &checkout.repo,
+        }
+    }
+
+    fn head(&self) -> &str {
+        match self {
+            On::Pull(item) => &item.pull.head,
+            On::Local(checkout) => &checkout.head,
+        }
+    }
+
+    /// The diff, asked of the Forge for a pull request and read from the clone for Local Changes; none if it can't be.
+    fn diff(&self, database: &Database) -> Option<String> {
+        match self {
+            On::Pull(item) => {
+                let accounts = database.accounts().ok()?;
+                let account = accounts
+                    .iter()
+                    .find(|account| account.id == item.pull.account)?;
+                redpen_forges::diff(account, &item.pull).ok()
+            }
+            On::Local(checkout) => checkout.diff().ok(),
+        }
+    }
+
+    fn house(&self, database: &Database) -> Vec<HouseNote> {
+        match self {
+            On::Pull(item) => house_files(database, &item.pull),
+            On::Local(checkout) => checkout.house_notes(),
+        }
+    }
+}
+
+/// What `arguments` names in `pull`: a folder in a clone, such as `.`, for its Local Changes, or else a pull request.
+fn on(database: &Database, arguments: &Value) -> Result<On, String> {
+    let wanted = arguments.get("pull").and_then(Value::as_str).unwrap_or("");
+    match folder(wanted) {
+        Some(folder) => Checkout::open(&folder)
+            .map(On::Local)
+            .map_err(|error| error.to_string()),
+        None => find(database, arguments).map(|item| On::Pull(Box::new(item))),
+    }
+}
+
+/// The folder `wanted` names, if it's one: `.`, or a path, which a pull request's name or address never is.
+fn folder(wanted: &str) -> Option<PathBuf> {
+    if wanted.is_empty() || wanted.contains('#') || wanted.contains("://") {
+        return None;
+    }
+    let path = Path::new(wanted);
+    path.is_dir().then(|| path.to_path_buf())
+}
+
 fn find(database: &Database, arguments: &Value) -> Result<Item, String> {
     let wanted = arguments.get("pull").and_then(Value::as_str).unwrap_or("");
     lists(database, true)?
@@ -463,8 +712,7 @@ fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
     if body.is_empty() {
         return Err("A note needs a body.".to_string());
     }
-    let item = find(database, arguments)?;
-    let pull = &item.pull;
+    let on = on(database, arguments)?;
     let reply_to = arguments.get("reply_to").and_then(Value::as_i64);
     let ink = match arguments.get("ink").and_then(Value::as_str) {
         Some(key) => Ink::from_key(key).ok_or(format!(
@@ -499,15 +747,10 @@ fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
     });
     // The code on those lines, which finds the note again after new commits.
     let code = match (&lines, reply_to) {
-        (Some(lines), None) => {
-            let accounts = database.accounts().map_err(|error| error.to_string())?;
-            accounts
-                .iter()
-                .find(|account| account.id == pull.account)
-                .and_then(|account| redpen_forges::diff(account, pull).ok())
-                .map(|diff| code_at(&lines_of(&diff, &path, lines.side), lines.start, lines.end))
-                .unwrap_or_default()
-        }
+        (Some(lines), None) => on
+            .diff(database)
+            .map(|diff| code_at(&lines_of(&diff, &path, lines.side), lines.start, lines.end))
+            .unwrap_or_default(),
         _ => String::new(),
     };
     // What the link to it says, as the diff names the lines.
@@ -519,9 +762,9 @@ fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
     };
     let id = database
         .add_note(&NewNote {
-            repo: pull.repo.clone(),
-            pull: (ink != Ink::House).then(|| pull.key()),
-            head: pull.head.clone(),
+            repo: on.repo().to_string(),
+            pull: (ink != Ink::House).then(|| on.key()),
+            head: on.head().to_string(),
             path,
             lines,
             code,
@@ -538,12 +781,12 @@ fn add_note(database: &Database, arguments: &Value) -> Result<String, String> {
     ))
 }
 
-/// The notes on `item` and its repository's House notes, each with its replies under it.
-fn notes_said(database: &Database, item: &Item) -> Result<String, String> {
+/// The notes on `on` and its repository's House notes, each with its replies under it.
+fn notes_said(database: &Database, on: &On) -> Result<String, String> {
     let notes = database
-        .notes(&item.pull.key(), &item.pull.repo)
+        .notes(&on.key(), on.repo())
         .map_err(|error| error.to_string())?;
-    let files = house_files(database, &item.pull);
+    let files = on.house(database);
     if notes.is_empty() && files.is_empty() {
         return Ok("No notes yet.".to_string());
     }
@@ -809,7 +1052,49 @@ mod tests {
     use redpen_core::{Checks, Forge, Pull, Reviewer, TokenSource};
     use serde_json::{Value, json};
 
-    use super::{USAGE, answer, command, diff_said, serve};
+    use super::{
+        Polled, USAGE, answer, command, diff_said, poll, poll_command, serve, skill, skill_command,
+    };
+    use redpen_core::Verdict;
+    use redpen_core::local::Checkout;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    /// A clone of its own in the temporary folder, `main` committed and the branch `lease` off it changing
+    /// `pool.rs`, kept from the owner's own git settings.
+    fn clone(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("redpen-mcp-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(root.join("pool.rs"), "fn run() {\n    work();\n}\n").unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "--quiet", "-m", "Start"]);
+        git(&root, &["switch", "--quiet", "-c", "lease"]);
+        std::fs::write(
+            root.join("pool.rs"),
+            "fn run() {\n    lease();\n    work();\n}\n",
+        )
+        .unwrap();
+        root
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
 
     fn pull(number: u64, author: &str) -> Pull {
         let at = "2026-11-04T09:00:00Z".parse().unwrap();
@@ -1071,5 +1356,124 @@ diff --git a/README.md b/README.md
         assert_eq!(by_name, by_address);
         let missing = call(&database, "pull_request", json!({ "pull": "acme/api#9" }));
         assert!(missing.contains("isn't tracking"), "{missing}");
+    }
+
+    #[test]
+    fn an_agent_notes_local_changes_by_their_folder_on_the_code_as_it_is_now() {
+        let database = database();
+        let root = clone("notes");
+        let folder = root.display().to_string();
+        let kept = command(
+            &database,
+            &words(&format!(
+                "note {folder} pool.rs:2 wrong Leases are never given back."
+            )),
+        )
+        .unwrap();
+        assert!(kept.starts_with("Kept as #1."), "{kept}");
+        command(
+            &database,
+            &words(&format!("reply {folder} 1 Released after the job now.")),
+        )
+        .unwrap();
+        insta::assert_snapshot!(command(&database, &words(&format!("notes {folder}"))).unwrap(), @r"
+        #1 wrong · pool.rs:2 (new) · by an agent
+          on: lease();
+          Leases are never given back.
+          ↳ #2 an agent: Released after the job now.
+        ");
+        // Kept on the branch, apart from every pull request's.
+        let key = Checkout::open(&root).unwrap().key();
+        let notes = database.notes(&key, "anything").unwrap();
+        assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn poll_hands_over_each_round_once_and_says_when_the_changes_look_good() {
+        let database = database();
+        let root = clone("poll");
+        let key = Checkout::open(&root).unwrap().key();
+        let quick = Some(Duration::ZERO);
+        assert_eq!(
+            poll(&database, &root, quick, Duration::ZERO),
+            Ok(Polled::TimedOut)
+        );
+        database
+            .send_round(
+                &key,
+                Verdict::ChangesRequested,
+                "Review of the changes on lease: it needs changes.\n",
+            )
+            .unwrap();
+        database
+            .send_round(
+                &key,
+                Verdict::Approved,
+                "Review of the changes on lease: it looks good.\n",
+            )
+            .unwrap();
+        let Ok(Polled::Round(first)) = poll(&database, &root, quick, Duration::ZERO) else {
+            panic!("the first round");
+        };
+        insta::assert_snapshot!(first, @r"
+        Review of the changes on lease: it needs changes.
+
+        ---
+        Answer each note: fix it, then `redpen reply . <id> <what you changed>` and `redpen resolve <id>`; or reply saying why not and leave it open. Then run `redpen poll .` in the background again.
+        ");
+        let folder = root.display().to_string();
+        let (text, status) =
+            poll_command(&database, &words(&format!("poll {folder} --timeout 0"))).unwrap();
+        assert_eq!(status, 3, "{text}");
+        assert!(text.ends_with("then stop polling."), "{text}");
+        assert_eq!(
+            poll_command(&database, &words(&format!("poll {folder} --timeout 0"))),
+            Ok(("No round was sent before the time ran out.".to_string(), 2))
+        );
+    }
+
+    #[test]
+    fn poll_stops_when_another_branch_is_checked_out_under_it() {
+        let database = database();
+        let root = clone("switch");
+        git(&root, &["switch", "--quiet", "main"]);
+        git(&root, &["switch", "--quiet", "lease"]);
+        let switching = root.clone();
+        let switched = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            git(&switching, &["switch", "--quiet", "--force", "main"]);
+        });
+        let said = poll(
+            &database,
+            &root,
+            Some(Duration::from_secs(10)),
+            Duration::from_millis(5),
+        );
+        switched.join().unwrap();
+        let said = said.unwrap_err();
+        assert!(
+            said.contains("has main checked out now, not lease"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn the_skill_is_printed_for_this_version_and_installed_where_asked() {
+        let text = skill();
+        assert!(text.starts_with("---\nname: redpen\n"));
+        assert!(text.contains(redpen_core::VERSION));
+        assert!(!text.contains("{version}"));
+        assert_eq!(skill_command(&words("skill")), Ok(text.clone()));
+        let folder = std::env::temp_dir().join(format!("redpen-skill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let install = format!("skill install {}", folder.display());
+        let said = skill_command(&words(&install)).unwrap();
+        assert!(said.starts_with("Installed the skill at"), "{said}");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            text
+        );
+        let again = skill_command(&words(&install)).unwrap();
+        assert!(again.contains("is up to date"), "{again}");
     }
 }

@@ -1,6 +1,7 @@
 //! What Red Pen does, free of UI, so tests reach it without a window: pull requests, and the lists they go in.
 
 pub mod agent;
+pub mod cli;
 pub mod crash;
 pub mod database;
 mod files;
@@ -8,9 +9,11 @@ pub mod hooks;
 pub mod house;
 mod links;
 pub mod lists;
+pub mod local;
 mod locale;
 pub mod notes;
 pub mod pull;
+pub mod rounds;
 pub mod seen;
 mod settings;
 mod state;

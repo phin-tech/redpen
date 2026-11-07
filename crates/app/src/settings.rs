@@ -18,6 +18,7 @@ use gpui_kit::*;
 use redpen_core::{Appearance, Forge, Settings, TokenSource, repo_to_follow, step_text_scale};
 use rust_i18n::t;
 
+use crate::cli::{self, Installed};
 use crate::login_item;
 use crate::shortcuts::RunAction;
 use crate::update;
@@ -279,6 +280,10 @@ pub struct SettingsView {
     /// Whether Red Pen opens at login, and whether macOS wants that allowed first. Asking macOS is a call to a system
     /// service, too slow for every frame, so it's asked when the window opens or comes forward, and after a change.
     login: (bool, bool),
+    /// Whether the `redpen` command and the agent skill are installed, read as `login` is.
+    installed: (Installed, Installed),
+    /// Installing one of them, which isn't done twice at once.
+    installing: bool,
     _inputs: Vec<Subscription>,
 }
 
@@ -343,12 +348,15 @@ impl SettingsView {
         inputs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.login = (login_item::is_on(), login_item::needs_approval());
+                this.installed = (cli::command_status(), cli::skill_status());
                 cx.notify();
             }
         }));
         Self {
             focus,
             login: (login_item::is_on(), login_item::needs_approval()),
+            installed: (cli::command_status(), cli::skill_status()),
+            installing: false,
             forge: 0,
             host,
             token,
@@ -361,6 +369,84 @@ impl SettingsView {
             exclude,
             _inputs: inputs,
         }
+    }
+
+    /// Does `work`, installing the command or the skill, off the main thread, and says how it went.
+    fn install(&mut self, work: fn() -> anyhow::Result<String>, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        cx.notify();
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn(async move |this, cx| {
+            let done = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.installing = false;
+                this.installed = (cli::command_status(), cli::skill_status());
+                match done {
+                    Ok(said) => this.say(true, said, cx),
+                    Err(error) => this.say(false, format!("{error:#}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The command line: the `redpen` command and the skill telling an agent how to use it, each with whether it's
+    /// installed and a button to install it.
+    fn command_line_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let row = |id: &'static str,
+                   label: String,
+                   state: String,
+                   work: fn() -> anyhow::Result<String>,
+                   cx: &mut Context<Self>| {
+            h_flex()
+                .gap_3()
+                .items_center()
+                .child(
+                    // One width for both, in rems so it grows with the text, so what each says lines up.
+                    Button::new(id)
+                        .outline()
+                        .flex_none()
+                        .w(rems(14.))
+                        .label(label)
+                        .disabled(self.installing)
+                        .on_click(cx.listener(move |this, _, _, cx| this.install(work, cx))),
+                )
+                .child(div().min_w_0().text_sm().text_color(muted).child(state))
+        };
+        let command = match &self.installed.0 {
+            Installed::No => t!("Not installed. Terminals and agents run Red Pen's commands, such as redpen poll, by this name.").into_owned(),
+            Installed::Current => t!("Installed in ~/.local/bin.").into_owned(),
+            Installed::Other(target) => t!("~/.local/bin/redpen runs another copy of Red Pen: %{target}", target = target).into_owned(),
+        };
+        let skill = match &self.installed.1 {
+            Installed::No => t!(
+                "Not installed. It tells a coding agent how to take your feedback on Local Changes."
+            )
+            .into_owned(),
+            Installed::Current => t!("Installed in ~/.claude/skills/redpen.").into_owned(),
+            Installed::Other(what) => t!("Installed, %{what}.", what = what).into_owned(),
+        };
+        v_flex()
+            .gap_2()
+            .child(row(
+                "install-cli",
+                t!("Install redpen Command").into_owned(),
+                command,
+                cli::install_command,
+                cx,
+            ))
+            .child(row(
+                "install-skill",
+                t!("Install Agent Skill").into_owned(),
+                skill,
+                cli::install_skill,
+                cx,
+            ))
+            .into_any_element()
     }
 
     fn say(&mut self, worked: bool, what: String, cx: &mut Context<Self>) {
@@ -851,6 +937,7 @@ impl Render for SettingsView {
         let accounts = self.accounts_section(window, cx);
         let following = self.following_section(cx);
         let excluded = self.excluded_section(cx);
+        let command_line = self.command_line_section(cx);
         let theme = cx.theme();
         let sparkle = update::available();
         v_flex()
@@ -938,6 +1025,7 @@ impl Render for SettingsView {
                                 )
                             }),
                     ))
+                    .child(section(t!("Command Line"), command_line))
                     // Typecase's: the appearance, and a theme for each mode, each shown in its own colours.
                     .child(typecase::theme::ThemePicker::new("themes"))
                     .child(section(
