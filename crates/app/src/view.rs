@@ -16,6 +16,7 @@ use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters
 
 use crate::changes::{ChangesView, Replied};
 use crate::commands::{self, COMMANDS};
+use crate::guides::{Guide, Setup};
 use crate::palette::{self, Palette, Target};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
@@ -25,6 +26,7 @@ use redpen_core::local::{self, Checkout};
 use typecase::agent::{AgentEvent, AgentPanel};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
 use typecase::palette::{Command as PaletteCommand, PaletteEvent};
+use typecase::tour::{Tour, TourEvent, TourTargetExt as _};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
 pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
@@ -36,6 +38,16 @@ pub fn open_examples(cx: &mut App) -> Option<AnyWindowHandle> {
     let queue = queue::examples(cx)?;
     open_with(false, cx, move |window, cx| {
         MainView::over(Some(queue), window, cx)
+    })
+}
+
+/// Opens the made-up pull requests with `guide`'s tour over them, which starts as soon as the window is drawn.
+pub fn open_guide(guide: Guide, cx: &mut App) -> Option<AnyWindowHandle> {
+    let queue = queue::examples(cx)?;
+    open_with(false, cx, move |window, cx| {
+        let mut view = MainView::over(Some(queue), window, cx);
+        view.begin_tour(guide, window, cx);
+        view
     })
 }
 
@@ -136,6 +148,8 @@ pub struct MainView {
     _replies: Option<Subscription>,
     /// Changes show the two sides apart, rather than in one column.
     split: bool,
+    /// The tour, while there's one to draw: it's made for the window opened by `open_tour`.
+    tour: Option<(Entity<Tour>, Subscription)>,
 }
 
 impl MainView {
@@ -212,6 +226,68 @@ impl MainView {
             changes: None,
             _replies: None,
             split: false,
+            tour: None,
+        }
+    }
+
+    /// Starts `guide`'s tour of this window, once it's drawn, so the places the steps point at are there to find.
+    fn begin_tour(&mut self, guide: Guide, window: &mut Window, cx: &mut Context<Self>) {
+        let (steps, setups): (Vec<_>, Vec<_>) = guide.steps().into_iter().unzip();
+        let tour = cx.new(|cx| Tour::new(steps, cx));
+        let heard = cx.subscribe_in(
+            &tour,
+            window,
+            move |this: &mut MainView, _, event: &TourEvent, window, cx| match event {
+                TourEvent::Shown(at) => {
+                    for setup in setups.get(*at).into_iter().flatten() {
+                        this.set_up(*setup, window, cx);
+                    }
+                    cx.notify();
+                }
+                // The tour held the keys while it ran; the lists have them back.
+                TourEvent::Done | TourEvent::Skipped(_) => {
+                    this.tour = None;
+                    if guide.opens_changes() {
+                        this.changes = None;
+                    }
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        self.tour = Some((tour.clone(), heard));
+        cx.defer_in(window, move |_, window, cx| {
+            tour.update(cx, |tour, cx| tour.start(window, cx));
+        });
+    }
+
+    /// Does what a tour's step needs of the window.
+    fn set_up(&mut self, setup: Setup, window: &mut Window, cx: &mut Context<Self>) {
+        match setup {
+            Setup::Select => {
+                if self.selected.is_none() {
+                    self.select(0, cx);
+                }
+            }
+            Setup::Preview(on) => {
+                self.preview = on;
+                self.in_preview &= on;
+                if on && self.selected.is_none() {
+                    self.select(0, cx);
+                }
+            }
+            // The tour keeps the keys while it runs, so these don't move them.
+            Setup::Changes(false) => {
+                self.changes = None;
+            }
+            Setup::Changes(true) => {
+                if self.selected.is_none() {
+                    self.select(0, cx);
+                }
+                if self.changes.is_none() {
+                    self.show_changes(false, window, cx);
+                }
+            }
         }
     }
 
@@ -304,6 +380,11 @@ impl MainView {
 
     /// Opens the selected pull request's changes over the lists, and asks the Forge for them if they're not to hand.
     fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_changes(true, window, cx);
+    }
+
+    /// Opens the changes with the keys in them or, for a tour, which keeps them, where they were.
+    fn show_changes(&mut self, take_keys: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
             return;
         };
@@ -315,7 +396,9 @@ impl MainView {
             .see_changes(&item.pull, cx)
             .filter(|seen| *seen != item.pull.head);
         let changes = cx.new(|cx| ChangesView::new(&item.pull, split, since, notes, cx));
-        changes.read(cx).state.focus_handle(cx).focus(window, cx);
+        if take_keys {
+            changes.read(cx).state.focus_handle(cx).focus(window, cx);
+        }
         self._replies = Some(cx.subscribe_in(
             &changes,
             window,
@@ -1366,6 +1449,7 @@ impl MainView {
                         })
                 },
             )
+            .when(!full, |pane| pane.tour_target("preview"))
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
             .gap_3()
@@ -1551,6 +1635,7 @@ impl MainView {
             .when(selected, |row| {
                 row.bg(theme.list_active)
                     .border_color(theme.list_active_border)
+                    .tour_target("selected")
             })
             .hover(|row| row.bg(theme.list_hover))
             .on_click(move |_, _, cx| cx.open_url(&url))
@@ -1923,6 +2008,9 @@ impl Render for MainView {
             // With the leader menu open, the list's keys are off, so none waits for a second key of its own.
             .key_context(if self.leader.is_open() {
                 "Leader"
+            } else if self.tour.is_some() {
+                // The lists' keys are off, or Return and Escape would do their work as well as the tour's.
+                "Tour"
             } else {
                 CONTEXT
             })
@@ -1957,7 +2045,13 @@ impl Render for MainView {
                         ),
                 )
             })
-            .child(div().px_3().pt_2().child(self.filter.clone()))
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .child(self.filter.clone())
+                    .tour_target("filter"),
+            )
             .child(
                 h_flex()
                     .flex_1()
@@ -2018,6 +2112,7 @@ impl Render for MainView {
                                     .pb_2()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
+                                    .tour_target("lists")
                                     .children(children),
                             )
                             .when(preview.is_some(), |rows| {
@@ -2066,7 +2161,9 @@ impl Render for MainView {
                     .menu()
                     .map(|menu| which_key_for(leader::KEY, &menu, Placement::Bottom, cx)),
             )
-            .child(self.footer(cx));
+            .child(self.footer(cx))
+            // Last, so it's over the rest, and inside `main` so the keys it doesn't use reach the lists' context.
+            .children(self.tour.as_ref().map(|(tour, _)| tour.clone()));
         // The date prompt is beside the list, not in it, so the list's keys (f, s, Escape) don't reach past it.
         div()
             .size_full()
@@ -2093,6 +2190,7 @@ mod tests {
     // Not a glob: the kit's `test` macro would shadow the `#[test]` it expands to.
     use super::MainView;
     use crate::commands::COMMANDS;
+    use crate::guides::Guide;
     use crate::shortcuts::SHORTCUTS;
     use crate::{database, palette, queue, settings, shortcuts, theme};
     use gpui_kit::base::Root;
@@ -2220,6 +2318,73 @@ mod tests {
         cx.simulate_keystrokes("j ctrl-d ctrl-u enter");
         assert_eq!(selected(&view, cx), Some(2));
         assert!(cx.debug_bounds("preview").is_none());
+    }
+
+    fn step(view: &Entity<MainView>, cx: &mut VisualTestContext) -> Option<usize> {
+        view.read_with(cx, |view, cx| {
+            view.tour
+                .as_ref()
+                .and_then(|(tour, _)| tour.read(cx).step())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_tour_keeps_return_and_escape_from_the_lists_and_shows_a_preview_to_point_at(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        view.update_in(cx, |view, window, cx| {
+            view.begin_tour(Guide::Overview, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(step(&view, cx), Some(0), "it starts by itself");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(step(&view, cx), Some(1));
+        assert!(
+            cx.debug_bounds("preview").is_none(),
+            "Return didn't reach the lists"
+        );
+        cx.simulate_keystrokes("right right");
+        assert_eq!(step(&view, cx), Some(3));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("preview").is_some(),
+            "there's a preview to point at"
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            step(&view, cx),
+            None,
+            "Escape ends it, and doesn't hide the window"
+        );
+        cx.simulate_keystrokes("j");
+        assert!(
+            selected(&view, cx).is_some(),
+            "and the lists have their keys back"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_review_guide_opens_the_changes_and_closes_them_when_it_ends(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        view.update_in(cx, |view, window, cx| {
+            view.begin_tour(Guide::Review, window, cx)
+        });
+        cx.run_until_parked();
+        let open = |view: &Entity<MainView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.changes.is_some())
+        };
+        assert!(!open(&view, cx));
+        cx.simulate_keystrokes("right right");
+        cx.run_until_parked();
+        assert_eq!(step(&view, cx), Some(2), "at the files");
+        assert!(open(&view, cx), "the changes are open to point at");
+        cx.simulate_keystrokes("right right right right");
+        cx.run_until_parked();
+        assert_eq!(step(&view, cx), Some(6), "at the last step, the review");
+        cx.simulate_keystrokes("right");
+        assert_eq!(step(&view, cx), None, "going on from the last step ends it");
+        assert!(!open(&view, cx), "and puts the lists back");
     }
 
     #[gpui_kit::test]

@@ -189,6 +189,19 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                     t!("Try %{app} on Made-Up Pull Requests", app = APP),
                     "app.examples",
                 ),
+                run(t!("Take a Tour of %{app}", app = APP), "app.tour"),
+                MenuItem::submenu(menu(
+                    t!("How To"),
+                    vec![
+                        run(t!("Review a Pull Request"), "guide.review"),
+                        run(t!("Triage the Queue"), "guide.triage"),
+                        run(
+                            t!("Review a Branch Before It's a Pull Request"),
+                            "guide.local",
+                        ),
+                        run(t!("Work with the Agent"), "guide.agent"),
+                    ],
+                )),
                 run(t!("Keys…"), "app.keys"),
                 run(t!("Show Logs in Finder"), "app.logs"),
             ],

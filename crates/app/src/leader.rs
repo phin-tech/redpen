@@ -120,6 +120,20 @@ pub fn tree() -> Binding {
             ('r', action("refresh", "queue.refresh")),
             (':', action("command palette", "app.palette")),
             (
+                'h',
+                group(
+                    "help",
+                    vec![
+                        ('t', action("tour", "app.tour")),
+                        ('r', action("how to review a pull request", "guide.review")),
+                        ('q', action("how to triage the queue", "guide.triage")),
+                        ('b', action("how to review a branch", "guide.local")),
+                        ('a', action("how to work with the agent", "guide.agent")),
+                        ('w', action("welcome", "app.welcome")),
+                    ],
+                ),
+            ),
+            (
                 'a',
                 group(
                     "app",
