@@ -1,6 +1,7 @@
 //! What a person has set in the Settings window, kept as a small TOML file. Every setting has a default, a file that's
 //! missing or can't be read gives the defaults, and a setting this version doesn't know is left alone.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -8,7 +9,7 @@ use std::path::Path;
 use jiff::{Timestamp, ToSpan as _, Zoned};
 use serde::{Deserialize, Serialize};
 
-use crate::agent::AgentKind;
+use crate::agent::{AcpAgent, AgentKind, Chosen};
 use crate::files::write_atomically;
 
 /// A repository whose pull requests are kept out of the lists, for a time or for good. Unlike a Snooze, nothing new
@@ -71,6 +72,15 @@ impl Appearance {
     }
 }
 
+/// The ACP agent the Agent panel runs when the agent is one, from the ACP registry: its id there, and how to run it, as
+/// it was made ready.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpChoice {
+    /// As the registry has it: `codex-acp`, `opencode`.
+    pub id: String,
+    pub agent: AcpAgent,
+}
+
 /// A filter kept under a name, to jump back to: the name it's listed by, and the filter as the filter bar writes it,
 /// such as `is:failing -label:wip`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +115,12 @@ pub struct Settings {
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
     /// are still fetched and kept, so including one again shows them at once.
     pub excluded: Vec<Excluded>,
+    /// The ACP agent the panel runs when `agent` is one; none until one's chosen. A table, so after the plain values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpChoice>,
+    /// The model and effort chosen in the Agent panel for each agent, by its name in this file (`claude`, `pi`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub chosen: BTreeMap<String, Chosen>,
     /// The Saved Searches, in the order they're listed and numbered for ⌘1 to ⌘9. Last, since TOML puts tables
     /// after plain values.
     pub searches: Vec<SavedSearch>,
@@ -124,9 +140,39 @@ impl Default for Settings {
             wavy_notes: true,
             agent: AgentKind::default(),
             excluded: vec![],
+            acp: None,
+            chosen: BTreeMap::new(),
             searches: vec![],
         }
     }
+}
+
+impl Settings {
+    /// The model and effort chosen for `agent` in the Agent panel; none for its own.
+    pub fn chosen(&self, agent: AgentKind) -> Chosen {
+        self.chosen
+            .get(&agent_key(agent))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Keeps `chosen` for `agent`; nothing chosen leaves it out of the file.
+    pub fn set_chosen(&mut self, agent: AgentKind, chosen: Chosen) {
+        let key = agent_key(agent);
+        if chosen == Chosen::default() {
+            self.chosen.remove(&key);
+        } else {
+            self.chosen.insert(key, chosen);
+        }
+    }
+}
+
+/// An agent's name as the settings file writes it, as `agent = "claude"` does.
+fn agent_key(agent: AgentKind) -> String {
+    serde_json::to_value(agent)
+        .ok()
+        .and_then(|name| name.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// The text sizes on offer, as multiples of the theme's own.
@@ -222,8 +268,11 @@ pub fn exclude(excluded: &mut Vec<Excluded>, repo: &str, until: Option<Timestamp
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{
-        AgentKind, Appearance, Excluded, SavedSearch, Settings, TEXT_SCALES, step_text_scale,
+        AcpAgent, AcpChoice, AgentKind, Appearance, Chosen, Excluded, SavedSearch, Settings,
+        TEXT_SCALES, step_text_scale,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -232,6 +281,65 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("settings-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         folder.join("settings.toml")
+    }
+
+    /// Codex, as the ACP registry makes it ready.
+    fn codex() -> AcpChoice {
+        AcpChoice {
+            id: "codex-acp".to_string(),
+            agent: AcpAgent {
+                label: "Codex".to_string(),
+                command: "node".to_string(),
+                args: vec!["/caches/acp/agents/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js".to_string()],
+                env: BTreeMap::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn each_agents_model_and_effort_and_the_acp_agent_read_plainly() {
+        let mut settings = Settings {
+            agent: AgentKind::Acp,
+            acp: Some(codex()),
+            ..Settings::default()
+        };
+        settings.set_chosen(
+            AgentKind::Claude,
+            Chosen {
+                model: Some("opus".to_string()),
+                effort: None,
+            },
+        );
+        settings.set_chosen(
+            AgentKind::Pi,
+            Chosen {
+                model: None,
+                effort: Some("high".to_string()),
+            },
+        );
+        settings.set_chosen(AgentKind::Pig, Chosen::default());
+        assert_eq!(
+            settings.chosen(AgentKind::Claude).model.as_deref(),
+            Some("opus")
+        );
+        assert_eq!(settings.chosen(AgentKind::Omp), Chosen::default());
+        let text = toml::to_string(&settings).unwrap();
+        let tail = &text[text.find("[acp]").unwrap()..];
+        insta::assert_snapshot!(tail, @r#"
+        [acp]
+        id = "codex-acp"
+
+        [acp.agent]
+        label = "Codex"
+        command = "node"
+        args = ["/caches/acp/agents/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"]
+
+        [chosen.claude]
+        model = "opus"
+
+        [chosen.pi]
+        effort = "high"
+        "#);
     }
 
     #[test]
@@ -247,11 +355,19 @@ mod tests {
             beta_updates: true,
             group_by_repo: true,
             wavy_notes: false,
-            agent: AgentKind::Pig,
+            agent: AgentKind::Acp,
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
                 until: Some("2026-12-01T09:00:00Z".parse().unwrap()),
             }],
+            acp: Some(codex()),
+            chosen: BTreeMap::from([(
+                "claude".to_string(),
+                Chosen {
+                    model: Some("opus".to_string()),
+                    effort: Some("high".to_string()),
+                },
+            )]),
             searches: vec![SavedSearch {
                 name: "Failing".to_string(),
                 query: "is:failing -label:\"good first issue\"".to_string(),
@@ -275,6 +391,8 @@ mod tests {
             wavy_notes: true,
             agent: AgentKind::Claude,
             excluded: vec![],
+            acp: None,
+            chosen: BTreeMap::new(),
             searches: vec![SavedSearch {
                 name: "Platform".to_string(),
                 query: "repo:acme/api repo:acme/web".to_string(),
