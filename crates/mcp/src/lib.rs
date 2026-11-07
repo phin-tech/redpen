@@ -1440,7 +1440,8 @@ diff --git a/README.md b/README.md
         git(&root, &["switch", "--quiet", "lease"]);
         let switching = root.clone();
         let switched = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            // Long enough for poll to have read which branch it's watching, even with every test running at once.
+            std::thread::sleep(Duration::from_millis(500));
             git(&switching, &["switch", "--quiet", "--force", "main"]);
         });
         let said = poll(
