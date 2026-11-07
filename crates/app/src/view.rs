@@ -1,5 +1,7 @@
 //! The window: the Review Queue and Your Pulls, a section at a time, driven from the keyboard.
 
+use std::rc::Rc;
+
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -14,6 +16,7 @@ use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters
 
 use crate::changes::{ChangesView, Replied};
 use crate::commands::{self, COMMANDS};
+use crate::palette::{self, Palette, Target};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{leader, marks, queue, restore, searches, settings, theme, when};
@@ -21,6 +24,7 @@ use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use redpen_core::local::{self, Checkout};
 use typecase::agent::{AgentEvent, AgentPanel};
 use typecase::leader::{Leader, Placement, Press, which_key_for};
+use typecase::palette::{Command as PaletteCommand, PaletteEvent};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
 pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
@@ -722,6 +726,7 @@ impl MainView {
             }
         }
         match name {
+            "app.palette" => self.open_palette(window, cx),
             "agent.toggle" => self.toggle_agent(window, cx),
             "queue.changes" => self.open_changes(window, cx),
             "local.open" => self.pick_local(window, cx),
@@ -914,6 +919,99 @@ impl MainView {
             queue.update(cx, |queue, cx| queue.look(&left, cx));
         }
         self.looking = reading;
+    }
+
+    /// Opens the command palette with the pull requests in the lists under `#`.
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let listen: palette::Listener = Rc::new(move |palette, event, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.heard_palette(palette, event, window, cx)
+            });
+        });
+        let source = palette::pull_source(self.palette_pulls(cx));
+        palette::open(window, cx, Some((source, listen)));
+    }
+
+    /// The pull requests in the lists, in their order, each with its repository, number and list beside it so
+    /// typing any of them finds it.
+    fn palette_pulls(&self, cx: &App) -> Vec<PaletteCommand<Target>> {
+        let lists = self.lists(cx);
+        Section::ALL
+            .into_iter()
+            .flat_map(|section| {
+                lists.section(section).iter().map(move |item| {
+                    let pull = &item.pull;
+                    let group = format!("{}#{} · {}", pull.repo, pull.number, t!(section.title()));
+                    PaletteCommand::new(pull.title.clone(), Target::Pull(pull.key())).group(group)
+                })
+            })
+            .collect()
+    }
+
+    /// Does what was asked of a pull request in the palette: choosing one selects it, and a key runs its Command on
+    /// it while the selection stays where it was.
+    fn heard_palette(
+        &mut self,
+        palette: &Entity<Palette>,
+        event: &PaletteEvent<Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PaletteEvent::Run(Target::Pull(key)) => {
+                if self.changes.is_some() {
+                    self.close_changes(window, cx);
+                }
+                let rows: Vec<String> = self.lists(cx).rows().map(|item| item.pull.key()).collect();
+                if let Some(at) = rows.iter().position(|row| row == key) {
+                    self.select(at as isize, cx);
+                }
+                self.in_preview = false;
+                self.focus.focus(window, cx);
+            }
+            PaletteEvent::Key {
+                action,
+                command: Some(Target::Pull(key)),
+            } => {
+                let Some(&name) = COMMANDS.iter().find(|name| *name == action) else {
+                    return;
+                };
+                let was = self.selected.replace(key.clone());
+                self.run(name, window, cx);
+                if was.as_ref() != Some(key) {
+                    self.selected = was;
+                }
+                let notice = match name {
+                    "queue.copy" => Some(t!("Copied the link.")),
+                    "queue.snooze-later" => Some(t!("Snoozed for 3 hours.")),
+                    "queue.dismiss" => Some(t!("Dismissed.")),
+                    _ => None,
+                };
+                let pulls = self.palette_pulls(cx);
+                palette.update(cx, |palette, cx| {
+                    palette.set_commands(pulls, cx);
+                    palette.set_notice(notice.map(|notice| notice.into_owned()), cx);
+                });
+                cx.notify();
+            }
+            PaletteEvent::Key { command: None, .. } => palette.update(cx, |palette, cx| {
+                palette.set_notice(Some(t!("No pull request matches.").into_owned()), cx);
+            }),
+            PaletteEvent::Moved(target) => {
+                let preview = match target {
+                    Some(Target::Pull(key)) => self
+                        .lists(cx)
+                        .rows()
+                        .find(|item| item.pull.key() == *key)
+                        .map(palette_preview)
+                        .unwrap_or_default(),
+                    _ => vec![],
+                };
+                palette.update(cx, |palette, cx| palette.set_preview(preview, cx));
+            }
+            _ => {}
+        }
     }
 
     /// Filters the lists as the Saved Search at `index` does, and goes back to them.
@@ -1614,6 +1712,24 @@ fn label_chip(label: &Label) -> impl IntoElement {
 enum Until {
     Snooze,
     Exclude,
+}
+
+/// What the palette shows under the list for a pull request: whose it is, its branches, and your marks on it.
+fn palette_preview(item: &Item) -> Vec<String> {
+    let pull = &item.pull;
+    let mut lines = vec![
+        t!(
+            "%{pull} by %{author}",
+            pull = format!("{}#{}", pull.repo, pull.number),
+            author = pull.author
+        )
+        .into_owned(),
+        format!("{} → {}", pull.branch, pull.base),
+    ];
+    if !item.marks.is_empty() {
+        lines.push(item.marks.join(", "));
+    }
+    lines
 }
 
 /// How many headings come before row `to` among the list's children: each section's, and with the lists `grouped`
@@ -2673,6 +2789,37 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(selected(&view, cx), Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn hash_in_the_palette_finds_a_pull_request_and_selects_it(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j cmd-k");
+        cx.simulate_input("#2");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(selected(&view, cx), Some(2));
+    }
+
+    #[gpui_kit::test]
+    fn a_key_in_the_palette_dismisses_a_pull_request_without_moving_the_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j cmd-k");
+        cx.simulate_input("#3");
+        cx.simulate_keystrokes("ctrl-d");
+        cx.run_until_parked();
+        let held = cx.update(|_, cx| queue::get(cx).unwrap().read(cx).lists.held);
+        assert_eq!(held, 1);
+        assert_eq!(
+            selected(&view, cx),
+            Some(1),
+            "the selection stays where it was"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(selected(&view, cx), Some(1));
     }
 
     #[gpui_kit::test]

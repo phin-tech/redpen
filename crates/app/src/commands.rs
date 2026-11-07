@@ -142,7 +142,7 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             view::open_examples(cx);
         }
         "app.logs" => logging::reveal(cx),
-        "app.palette" => palette::open(window, cx),
+        "app.palette" => palette::open(window, cx, None),
         "app.settings" => settings::open(cx),
         "app.hide" => cx.hide(),
         "app.hide-others" => cx.hide_other_apps(),

@@ -146,6 +146,12 @@ pub fn bindings() -> Vec<KeyBinding> {
         .map(|&(shortcut, name, context)| {
             KeyBinding::new(keys(shortcut), RunAction { name }, context)
         })
+        // The palette sits in a dialog, which takes Return for its own button, so Return is left to the palette.
+        .chain([KeyBinding::new(
+            "enter",
+            NoAction,
+            Some("Dialog > CommandPalette"),
+        )])
         .collect()
 }
 
