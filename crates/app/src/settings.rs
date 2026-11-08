@@ -210,6 +210,16 @@ pub fn set_wavy_notes(on: bool, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.wavy_notes = on);
 }
 
+/// Shows notes and comments on a diff floating beside their lines, one at a time, or as blocks under them.
+pub fn set_notes_floating(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.notes_floating = on);
+}
+
+/// Pins the tour's card under its stop's lines, or floats it beside them.
+pub fn set_tour_card_pinned(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.tour_card_pinned = on);
+}
+
 /// Asks every Account again this often.
 pub fn set_refresh_minutes(minutes: u32, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.refresh_minutes = minutes);
@@ -1154,6 +1164,26 @@ impl Render for SettingsView {
                             .children([t!("Wavy line").into_owned(), t!("Straight line").into_owned()])
                             .selected_index(Some(usize::from(!settings.wavy_notes)))
                             .on_click(|ix, window, cx| set_wavy_notes(*ix == 0, window, cx)),
+                    ))
+                    .child(section(
+                        t!("Comments on a Diff"),
+                        RadioGroup::horizontal("comments-on-diff")
+                            .children([
+                                t!("Blocks under their lines").into_owned(),
+                                t!("Floating beside their lines").into_owned(),
+                            ])
+                            .selected_index(Some(usize::from(settings.notes_floating)))
+                            .on_click(|ix, window, cx| set_notes_floating(*ix == 1, window, cx)),
+                    ))
+                    .child(section(
+                        t!("Tour Card on a Diff"),
+                        RadioGroup::horizontal("tour-card")
+                            .children([
+                                t!("Floats beside its lines").into_owned(),
+                                t!("Pinned under its lines").into_owned(),
+                            ])
+                            .selected_index(Some(usize::from(settings.tour_card_pinned)))
+                            .on_click(|ix, window, cx| set_tour_card_pinned(*ix == 1, window, cx)),
                     ))
                     .child(section(
                         t!("Refresh Every"),

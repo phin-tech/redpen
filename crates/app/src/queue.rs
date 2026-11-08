@@ -284,6 +284,18 @@ impl Queue {
         self.data(cx, "no tour", |database| database.tour(key, head))
     }
 
+    /// What's been said at the stops of the tour with id `tour`, by you and the agent.
+    pub fn tour_thread(&self, tour: i64, cx: &App) -> Vec<redpen_core::tours::Said> {
+        self.data(cx, "no tour thread", |database| database.tour_thread(tour))
+    }
+
+    /// Says `body` at stop `stop` (from zero) of the tour with id `tour`, as `by`.
+    pub fn add_tour_said(&self, tour: i64, stop: usize, by: &str, body: &str, cx: &App) {
+        self.data(cx, "not said", |database| {
+            database.add_tour_said(tour, stop, by, body).map(|_| ())
+        });
+    }
+
     /// Notes that you've been shown the tour of the changes `key` names.
     pub fn see_tour(&self, key: &str, cx: &App) {
         self.data(cx, "tour not marked seen", |database| {
@@ -786,7 +798,16 @@ impl Queue {
                 }
                 let tour = sample::tour(&diff, &pull.head);
                 self.data(cx, "tour not kept", |database| {
-                    database.set_tour(&pull.key(), &tour).map(|_| ())
+                    let id = database.set_tour(&pull.key(), &tour)?;
+                    // A question asked at the second stop, and its answer, as they'd be kept.
+                    database.add_tour_said(id, 1, "you", "Does dropping the pool wait for its tasks?")?;
+                    database.add_tour_said(
+                        id,
+                        1,
+                        "Claude Code",
+                        "No. Dropping a `JoinSet` aborts its tasks without waiting. To wait, call `join_next` until it's empty first.",
+                    )?;
+                    Ok(())
                 });
             }
             let patch = Patch::Loaded(diff.into());

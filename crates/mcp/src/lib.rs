@@ -237,6 +237,22 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "tour_reply",
+            "description": "Answers a question the user asked at a stop of your tour, in the thread under that stop in \
+                Red Pen, where they asked it. A message that starts \"About stop 2 of the tour\" is one: answer it with \
+                this, and in the conversation say only that you have, since they're reading the answer under the stop. \
+                Short, in Markdown, to the question asked. The thread goes with the tour.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "stop": { "type": "integer", "description": "The stop's number, from 1, as the message names it." },
+                    "body": { "type": "string", "description": "The answer, in Markdown." },
+                },
+                "required": ["pull", "stop", "body"],
+            },
+        },
+        {
             "name": "draft_reply",
             "description": "Drafts an answer to a review comment someone left on a pull request's lines on the forge. \
                 The conversation from pull_request numbers those comments. The draft is a note on that thread in Red \
@@ -270,7 +286,10 @@ fn tools() -> Value {
         {
             "name": "diff",
             "description": "What a pull request changes, as a unified diff, asked of the forge now. A long one lists \
-                its files with the lines each adds and takes away instead; ask again with `path` for those you want.",
+                its files with the lines each adds and takes away instead; ask again with `path` for those you want. \
+                Link lines of it for the user as [src/pool.rs:11-14](redpen:diff/owner/repo/123/src/pool.rs:11-14): \
+                the pull request's owner, repository and number, then the file and lines as the diff numbers the new \
+                side (`@old` after them for removed lines); they click it to see them in Red Pen.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -296,6 +315,7 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "suggest_change" => return suggest_change(database, arguments),
         "draft_reply" => return draft_reply(database, arguments),
         "start_tour" => return start_tour(database, arguments),
+        "tour_reply" => return tour_reply(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -511,6 +531,15 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             arguments["pull"] = json!(words.get(1));
             ("start_tour", arguments)
         }
+        // `tour-reply owner/repo#1 2 The words`: an answer in stop 2's thread.
+        Some("tour-reply") => (
+            "tour_reply",
+            json!({
+                "pull": words.get(1),
+                "stop": words.get(2).and_then(|stop| stop.parse::<u64>().ok()),
+                "body": words.get(3..).unwrap_or_default().join(" "),
+            }),
+        ),
         // `answer owner/repo#1 901 The words`: a draft answer to the forge's comment 901.
         Some("answer") => (
             "draft_reply",
@@ -539,7 +568,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 17] = [
+pub const COMMANDS: [&str; 18] = [
     "queue",
     "mine",
     "following",
@@ -551,6 +580,7 @@ pub const COMMANDS: [&str; 17] = [
     "suggest",
     "answer",
     "tour",
+    "tour-reply",
     "reply",
     "resolve",
     "poll",
@@ -576,6 +606,8 @@ pub const USAGE: &str = "Usage: redpen <command>
                            to their review on the forge as a suggested change
   tour owner/repo#123 json   offers a guided tour of its changes, as JSON with a title and stops, each stop
                            having path, start, end, title and body; the user starts it in Red Pen
+  tour-reply owner/repo#123 stop text
+                           answers a question asked at a stop of the tour, under that stop in Red Pen
   answer owner/repo#123 comment text
                            drafts an answer to a review comment on the forge, by the number show gives it;
                            the user posts it from Red Pen
@@ -973,6 +1005,38 @@ fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> 
          to open those if they aren't looking at them.",
         stops.len(),
         list.join("\n")
+    ))
+}
+
+/// An answer at a stop of `pull`'s tour, in the thread under it.
+fn tour_reply(database: &Database, arguments: &Value) -> Result<String, String> {
+    let on = on(database, arguments)?;
+    let tour = database
+        .tour(&on.key(), on.head())
+        .map_err(|error| error.to_string())?
+        .ok_or("There's no tour of these changes now: new commits end one. Say it in the conversation.")?;
+    let body = arguments
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if body.is_empty() {
+        return Err("An answer needs a body.".to_string());
+    }
+    let stop = arguments
+        .get("stop")
+        .and_then(Value::as_u64)
+        .filter(|stop| (1..=tour.stops.len() as u64).contains(stop))
+        .ok_or(format!(
+            "Which stop? Give its number, 1 to {}.",
+            tour.stops.len()
+        ))?;
+    database
+        .add_tour_said(tour.id, stop as usize - 1, &writer(), body)
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "Added to stop {stop}'s thread, \"{}\". The user sees it under the stop in Red Pen.",
+        tour.stops[stop as usize - 1].title
     ))
 }
 
@@ -1621,6 +1685,7 @@ mod tests {
                 "add_note",
                 "suggest_change",
                 "start_tour",
+                "tour_reply",
                 "draft_reply",
                 "resolve_note",
                 "diff"
@@ -2066,7 +2131,38 @@ diff --git a/README.md b/README.md
         assert_eq!(kept.stops[0].code.trim(), "lease();");
         assert_eq!(kept.stops[1].lines, None);
         assert_eq!(kept.by, "an agent");
-        // Another replaces it.
+        // The agent answers a question asked at a stop, in the thread under it.
+        let answered = call(
+            &database,
+            "tour_reply",
+            json!({ "pull": folder, "stop": 1, "body": "Because dropping it cancels the tasks." }),
+        );
+        assert!(
+            answered.starts_with("Added to stop 1's thread"),
+            "{answered}"
+        );
+        let thread = database.tour_thread(kept.id).unwrap();
+        assert_eq!(
+            (
+                thread[0].stop,
+                thread[0].by.as_str(),
+                thread[0].body.as_str()
+            ),
+            (0, "an agent", "Because dropping it cancels the tasks.")
+        );
+        for (change, wanted) in [
+            (json!({ "stop": 3 }), "Which stop? Give its number, 1 to 2"),
+            (json!({ "stop": 0 }), "Which stop?"),
+            (json!({ "body": " " }), "needs a body"),
+        ] {
+            let mut arguments = json!({ "pull": folder, "stop": 1, "body": "x" });
+            for (key, value) in change.as_object().unwrap() {
+                arguments[key] = value.clone();
+            }
+            let error = super::call(&database, "tour_reply", &arguments).unwrap_err();
+            assert!(error.contains(wanted), "{error}");
+        }
+        // Another replaces it, and its thread goes with it.
         let mut again = tour.clone();
         again["title"] = json!("Leases, again");
         call(&database, "start_tour", again);
@@ -2074,6 +2170,7 @@ diff --git a/README.md b/README.md
             database.tour(&key, &head).unwrap().unwrap().title,
             "Leases, again"
         );
+        assert!(database.tour_thread(kept.id).unwrap().is_empty());
         for (change, wanted) in [
             (json!({"stops": []}), "needs stops"),
             (json!({"title": " "}), "Give the tour a title"),

@@ -26,6 +26,8 @@ fn scroll(window: &mut Window, cx: &mut App, x: f32, y: f32, dy: f32) {
         }),
         cx,
     );
+    // So what's under the pointer has been laid out, and takes the scroll.
+    let _ = window.draw(cx);
     window.dispatch_event(
         PlatformInput::Scroll(ScrollEvent {
             position,
@@ -33,6 +35,52 @@ fn scroll(window: &mut Window, cx: &mut App, x: f32, y: f32, dy: f32) {
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::default(),
+        }),
+        cx,
+    );
+}
+
+/// Presses at `from`, moves to `to` in steps with the button down, and lets go, as dragging does.
+fn drag(window: &mut Window, cx: &mut App, from: (f32, f32), to: (f32, f32)) {
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: at(from.0, from.1),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+    let _ = window.draw(cx);
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at(from.0, from.1),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    const STEPS: u32 = 8;
+    for step in 1..=STEPS {
+        let t = step as f32 / STEPS as f32;
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        let _ = window.draw(cx);
+    }
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at(to.0, to.1),
+            modifiers: Modifiers::default(),
+            click_count: 1,
         }),
         cx,
     );
@@ -136,6 +184,16 @@ pub fn capture(cx: &mut App) {
                                 parts.next().expect("DY"),
                             );
                             scroll(window, cx, x, y, dy);
+                            window.refresh();
+                            let _ = window.draw(cx);
+                            return;
+                        }
+                        if let Some(place) = step.strip_prefix("drag:") {
+                            let n: Vec<f32> = place
+                                .split(',')
+                                .map(|part| part.parse().expect("drag:X1,Y1,X2,Y2"))
+                                .collect();
+                            drag(window, cx, (n[0], n[1]), (n[2], n[3]));
                             window.refresh();
                             let _ = window.draw(cx);
                             return;

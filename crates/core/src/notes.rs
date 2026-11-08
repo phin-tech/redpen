@@ -269,6 +269,74 @@ pub fn linked(url: &str) -> Option<i64> {
     url.strip_prefix("redpen:note/")?.parse().ok()
 }
 
+/// Lines of a file in a pull request's diff, which a [`lines_link`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinesLink {
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u64,
+    pub path: String,
+    /// The lines, or none for the whole file.
+    pub lines: Option<Lines>,
+}
+
+/// A link to lines of `path` in pull request `repo`#`number`'s diff, for an Agent to put in what it says: clicking it
+/// in the Agent panel shows them. `redpen:diff/owner/name/123/src/pool.rs:11-14`, with `@old` after the lines for
+/// ones the pull request takes away, and no lines for the file.
+pub fn lines_link(repo: &str, number: u64, path: &str, lines: Option<Lines>) -> String {
+    let at = match lines {
+        Some(lines) if lines.start == lines.end => format!(":{}", lines.start),
+        Some(lines) => format!(":{}-{}", lines.start, lines.end),
+        None => String::new(),
+    };
+    let old = if lines.is_some_and(|lines| lines.side == Side::Old) {
+        "@old"
+    } else {
+        ""
+    };
+    format!("redpen:diff/{repo}/{number}/{path}{at}{old}")
+}
+
+/// What a [`lines_link`] is to.
+pub fn lines_linked(url: &str) -> Option<LinesLink> {
+    let rest = url.strip_prefix("redpen:diff/")?;
+    let mut parts = rest.splitn(4, '/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let number = parts.next()?.parse().ok()?;
+    let tail = parts.next()?;
+    let (tail, side) = match tail.strip_suffix("@old") {
+        Some(tail) => (tail, Side::Old),
+        None => (tail, Side::New),
+    };
+    // `path:11` or `path:11-14`; a colon after anything else is part of the path.
+    let numbers = |text: &str| -> Option<(u32, u32)> {
+        match text.split_once('-') {
+            Some((start, end)) => Some((start.parse().ok()?, end.parse().ok()?)),
+            None => text.parse().ok().map(|line| (line, line)),
+        }
+    };
+    let (path, lines) = match tail
+        .rsplit_once(':')
+        .and_then(|(path, at)| Some((path, numbers(at)?)))
+    {
+        Some((path, (start, end))) => (
+            path,
+            Some(Lines {
+                side,
+                start: start.min(end),
+                end: start.max(end),
+            }),
+        ),
+        None => (tail, None),
+    };
+    (!path.is_empty()).then(|| LinesLink {
+        repo: format!("{owner}/{name}"),
+        number,
+        path: path.to_string(),
+        lines,
+    })
+}
+
 /// One file's lines on one side of a unified diff, by number, as far as the diff shows them.
 pub fn lines_of(diff: &str, path: &str, side: Side) -> Vec<(u32, String)> {
     let mut lines = vec![];
@@ -369,8 +437,8 @@ pub fn find(code: &str, near: Option<Lines>, side: Side, lines: &[(u32, String)]
 #[cfg(test)]
 mod tests {
     use super::{
-        Ink, Lines, Note, Side, answer, code_at, commented, find, forge_body, lines_of, link,
-        linked, place, review, shown,
+        Ink, Lines, Note, Side, answer, code_at, commented, find, forge_body, lines_link,
+        lines_linked, lines_of, link, linked, place, review, shown,
     };
 
     const DIFF: &str = "diff --git a/src/pool.rs b/src/pool.rs
@@ -467,6 +535,51 @@ diff --git a/README.md b/README.md
             Some(here)
         );
         assert_eq!(place(&note("fn gone() {}", 3, 3), &new), None);
+    }
+
+    #[test]
+    fn a_link_to_lines_of_a_diff_is_read_back_as_where_they_are() {
+        let on = |side, start, end| Some(Lines { side, start, end });
+        let link = lines_link("acme/api", 123, "src/pool.rs", on(Side::New, 11, 14));
+        assert_eq!(link, "redpen:diff/acme/api/123/src/pool.rs:11-14");
+        let read = lines_linked(&link).unwrap();
+        assert_eq!(
+            (
+                read.repo.as_str(),
+                read.number,
+                read.path.as_str(),
+                read.lines
+            ),
+            ("acme/api", 123, "src/pool.rs", on(Side::New, 11, 14))
+        );
+        // One line, removed ones, a whole file, and a path with a colon in it.
+        assert_eq!(
+            lines_link("a/b", 1, "x.rs", on(Side::Old, 5, 5)),
+            "redpen:diff/a/b/1/x.rs:5@old"
+        );
+        assert_eq!(
+            lines_linked("redpen:diff/a/b/1/x.rs:5@old").unwrap().lines,
+            on(Side::Old, 5, 5)
+        );
+        assert_eq!(
+            lines_linked("redpen:diff/a/b/1/docs/pool.md")
+                .unwrap()
+                .lines,
+            None
+        );
+        let odd = lines_linked("redpen:diff/a/b/1/dir/a:b.txt:3").unwrap();
+        assert_eq!(
+            (odd.path.as_str(), odd.lines),
+            ("dir/a:b.txt", on(Side::New, 3, 3))
+        );
+        // Backwards ranges are put right; what isn't a link to lines is nothing.
+        assert_eq!(
+            lines_linked("redpen:diff/a/b/1/x.rs:9-4").unwrap().lines,
+            on(Side::New, 4, 9)
+        );
+        assert_eq!(lines_linked("redpen:diff/a/b/one/x.rs:1"), None);
+        assert_eq!(lines_linked("redpen:note/12"), None);
+        assert_eq!(lines_linked("https://example.com/diff/a/b/1/x.rs"), None);
     }
 
     #[test]

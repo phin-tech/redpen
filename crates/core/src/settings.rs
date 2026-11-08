@@ -110,6 +110,12 @@ pub struct Settings {
     pub group_by_repo: bool,
     /// Notes on a diff are ruled off with a wavy line, as an editor underlines; off, with a straight one.
     pub wavy_notes: bool,
+    /// The tour's card is pinned under its stop's lines in the diff, where it moves with the code and pushes it apart;
+    /// off, it floats beside them, following them as the diff scrolls without moving the code.
+    pub tour_card_pinned: bool,
+    /// Notes, the forge's comments and House notes show as a marker in the gutter, the one you've moved to floating
+    /// beside its lines, which leaves the code where it is; off, each is a block under its lines.
+    pub notes_floating: bool,
     /// The coding agent of your own that the Agent panel talks to.
     pub agent: AgentKind,
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
@@ -138,6 +144,8 @@ impl Default for Settings {
             beta_updates: crate::VERSION.contains("-beta"),
             group_by_repo: false,
             wavy_notes: true,
+            tour_card_pinned: false,
+            notes_floating: false,
             agent: AgentKind::default(),
             excluded: vec![],
             acp: None,
@@ -355,6 +363,8 @@ mod tests {
             beta_updates: true,
             group_by_repo: true,
             wavy_notes: false,
+            tour_card_pinned: true,
+            notes_floating: true,
             agent: AgentKind::Acp,
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
@@ -389,6 +399,8 @@ mod tests {
             beta_updates: false,
             group_by_repo: false,
             wavy_notes: true,
+            tour_card_pinned: false,
+            notes_floating: false,
             agent: AgentKind::Claude,
             excluded: vec![],
             acp: None,
@@ -409,6 +421,8 @@ mod tests {
         beta_updates = false
         group_by_repo = false
         wavy_notes = true
+        tour_card_pinned = false
+        notes_floating = false
         agent = "claude"
         excluded = []
 

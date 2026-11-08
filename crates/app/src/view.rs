@@ -14,7 +14,7 @@ use redpen_core::{
 use rust_i18n::t;
 use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
 
-use crate::changes::{Asking, ChangesView, Replied};
+use crate::changes::{ChangesView, Layer, Replied};
 use crate::commands::{self, COMMANDS};
 use crate::guides::{Guide, Setup};
 use crate::palette::{self, Palette, Target};
@@ -146,7 +146,6 @@ pub struct MainView {
     changes: Option<Entity<ChangesView>>,
     /// Hears replies to the agent's notes in the changes, to pass them to it.
     _replies: Option<Subscription>,
-    _asks: Option<Subscription>,
     /// Changes show the two sides apart, rather than in one column.
     split: bool,
     /// The tour, while there's one to draw: it's made for the window opened by `open_tour`.
@@ -226,7 +225,6 @@ impl MainView {
             lists_share: restore::lists_share(cx).unwrap_or(LISTS_SHARE),
             changes: None,
             _replies: None,
-            _asks: None,
             split: false,
             tour: None,
         }
@@ -338,7 +336,11 @@ impl MainView {
                 // A link the agent wrote to a note shows it in the diff.
                 AgentEvent::Link(url) => match redpen_core::notes::linked(url) {
                     Some(id) => this.reveal_note(id, window, cx),
-                    None => tracing::info!("no such link from the agent: {url}"),
+                    // Or to lines of a pull request's diff.
+                    None => match redpen_core::notes::lines_linked(url) {
+                        Some(link) => this.reveal_lines(&link, window, cx),
+                        None => tracing::info!("no such link from the agent: {url}"),
+                    },
                 },
                 AgentEvent::Resized(width) => restore::set_agent_width(*width, cx),
                 AgentEvent::Chose { agent, chosen } => {
@@ -411,13 +413,6 @@ impl MainView {
                 this.reply_to_agent(replied, window, cx)
             },
         ));
-        self._asks = Some(cx.subscribe_in(
-            &changes,
-            window,
-            |this: &mut MainView, _, asking: &Asking, window, cx| {
-                this.ask_agent(Some(asking.text.clone()), window, cx)
-            },
-        ));
         self.changes = Some(changes);
         // Filled from the queue when the diff arrives, or at once if it's been fetched since the last commit.
         // With what's been said on it, for the review comments on its lines.
@@ -483,6 +478,46 @@ impl MainView {
         }
     }
 
+    /// Shows the lines a link from the agent names: the pull request's changes, opened if they aren't, at those lines.
+    fn reveal_lines(
+        &mut self,
+        link: &redpen_core::notes::LinesLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lists = self.lists(cx);
+        let found = lists.rows().enumerate().find(|(_, item)| {
+            item.pull.number == link.number && item.pull.repo.eq_ignore_ascii_case(&link.repo)
+        });
+        let Some((row, item)) = found else {
+            self.say(
+                t!("That pull request isn't in your lists.").into_owned(),
+                cx,
+            );
+            return;
+        };
+        let key = item.pull.key();
+        if self.selected.as_deref() != Some(key.as_str()) {
+            self.select(row as isize, cx);
+        }
+        let Some(item) = self.selected_item(cx) else {
+            return;
+        };
+        if !self
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.read(cx).is_of(&item.pull))
+        {
+            self.open_changes(window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| {
+                changes.reveal_lines(&link.path, link.lines, cx)
+            });
+            changes.read(cx).state.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     /// Asks which clone to review the Local Changes of, and opens them over the lists.
     fn pick_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The examples keep what's done to them in memory, and notes on your own code would be lost with them.
@@ -543,7 +578,6 @@ impl MainView {
         let changes = cx.new(|cx| ChangesView::local(checkout, split, queue, window, cx));
         changes.read(cx).state.focus_handle(cx).focus(window, cx);
         self._replies = None;
-        self._asks = None;
         self.changes = Some(changes);
         cx.notify();
     }
@@ -758,6 +792,10 @@ impl MainView {
                 "app.hide" if changes.read(cx).tour_shown() => {
                     return changes.update(cx, |changes, cx| changes.tour_hide(cx));
                 }
+                // So is a note's floating card.
+                "app.hide" if changes.read(cx).card_open(cx) => {
+                    return changes.update(cx, |changes, cx| changes.close_card(cx));
+                }
                 "app.hide" | "queue.changes" => return self.close_changes(window, cx),
                 // Local Changes are read from the clone, so refreshing reads them again, not the forges.
                 "queue.refresh" if local::is_local(&changes.read(cx).key()) => {
@@ -791,6 +829,24 @@ impl MainView {
                 }
                 "changes.since" => {
                     return changes.update(cx, |changes, cx| changes.toggle_since(window, cx));
+                }
+                "changes.show-notes" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.toggle_layer(Layer::Notes, cx));
+                }
+                "changes.show-forge" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.toggle_layer(Layer::Forge, cx));
+                }
+                "changes.show-house" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.toggle_layer(Layer::House, cx));
+                }
+                "changes.show-tour" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_layer(Layer::Tour, cx));
+                }
+                "changes.show-all" => {
+                    return changes.update(cx, |changes, cx| changes.show_all_layers(cx));
                 }
                 "changes.tour" => return changes.update(cx, |changes, cx| changes.tour_next(cx)),
                 "changes.tour-back" => {
@@ -848,6 +904,11 @@ impl MainView {
             | "changes.delete-note"
             | "changes.promote"
             | "changes.since"
+            | "changes.show-notes"
+            | "changes.show-forge"
+            | "changes.show-house"
+            | "changes.show-tour"
+            | "changes.show-all"
             | "changes.tour"
             | "changes.tour-back"
             | "changes.tour-end"

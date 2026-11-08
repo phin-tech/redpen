@@ -45,6 +45,18 @@ pub struct Tour {
     pub stops: Vec<Stop>,
 }
 
+/// One thing said at a stop of a tour, by you or the Agent, in the thread under it. A thread goes with its tour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub id: i64,
+    /// Which stop, from zero.
+    pub stop: usize,
+    /// "you", or the agent's name.
+    pub by: String,
+    pub body: String,
+    pub at: Timestamp,
+}
+
 /// A tour to keep, before it has an id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTour {

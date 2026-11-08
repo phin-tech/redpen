@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffFileStatus, DiffLinePosition,
-    DiffLineRange, DiffMode, DiffSide, DiffState,
+    Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffFileStatus, DiffGutterMarker,
+    DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -65,6 +66,53 @@ struct Writing {
     promoted: Vec<(Note, Option<Lines>)>,
 }
 
+/// A kind of thing shown on the diff, which can be hidden to see the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// Notes, yours and the agent's.
+    Notes,
+    /// The Forge's review comments, the remote ones.
+    Forge,
+    /// House notes, the team's and drafts.
+    House,
+    /// The pinned stop of the agent's tour.
+    Tour,
+}
+
+/// Which kinds are shown: all, until you hide some.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Layers {
+    notes: bool,
+    forge: bool,
+    house: bool,
+    tour: bool,
+}
+
+impl Layers {
+    const ALL: Layers = Layers {
+        notes: true,
+        forge: true,
+        house: true,
+        tour: true,
+    };
+
+    fn of(&mut self, layer: Layer) -> &mut bool {
+        match layer {
+            Layer::Notes => &mut self.notes,
+            Layer::Forge => &mut self.forge,
+            Layer::House => &mut self.house,
+            Layer::Tour => &mut self.tour,
+        }
+    }
+
+    fn hidden(self) -> usize {
+        [self.notes, self.forge, self.house, self.tour]
+            .iter()
+            .filter(|shown| !**shown)
+            .count()
+    }
+}
+
 /// A tour an agent made of these changes, and where in it you are: none while it's only offered, and the card up or
 /// put away.
 struct TourView {
@@ -72,6 +120,25 @@ struct TourView {
     at: Option<usize>,
     /// Whether its card is up. Put away, the tour is kept for the Tour button to bring back.
     shown: bool,
+}
+
+/// What dragging a floating card carries, drawn as nothing since the card itself follows the pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Floating {
+    Tour,
+    Mark,
+}
+
+impl Render for Floating {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The box in the tour's card to ask about a stop in, and what sends it.
+struct TourInput {
+    state: Entity<TextareaState>,
+    _typed: Subscription,
 }
 
 /// A note being written, at the foot of the diff.
@@ -226,8 +293,24 @@ pub struct ChangesView {
     composing: Option<Composing>,
     /// The tour an agent has made of them, offered or under way.
     tour: Option<TourView>,
+    /// Which kinds of notes and comments are shown on the diff.
+    layers: Layers,
+    /// What's been said at the tour's stops, by you and the agent.
+    tour_thread: Vec<tours::Said>,
+    /// The box in the tour's card to ask about a stop in, made when there's a tour.
+    tour_input: Option<TourInput>,
+    /// How far each floating card has been dragged from where it would be beside its lines, so it can be moved out of
+    /// the way and still follow them.
+    tour_offset: Point<Pixels>,
+    mark_offset: Point<Pixels>,
+    /// The size of a rem, as of the last time drawn, which the cards' widths are in.
+    rem: Pixels,
+    /// Where the pointer was at the last move of a drag, to know how far it's gone since.
+    drag_from: Option<Point<Pixels>>,
     /// A note asked to be shown before the diff had arrived to show it in.
     revealing: Option<i64>,
+    /// Lines of a file asked to be shown, likewise: the file and the lines, none for all of it.
+    revealing_lines: Option<(String, Option<Lines>)>,
     /// The note or review comment moved to last, which the keys act on.
     current: Option<ElementId>,
     /// What happened to the last thing done that takes a while, such as posting a review.
@@ -248,13 +331,7 @@ pub struct ChangesView {
     _reading: Task<()>,
 }
 
-/// You've asked about a stop of the tour, so the agent panel gets a message started about it, to finish.
-pub struct Asking {
-    pub text: String,
-}
-
 impl EventEmitter<Replied> for ChangesView {}
-impl EventEmitter<Asking> for ChangesView {}
 
 impl ChangesView {
     /// The changes of `pull`, with `since`, the head commit they were last looked at, if it's changed since.
@@ -313,6 +390,8 @@ impl ChangesView {
                 }
             }
         });
+        // The diff scrolling moves what's laid over it, such as the tour's card, which follows its lines.
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
         // The Forge's comments arrive in the queue, maybe after the diff.
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
         ChangesView {
@@ -327,6 +406,14 @@ impl ChangesView {
             read: i64::MIN,
             composing: None,
             tour: None,
+            revealing_lines: None,
+            layers: Layers::ALL,
+            tour_thread: vec![],
+            tour_input: None,
+            tour_offset: Point::default(),
+            mark_offset: Point::default(),
+            rem: px(16.),
+            drag_from: None,
             revealing: None,
             current: None,
             said: since.as_ref().map(|base| {
@@ -369,7 +456,24 @@ impl ChangesView {
             }
             (_, None) => self.tour = None,
         }
+        self.tour_thread = match &self.tour {
+            Some(tour) => queue.tour_thread(tour.tour.id, cx),
+            None => vec![],
+        };
         self.read = changed;
+        cx.notify();
+    }
+
+    /// Shows the kind `layer`, or hides it to see the others. Hidden, it's out of the way of the notes keys too.
+    pub fn toggle_layer(&mut self, layer: Layer, cx: &mut Context<Self>) {
+        let shown = self.layers.of(layer);
+        *shown = !*shown;
+        cx.notify();
+    }
+
+    /// Shows every kind again.
+    pub fn show_all_layers(&mut self, cx: &mut Context<Self>) {
+        self.layers = Layers::ALL;
         cx.notify();
     }
 
@@ -381,6 +485,8 @@ impl ChangesView {
     /// What the tour does next. With none, it asks the agent for one. If it's been put away, it brings it back, where
     /// you were. Offered, it starts; under way, it goes on to the next stop, and after the last, finishes.
     pub fn tour_next(&mut self, cx: &mut Context<Self>) {
+        // Asking for the tour is asking to see it, which a hidden one would answer with nothing.
+        self.layers.tour = true;
         let Some(TourView { tour, at, shown }) = &mut self.tour else {
             return self.ask_for_tour(cx);
         };
@@ -454,11 +560,67 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// Starts a message to the agent about the stop the tour is at, to ask it about it.
-    fn ask_about_stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.asking(cx) {
-            cx.emit(Asking { text });
+    /// Makes the box in the tour's card to ask in, once there's a tour to ask about and an agent to ask: one that talks
+    /// about pull requests, not the agent writing a branch.
+    fn ensure_tour_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tour_input.is_some() || self.tour.is_none() || self.subject.pull().is_none() {
+            return;
         }
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 4)
+                .submit_on_enter(true)
+                .placeholder(t!("Ask about this stop…").into_owned())
+        });
+        let typed = cx.subscribe_in(&state, window, |this, _, event, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                this.ask_on_stop(window, cx);
+            }
+        });
+        self.tour_input = Some(TourInput {
+            state,
+            _typed: typed,
+        });
+    }
+
+    /// Asks the agent what's typed in the tour's card, about the stop it's at: kept in the thread under the stop, and
+    /// told to the agent, which answers there.
+    fn ask_on_stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.tour_input.as_ref().map(|input| input.state.clone()) else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_string();
+        let (
+            Some(card),
+            Some(TourView {
+                tour, at: Some(at), ..
+            }),
+        ) = (self.stop_card(), &self.tour)
+        else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.queue
+            .read(cx)
+            .add_tour_said(tour.id, *at, "you", &text, cx);
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        let quoted = match card.stop.code.trim_end() {
+            "" => String::new(),
+            code => format!("```\n{code}\n```\n"),
+        };
+        let message = format!(
+            "About stop {n} of the tour “{title}”, {at}:\n{quoted}{text}\n\n(Answer with tour_reply, stop {n}.)",
+            n = card.number,
+            title = card.tour,
+            at = card.stop.at(),
+        );
+        cx.emit(Replied {
+            pull: self.name.clone(),
+            message,
+        });
+        self.read_notes(true, cx);
     }
 
     /// Scrolls the diff to the tour's current stop and selects its lines, where its code is now.
@@ -483,9 +645,396 @@ impl ChangesView {
             .as_deref()
             .and_then(|diff| tours::place(&stop, diff));
         match index {
-            Some(index) => self.go_to(index, &stop.path, now, cx),
+            Some(index) => self.go_to_stop(index, &stop.path, now, cx),
             None => cx.notify(),
         }
+        // The card floats beside lines that are only laid out once the diff has been drawn, so it's placed again soon.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// Where the tour's current stop is in the diff, if it's under way and its file is shown: the file, and the lines
+    /// the stop is on now, none if it's on the whole file or its code has gone.
+    fn tour_anchor(&self) -> Option<(String, Option<Lines>)> {
+        if !self.layers.tour {
+            return None;
+        }
+        let TourView {
+            tour,
+            at: Some(at),
+            shown: true,
+        } = self.tour.as_ref()?
+        else {
+            return None;
+        };
+        let stop = &tour.stops[*at];
+        let Showing::Files(files) = &self.showing else {
+            return None;
+        };
+        files
+            .iter()
+            .any(|file| file.path.as_ref() == stop.path)
+            .then(|| {
+                let now = self
+                    .diff
+                    .as_deref()
+                    .and_then(|diff| tours::place(stop, diff));
+                (stop.path.clone(), now)
+            })
+    }
+
+    /// What the card says at the stop the tour is at, if it's under way and its card is up.
+    fn stop_card(&self) -> Option<StopCard> {
+        if !self.layers.tour {
+            return None;
+        }
+        let TourView {
+            tour,
+            at: Some(at),
+            shown: true,
+        } = self.tour.as_ref()?
+        else {
+            return None;
+        };
+        let stop = tour.stops[*at].clone();
+        let in_files = matches!(&self.showing, Showing::Files(files)
+            if files.iter().any(|file| file.path.as_ref() == stop.path));
+        let gone = !in_files
+            || (stop.lines.is_some()
+                && self
+                    .diff
+                    .as_deref()
+                    .is_none_or(|diff| tours::place(&stop, diff).is_none()));
+        Some(StopCard {
+            id: tour.id,
+            number: at + 1,
+            total: tour.stops.len(),
+            tour: tour.title.clone(),
+            stop,
+            gone,
+            thread: self
+                .tour_thread
+                .iter()
+                .filter(|said| said.stop == *at)
+                .cloned()
+                .collect(),
+            input: self.tour_input.as_ref().map(|input| input.state.clone()),
+        })
+    }
+
+    /// The Show menu in the heading: which kinds of notes and comments are on the diff, to tick or untick. It says
+    /// how many are hidden, so a diff with a quiet corner isn't a mystery.
+    fn show_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (layers, view) = (self.layers, cx.entity());
+        let hidden = layers.hidden();
+        Button::new("show")
+            .small()
+            .when(hidden > 0, |button| button.primary())
+            .label(if hidden == 0 {
+                t!("Show").into_owned()
+            } else {
+                t!("Show (%{count} hidden)", count = hidden).into_owned()
+            })
+            .dropdown_menu(move |menu: PopupMenu, _, _| {
+                let item = |label: String, shown: bool, layer: Layer| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label)
+                        .checked(shown)
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.toggle_layer(layer, cx));
+                        })
+                };
+                let all = view.clone();
+                menu.item(item(t!("Notes").into_owned(), layers.notes, Layer::Notes))
+                    .item(item(
+                        t!("Forge Comments").into_owned(),
+                        layers.forge,
+                        Layer::Forge,
+                    ))
+                    .item(item(
+                        t!("House Notes").into_owned(),
+                        layers.house,
+                        Layer::House,
+                    ))
+                    .item(item(t!("Tour").into_owned(), layers.tour, Layer::Tour))
+                    .separator()
+                    .item(PopupMenuItem::new(t!("Show All").into_owned()).on_click(
+                        move |_, _, cx| {
+                            all.update(cx, |this, cx| this.show_all_layers(cx));
+                        },
+                    ))
+            })
+    }
+
+    /// The tour's card floating beside the stop's lines: under them, or over them if there's more room there, on the
+    /// right of the diff. It follows them as the diff scrolls, and when they scroll out of view it stays at the top or
+    /// the bottom, on the side they went. None until the diff has been laid out, which a moment later it has.
+    fn anchored_stop(
+        &self,
+        card: &StopCard,
+        path: &str,
+        lines: Lines,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let edge = px(16.);
+        let (corner, at, width) = self.card_place(
+            path,
+            &card.stop.code,
+            lines,
+            380.,
+            self.rem * 27.,
+            px(0.),
+            cx,
+        )?;
+        let at = point(at.x + self.tour_offset.x, at.y + self.tour_offset.y);
+        let grip = self.grip(Floating::Tour, cx);
+        let theme = cx.theme();
+        let content = v_flex()
+            .id("tour-card")
+            .occlude()
+            .w(width)
+            .px_4()
+            .pb_4()
+            .pt_1()
+            .gap_1()
+            .rounded_xl()
+            .border_2()
+            .border_color(theme.primary)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_lg()
+            .child(grip)
+            .child(stop_content(card, &cx.entity().downgrade(), cx));
+        Some(
+            deferred(
+                anchored()
+                    .anchor(corner)
+                    .position(at)
+                    .snap_to_window_with_margin(edge)
+                    .child(content),
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// Moves a floating card with the pointer, while it's dragged by its grip.
+    fn drag_card(&mut self, event: &DragMoveEvent<Floating>, cx: &mut Context<Self>) {
+        let which = *event.drag(cx);
+        let here = event.event.position;
+        if let Some(from) = self.drag_from {
+            let moved = |offset: Point<Pixels>| {
+                point(offset.x + here.x - from.x, offset.y + here.y - from.y)
+            };
+            match which {
+                Floating::Tour => self.tour_offset = moved(self.tour_offset),
+                Floating::Mark => self.mark_offset = moved(self.mark_offset),
+            }
+        }
+        self.drag_from = Some(here);
+        cx.notify();
+    }
+
+    /// The grip at the top of a floating card, to drag it out of the way by, or to double-click to put it back.
+    fn grip(&self, which: Floating, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        div()
+            .id(match which {
+                Floating::Tour => "tour-grip",
+                Floating::Mark => "mark-grip",
+            })
+            .h(px(14.))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag_from = None),
+            )
+            .on_drag(which, |drag, _, _, cx| cx.new(|_| *drag))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    match which {
+                        Floating::Tour => this.tour_offset = Point::default(),
+                        Floating::Mark => this.mark_offset = Point::default(),
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .w(px(36.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(theme.muted_foreground.opacity(0.5)),
+            )
+    }
+
+    /// Where a card goes beside lines of the diff, and how wide: at the right of it, level with their first line, and
+    /// scrolling off with them, so none when they're out of view. A card too wide to leave the lines' code uncovered
+    /// is narrowed, down to a point, and past it goes under the lines instead. `full` is its width if there's room,
+    /// `tall` about how tall it is, `shift` how far in from the right edge, to make room for another card, and `code`
+    /// the code on the lines. None until the diff has been laid out, which a moment later it has.
+    #[allow(clippy::too_many_arguments)]
+    fn card_place(
+        &self,
+        path: &str,
+        code: &str,
+        lines: Lines,
+        tall: f32,
+        full: Pixels,
+        shift: Pixels,
+        cx: &App,
+    ) -> Option<(Anchor, Point<Pixels>, Pixels)> {
+        let (gap, edge, rem) = (px(10.), px(16.), self.rem);
+        let state = self.state.read(cx);
+        let viewport = state.viewport_bounds();
+        if viewport.size.height <= px(0.) {
+            return None;
+        }
+        let at = |line: u32| {
+            state.line_bounds(&DiffLinePosition::new(
+                path.to_string(),
+                side(lines.side),
+                line as usize,
+            ))
+        };
+        // The first line is out of view, above or below, so the card is, with it.
+        let start = at(lines.start).filter(|start| {
+            start.top() < viewport.bottom() && start.top() > viewport.top() - px(1.)
+        })?;
+        // How far right the lines' code runs, by their longest line, from the diff's left edge, past the numbers.
+        let chars = code
+            .lines()
+            .map(|line| line.replace('\t', "    ").chars().count())
+            .max()
+            .unwrap_or(0);
+        let text_right = viewport.left() + rem * 9. + rem * 0.46 * chars as f32 + px(12.);
+        let room = viewport.right() - edge - shift - text_right;
+        let narrowest = (rem * 20.).min(full);
+        let (width, under) = if chars == 0 || room >= full {
+            (full, false)
+        } else if room >= narrowest {
+            (room, false)
+        } else {
+            (full, true)
+        };
+        // Level with the first line, since a line's row has any notes under it in it, which would put the card below
+        // them, away from the lines; or, if the code is too long for any width, under its last line.
+        let top = if under {
+            at(lines.end).map_or(start.top(), |end| end.top()) + rem * 1.1 + gap
+        } else {
+            start.top()
+        };
+        let needs = px(tall) + gap;
+        let y = top
+            .min(viewport.bottom() - edge - needs)
+            .max(viewport.top() + edge);
+        Some((
+            Anchor::TopRight,
+            point(viewport.right() - edge - shift, y),
+            width,
+        ))
+    }
+
+    /// The note or comment moved to, floating beside its lines when notes float, as the tour's card does. It keeps
+    /// clear of the tour's card if that's up.
+    fn mark_card(
+        &self,
+        marks: &Rc<HashMap<ElementId, Mark>>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !crate::settings::current(cx).notes_floating {
+            return None;
+        }
+        let id = self.current.as_ref()?;
+        let mark = marks.get(id)?;
+        let (path, lines) = (mark.path().to_string(), mark.lines()?);
+        // The tour's card is about 27 rems wide, on the right.
+        let shift =
+            if self.tour_anchor().is_some() && !crate::settings::current(cx).tour_card_pinned {
+                self.rem * 27. + px(12.)
+            } else {
+                px(0.)
+            };
+        let code = match mark {
+            Mark::Note(shown) => shown.root.code.clone(),
+            Mark::House(note, _) => note.code.clone(),
+            Mark::Comments(_) => String::new(),
+        };
+        let (corner, at, width) =
+            self.card_place(&path, &code, lines, 300., self.rem * 36., shift, cx)?;
+        let at = point(at.x + self.mark_offset.x, at.y + self.mark_offset.y);
+        let grip = self.grip(Floating::Mark, cx);
+        let (view, forge) = (cx.entity().downgrade(), self.subject.pull().is_some());
+        let theme = cx.theme();
+        let (color, body) = match mark {
+            Mark::Note(shown) => (
+                ink(shown.root.ink, theme),
+                thread(shown, true, true, forge, view, cx),
+            ),
+            Mark::Comments(said) => (
+                theme.muted_foreground,
+                forge_thread(id.clone(), said, true, true, marks.clone(), view, cx),
+            ),
+            Mark::House(note, _) => (theme.info, house_thread(note, true, true, cx)),
+        };
+        let card = v_flex()
+            .id("mark-card")
+            .occlude()
+            .w(width)
+            .max_w_full()
+            .max_h(rems(24.))
+            .overflow_y_scroll()
+            .px_3()
+            .pb_3()
+            .pt_1()
+            .rounded_xl()
+            .border_2()
+            .border_color(color)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_lg()
+            .child(grip)
+            .child(body);
+        Some(
+            deferred(
+                anchored()
+                    .anchor(corner)
+                    .position(at)
+                    .snap_to_window_with_margin(px(16.))
+                    .child(card),
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// Opens the note or comment a marker in the gutter is for, which floats beside its lines.
+    fn open_mark(&mut self, id: ElementId, cx: &mut Context<Self>) {
+        // Another click on the open one puts it away.
+        self.current = if self.current.as_ref() == Some(&id) {
+            None
+        } else {
+            Some(id)
+        };
+        cx.notify();
+    }
+
+    /// Whether a note's floating card is open, which Escape puts away before it closes the changes.
+    pub fn card_open(&self, cx: &App) -> bool {
+        crate::settings::current(cx).notes_floating && self.current.is_some()
+    }
+
+    /// Puts the floating card away.
+    pub fn close_card(&mut self, cx: &mut Context<Self>) {
+        self.current = None;
+        cx.notify();
     }
 
     /// The Tour button in the heading: shows the tour, or puts it away, or asks the agent for one.
@@ -515,7 +1064,7 @@ impl ChangesView {
     /// The card over the diff: the tour on offer, or the stop it's at.
     fn tour_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let TourView { tour, at, shown } = self.tour.as_ref()?;
-        if !shown {
+        if !shown || !self.layers.tour {
             return None;
         }
         let total = tour.stops.len();
@@ -555,6 +1104,7 @@ impl ChangesView {
                     .text_color(theme.muted_foreground)
                     .child(shown(*at)),
             );
+        // The stop's own content has its own head, so the card's is for the offer.
         let card = v_flex()
             .id("tour-card")
             .occlude()
@@ -570,10 +1120,10 @@ impl ChangesView {
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .shadow_lg()
-            .child(head);
+            .shadow_lg();
         let card = match at {
             None => card
+                .child(head)
                 .child(
                     div().text_sm().child(
                         t!(
@@ -607,94 +1157,19 @@ impl ChangesView {
                             .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx))),
                         ),
                 ),
-            Some(at) => {
-                let stop = &tour.stops[*at];
-                let in_files = matches!(&self.showing, Showing::Files(files)
-                    if files.iter().any(|file| file.path.as_ref() == stop.path));
-                let gone = !in_files
-                    || (stop.lines.is_some()
-                        && self
-                            .diff
-                            .as_deref()
-                            .is_none_or(|diff| tours::place(stop, diff).is_none()));
-                let last = *at + 1 == total;
-                card.child(div().font_semibold().child(stop.title.clone()))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .font_family(theme.mono_font_family.clone())
-                            .child(stop.at())
-                            .when(gone, |row| {
-                                row.child(t!("· its code has changed since").into_owned())
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("tour-body")
-                            .max_h(rems(12.))
-                            .overflow_y_scroll()
-                            .text_sm()
-                            .child(
-                                TextView::markdown(
-                                    SharedString::from(format!("tour {} stop {at}", tour.id)),
-                                    stop.body.clone(),
-                                )
-                                .selectable(true),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                button(
-                                    "tour-back",
-                                    t!("Back").into_owned(),
-                                    t!("Goes back to the stop before.").into_owned(),
-                                    Some("shift-t"),
-                                )
-                                .disabled(*at == 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.tour_back(cx))),
-                            )
-                            .child(
-                                button(
-                                    "tour-next",
-                                    if last { t!("Finish") } else { t!("Next") }.into_owned(),
-                                    if last {
-                                        t!("Ends the tour.")
-                                    } else {
-                                        t!("Scrolls to the next stop.")
-                                    }
-                                    .into_owned(),
-                                    Some("t"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.tour_next(cx))),
-                            )
-                            .child(
-                                button(
-                                    "tour-ask",
-                                    t!("Ask").into_owned(),
-                                    t!("Starts a message to the agent about this stop, to finish with your question.")
-                                        .into_owned(),
-                                    Some("a"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.ask_about_stop(cx))),
-                            )
-                            .child(div().flex_1())
-                            .when(!last, |row| {
-                                row.child(
-                                    button(
-                                        "tour-close",
-                                        t!("Close").into_owned(),
-                                        t!("Puts the tour away, where you are in it. The Tour button brings it back.")
-                                            .into_owned(),
-                                        Some("escape"),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx))),
-                                )
-                            }),
-                    )
+            Some(_) => {
+                let stop_card = self.stop_card()?;
+                let pinned = crate::settings::current(cx).tour_card_pinned;
+                match self.tour_anchor() {
+                    // Pinned under its lines in the diff, where it scrolls with the code.
+                    Some(_) if pinned => return None,
+                    // Floating beside them, following them as the diff scrolls.
+                    Some((path, Some(lines))) => {
+                        return self.anchored_stop(&stop_card, &path, lines, cx);
+                    }
+                    // With no lines to follow, in the corner.
+                    _ => card.child(stop_content(&stop_card, &cx.entity().downgrade(), cx)),
+                }
             }
         };
         Some(card.into_any_element())
@@ -915,9 +1390,19 @@ impl ChangesView {
             return (vec![], vec![], HashMap::new(), 0);
         };
         let theme = cx.theme();
+        // Floating, a mark with lines gets a marker in the gutter and its block floats when it's the current one, so
+        // it has no row under its lines. One on a whole file has no line to float beside, and keeps its row.
+        let floating = crate::settings::current(cx).notes_floating;
         let (mut annotations, mut decorations, mut shown, mut elsewhere) =
             (vec![], vec![], HashMap::new(), 0);
-        for root in self.notes.iter().filter(|note| note.reply_to.is_none()) {
+        for root in self.notes.iter().filter(|note| {
+            note.reply_to.is_none()
+                && if note.ink == Ink::House {
+                    self.layers.house
+                } else {
+                    self.layers.notes
+                }
+        }) {
             if !files.iter().any(|file| file.path.as_ref() == root.path) {
                 // A House note on a file this pull request doesn't touch isn't about it; a note of its own is counted.
                 if root.ink != Ink::House {
@@ -954,7 +1439,9 @@ impl ChangesView {
                 }
                 None => DiffAnnotation::file(id.clone(), root.path.clone()),
             };
-            annotations.push(annotation);
+            if !(floating && now.is_some()) {
+                annotations.push(annotation);
+            }
             shown.insert(
                 id,
                 Mark::Note(Box::new(Shown {
@@ -975,7 +1462,7 @@ impl ChangesView {
             Subject::Pull(pull) => self.queue.read(cx).house(pull),
             Subject::Local(_) => &self.local_house,
         };
-        for (index, note) in house.iter().enumerate() {
+        for (index, note) in house.iter().enumerate().filter(|_| self.layers.house) {
             if !files.iter().any(|file| file.path.as_ref() == note.path) {
                 continue;
             }
@@ -999,25 +1486,72 @@ impl ChangesView {
                 decorations
                     .push(DiffDecoration::new(range).with_background(theme.info.opacity(0.07)));
             }
-            annotations.push(match lines {
-                Some(lines) => DiffAnnotation::line(
-                    id.clone(),
-                    DiffLinePosition::new(note.path.clone(), side(lines.side), lines.end as usize),
-                ),
-                None => DiffAnnotation::file(id.clone(), note.path.clone()),
-            });
+            if !(floating && lines.is_some()) {
+                annotations.push(match lines {
+                    Some(lines) => DiffAnnotation::line(
+                        id.clone(),
+                        DiffLinePosition::new(
+                            note.path.clone(),
+                            side(lines.side),
+                            lines.end as usize,
+                        ),
+                    ),
+                    None => DiffAnnotation::file(id.clone(), note.path.clone()),
+                });
+            }
             shown.insert(id, Mark::House(note.clone(), lines));
         }
-        for (index, said) in self.commented(diff, files, cx).into_iter().enumerate() {
+        let commented = if self.layers.forge {
+            self.commented(diff, files, cx)
+        } else {
+            vec![]
+        };
+        for (index, said) in commented.into_iter().enumerate() {
             let id = ElementId::from(SharedString::from(format!("forge-{index}")));
-            annotations.push(match said.lines {
-                Some(lines) => DiffAnnotation::line(
-                    id.clone(),
-                    DiffLinePosition::new(said.path.clone(), side(lines.side), lines.end as usize),
-                ),
-                None => DiffAnnotation::file(id.clone(), said.path.clone()),
-            });
+            if !(floating && said.lines.is_some()) {
+                annotations.push(match said.lines {
+                    Some(lines) => DiffAnnotation::line(
+                        id.clone(),
+                        DiffLinePosition::new(
+                            said.path.clone(),
+                            side(lines.side),
+                            lines.end as usize,
+                        ),
+                    ),
+                    None => DiffAnnotation::file(id.clone(), said.path.clone()),
+                });
+            }
             shown.insert(id, Mark::Comments(said));
+        }
+        // The tour's stop is pinned under its lines, which are tinted hard so it's plain what it's about.
+        if let Some((path, now)) = self.tour_anchor() {
+            let id = ElementId::from("tour-stop");
+            // Pinned, the card is a row under the lines; floating, it's laid over the diff and the lines are only tinted.
+            let pinned = crate::settings::current(cx).tour_card_pinned;
+            match now {
+                Some(lines) => {
+                    if pinned {
+                        annotations.push(DiffAnnotation::line(
+                            id,
+                            DiffLinePosition::new(
+                                path.clone(),
+                                side(lines.side),
+                                lines.end as usize,
+                            ),
+                        ));
+                    }
+                    decorations.push(
+                        DiffDecoration::new(DiffLineRange::new(
+                            path,
+                            side(lines.side),
+                            lines.start as usize,
+                            lines.end as usize,
+                        ))
+                        .with_background(theme.primary.opacity(0.4)),
+                    );
+                }
+                None => annotations.push(DiffAnnotation::file(id, path)),
+            }
         }
         (annotations, decorations, shown, elsewhere)
     }
@@ -1297,7 +1831,26 @@ impl ChangesView {
         self.show_revealing(cx);
     }
 
+    /// Scrolls to `lines` of `path`, which a link from the agent named, and selects them; with none, to the file.
+    /// Until the diff has arrived, it waits.
+    pub fn reveal_lines(&mut self, path: &str, lines: Option<Lines>, cx: &mut Context<Self>) {
+        self.revealing_lines = Some((path.to_string(), lines));
+        self.show_revealing(cx);
+    }
+
     fn show_revealing(&mut self, cx: &mut Context<Self>) {
+        if let Some((path, lines)) = self.revealing_lines.clone() {
+            let (Some(_), Showing::Files(files)) = (&self.diff, &self.showing) else {
+                return;
+            };
+            let index = files.iter().position(|file| file.path.as_ref() == path);
+            self.revealing_lines = None;
+            if let Some(index) = index {
+                self.current = None;
+                self.go_to(index, &path, lines, cx);
+            }
+            return;
+        }
         let (Some(id), Some(diff), Showing::Files(files)) =
             (self.revealing, self.diff.clone(), &self.showing)
         else {
@@ -1345,6 +1898,30 @@ impl ChangesView {
                     lines.start as usize,
                     lines.end as usize,
                 )),
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    /// Scrolls to a tour's stop without selecting its lines: a selection is painted over anything else, and only while the
+    /// diff has the focus, which the card's buttons take, so the stop's lines are tinted by the tour instead.
+    fn go_to_stop(
+        &mut self,
+        index: usize,
+        path: &str,
+        lines: Option<Lines>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lines) = lines else {
+            return self.show_file(index, cx);
+        };
+        self.file = index;
+        let path = SharedString::from(path.to_string());
+        self.state.update(cx, |state, cx| {
+            state.set_selected_lines(None, cx);
+            state.scroll_to_line(
+                DiffLinePosition::new(path, side(lines.side), lines.start as usize),
                 cx,
             );
         });
@@ -2034,7 +2611,11 @@ fn ink(ink: Ink, theme: &Theme) -> Hsla {
 
 /// A note set like an editor's mark in the margin, not a card: a wavy rule in its ink under the line it's about, the
 /// words indented beneath and slanted, as handwriting is. The one the keys act on has the heavier rule.
-fn margin_note(color: Hsla, current: bool, cx: &App) -> Div {
+fn margin_note(color: Hsla, current: bool, card: bool, cx: &App) -> Div {
+    // In a card over the diff, which has an edge of its own, there's no ruling, indent or italic.
+    if card {
+        return v_flex().gap_1();
+    }
     let wavy = crate::settings::current(cx).wavy_notes;
     v_flex()
         .mx_3()
@@ -2052,6 +2633,204 @@ fn margin_note(color: Hsla, current: bool, cx: &App) -> Div {
             )
             .ml(px(-16.)),
         )
+}
+
+/// What the tour's card says at a stop.
+struct StopCard {
+    /// The tour's, which tells one from another.
+    id: i64,
+    number: usize,
+    total: usize,
+    tour: String,
+    stop: tours::Stop,
+    /// Whether its code has changed since, or it's in a file these changes don't have.
+    gone: bool,
+    /// What's been said at this stop, by you and the agent.
+    thread: Vec<tours::Said>,
+    /// The box to ask in, if there's an agent to ask.
+    input: Option<Entity<TextareaState>>,
+}
+
+/// The tour's card at a stop: which, its title and lines, what to notice, and the buttons. It goes pinned under the
+/// stop's lines, or floating over the diff if they can't be found.
+fn stop_content(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (first, last) = (card.number == 1, card.number == card.total);
+    let act = |go: fn(&mut ChangesView, &mut Context<ChangesView>)| {
+        let view = view.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, go);
+        }
+    };
+    let button =
+        |name: &'static str, label: String, detail: String, key: Option<&'static str>| Hinted {
+            button: Button::new(name).outline().xsmall().label(label.clone()),
+            id: ElementId::from(name),
+            title: label,
+            detail,
+            key,
+        };
+    v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(t!("TOUR").into_owned()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(card.tour.clone()),
+                )
+                .child(div().flex_none().text_color(theme.muted_foreground).child(
+                    t!(
+                        "Stop %{n} of %{total}",
+                        n = card.number,
+                        total = card.total
+                    )
+                    .into_owned(),
+                )),
+        )
+        .child(div().font_semibold().child(card.stop.title.clone()))
+        .child(
+            h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .font_family(theme.mono_font_family.clone())
+                .child(card.stop.at())
+                .when(card.gone, |row| {
+                    row.child(t!("· its code has changed since").into_owned())
+                }),
+        )
+        .child(
+            div()
+                .id("tour-body")
+                .max_h(rems(12.))
+                .overflow_y_scroll()
+                .text_sm()
+                .child(
+                    TextView::markdown(
+                        SharedString::from(format!("tour {} stop {}", card.id, card.number)),
+                        card.stop.body.clone(),
+                    )
+                    .selectable(true),
+                ),
+        )
+        .when(!card.thread.is_empty(), |column| {
+            column.child(
+                v_flex()
+                    .id("tour-thread")
+                    .gap_2()
+                    .max_h(rems(10.))
+                    .overflow_y_scroll()
+                    .children(card.thread.iter().map(|said| {
+                        v_flex()
+                            .pl_3()
+                            .border_l_2()
+                            .border_color(if said.by == "you" {
+                                theme.border
+                            } else {
+                                theme.primary
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(said.by.clone()),
+                            )
+                            .child(div().text_sm().child(
+                                TextView::markdown(
+                                    SharedString::from(format!("tour said {}", said.id)),
+                                    said.body.clone(),
+                                )
+                                .selectable(true),
+                            ))
+                    })),
+            )
+        })
+        .when_some(card.input.clone(), |column, input| {
+            column.child(Textarea::new(&input))
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    button(
+                        "tour-back",
+                        t!("Back").into_owned(),
+                        t!("Goes back to the stop before.").into_owned(),
+                        Some("shift-t"),
+                    )
+                    .disabled(first)
+                    .on_click(act(ChangesView::tour_back)),
+                )
+                .child(
+                    button(
+                        "tour-next",
+                        if last { t!("Finish") } else { t!("Next") }.into_owned(),
+                        if last {
+                            t!("Ends the tour.")
+                        } else {
+                            t!("Scrolls to the next stop.")
+                        }
+                        .into_owned(),
+                        Some("t"),
+                    )
+                    .on_click(act(ChangesView::tour_next)),
+                )
+                .when_some(card.input.clone(), |row, input| {
+                    row.child(
+                        button(
+                            "tour-ask",
+                            t!("Ask").into_owned(),
+                            t!("Types a question about this stop to the agent, whose answer comes under it.")
+                                .into_owned(),
+                            None,
+                        )
+                        .on_click(move |_, window, cx| {
+                            input.read(cx).focus_handle(cx).focus(window, cx);
+                        }),
+                    )
+                })
+                .child(div().flex_1())
+                .when(!last, |row| {
+                    row.child(
+                        button(
+                            "tour-close",
+                            t!("Close").into_owned(),
+                            t!("Puts the tour away, where you are in it. The Tour button brings it back.")
+                                .into_owned(),
+                            Some("escape"),
+                        )
+                        .on_click(act(ChangesView::tour_hide)),
+                    )
+                }),
+        )
+}
+
+/// The tour's card under its stop's lines, ringed in the tour's colour so it's plain which is the tour's.
+fn pinned_stop(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    stop_content(card, view, cx)
+        .mx_3()
+        .my_2()
+        .p_4()
+        .rounded_xl()
+        .border_2()
+        .border_color(theme.primary)
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .shadow_lg()
+        .into_any_element()
 }
 
 /// A button that shows a small panel when it's hovered: its title, a sentence on what it does, and its key.
@@ -2156,6 +2935,7 @@ fn squiggle(color: Hsla, heavy: bool) -> Div {
 fn thread(
     shown: &Shown,
     current: bool,
+    card: bool,
     forge: bool,
     view: WeakEntity<ChangesView>,
     cx: &App,
@@ -2190,7 +2970,7 @@ fn thread(
     let proposable = forge && draft;
     let (proposing, propose) = (root.clone(), promote.clone());
     // The one the keys act on is ruled twice as heavily.
-    margin_note(color, current, cx)
+    margin_note(color, current, card, cx)
         .when(resolved, |thread| thread.opacity(0.6))
         .child(
             h_flex()
@@ -2394,10 +3174,10 @@ fn thread(
 
 /// A House note from its file in the repository: blue, read-only, saying which file, since it's changed by changing
 /// that.
-fn house_thread(note: &HouseNote, current: bool, cx: &App) -> AnyElement {
+fn house_thread(note: &HouseNote, current: bool, card: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let color = theme.info;
-    margin_note(color, current, cx)
+    margin_note(color, current, card, cx)
         .child(
             h_flex()
                 .gap_2()
@@ -2445,6 +3225,7 @@ fn forge_thread(
     id: ElementId,
     said: &Commented,
     current: bool,
+    card: bool,
     marks: Rc<HashMap<ElementId, Mark>>,
     view: WeakEntity<ChangesView>,
     cx: &App,
@@ -2452,7 +3233,7 @@ fn forge_thread(
     let theme = cx.theme();
     let color = theme.muted_foreground;
     let key = SharedString::from(format!("{id}"));
-    margin_note(color, current, cx)
+    margin_note(color, current, card, cx)
         .children(said.comments.iter().enumerate().map(|(index, comment)| {
             let answer = (index == 0).then(|| {
                 let (view, marks, id) = (view.clone(), marks.clone(), id.clone());
@@ -2521,7 +3302,9 @@ fn mode(split: bool) -> DiffMode {
 }
 
 impl Render for ChangesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rem = window.rem_size();
+        self.ensure_tour_input(window, cx);
         let (annotations, decorations, shown, elsewhere) = self.marks(cx);
         let shown = Rc::new(shown);
         let current = self.current.clone();
@@ -2529,7 +3312,42 @@ impl Render for ChangesView {
         let adding = view.clone();
         let composer = self.composer(cx);
         let tour_card = self.tour_card(cx);
+        let mark_card = self.mark_card(&shown, cx);
+        let stop_card = self.stop_card().map(Rc::new);
+        let floating = crate::settings::current(cx).notes_floating;
+        // A numbered badge in the gutter on the stop's first line, where the eye goes along the lines' tint.
+        let markers: Vec<DiffGutterMarker> = self
+            .tour_anchor()
+            .and_then(|(path, now)| {
+                now.map(|lines| {
+                    DiffGutterMarker::new(
+                        "tour-marker",
+                        DiffLinePosition::new(path, side(lines.side), lines.start as usize),
+                    )
+                    .with_label(t!("Tour stop").into_owned())
+                })
+            })
+            .into_iter()
+            // Floating, each note or comment on lines is a marker on the first of them, which opens it.
+            .chain(shown.iter().filter(|_| floating).filter_map(|(id, mark)| {
+                let lines = mark.lines()?;
+                Some(DiffGutterMarker::new(
+                    id.clone(),
+                    DiffLinePosition::new(
+                        mark.path().to_string(),
+                        side(lines.side),
+                        lines.start as usize,
+                    ),
+                ))
+            }))
+            .collect();
+        let marked = shown.clone();
+        let (marker_view, marker_current) = (view.clone(), current.clone());
+        let badge = stop_card
+            .as_ref()
+            .map_or(String::new(), |card| card.number.to_string());
         let tour_button = self.tour_button_element(cx);
+        let show_menu = self.show_menu(cx);
         let forge = self.subject.pull().is_some();
         let theme = cx.theme();
         let heading = v_flex()
@@ -2549,6 +3367,7 @@ impl Render for ChangesView {
                             .font_semibold()
                             .child(self.subject.title()),
                     )
+                    .child(show_menu)
                     .children(tour_button)
                     .child(
                         div().tour_target("review").child(Button::new("review")
@@ -2720,17 +3539,67 @@ impl Render for ChangesView {
                                     .flex_1()
                                     .min_h_0()
                                     .relative()
+                                    .on_drag_move(cx.listener(
+                                        |this, event: &DragMoveEvent<Floating>, _, cx| {
+                                            this.drag_card(event, cx)
+                                        },
+                                    ))
                                     .child(
                                         Diff::new(&self.state)
                                             .soft_wrap(true)
                                             .annotations(annotations)
                                             .decorations(decorations)
+                                            .gutter_markers(markers)
+                                            .render_gutter_marker(move |marker, _, cx| {
+                                                let theme = cx.theme();
+                                                let id = marker.id().clone();
+                                                // The tour's stop is a numbered badge; a note or comment, a dot in its ink.
+                                                let Some(mark) = marked.get(&id) else {
+                                                    return div()
+                                                        .size_4()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .rounded_full()
+                                                        .bg(theme.primary)
+                                                        .text_color(theme.primary_foreground)
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .child(badge.clone())
+                                                        .into_any_element();
+                                                };
+                                                let color = match mark {
+                                                    Mark::Note(shown) => ink(shown.root.ink, theme),
+                                                    Mark::Comments(_) => theme.muted_foreground,
+                                                    Mark::House(..) => theme.info,
+                                                };
+                                                let open = marker_current.as_ref() == Some(&id);
+                                                let view = marker_view.clone();
+                                                div()
+                                                    .id(id.clone())
+                                                    .size_3()
+                                                    .rounded_full()
+                                                    .bg(color)
+                                                    .cursor_pointer()
+                                                    .opacity(if open { 1.0 } else { 0.6 })
+                                                    .when(open, |dot| {
+                                                        dot.border_2()
+                                                            .border_color(theme.foreground)
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = view.update(cx, |this, cx| {
+                                                            this.open_mark(id.clone(), cx)
+                                                        });
+                                                    })
+                                                    .into_any_element()
+                                            })
                                             .render_annotation(move |annotation, _, cx| match shown
                                                 .get(annotation.id())
                                             {
                                                 Some(Mark::Note(shown)) => thread(
                                                     shown,
                                                     current.as_ref() == Some(annotation.id()),
+                                                    false,
                                                     forge,
                                                     view.clone(),
                                                     cx,
@@ -2739,6 +3608,7 @@ impl Render for ChangesView {
                                                     annotation.id().clone(),
                                                     said,
                                                     current.as_ref() == Some(annotation.id()),
+                                                    false,
                                                     shown.clone(),
                                                     view.clone(),
                                                     cx,
@@ -2746,9 +3616,19 @@ impl Render for ChangesView {
                                                 Some(Mark::House(note, _)) => house_thread(
                                                     note,
                                                     current.as_ref() == Some(annotation.id()),
+                                                    false,
                                                     cx,
                                                 ),
-                                                None => Empty.into_any_element(),
+                                                // The tour's stop, pinned under its lines.
+                                                None => match &stop_card {
+                                                    Some(card)
+                                                        if annotation.id()
+                                                            == &ElementId::from("tour-stop") =>
+                                                    {
+                                                        pinned_stop(card, &view, cx)
+                                                    }
+                                                    _ => Empty.into_any_element(),
+                                                },
                                             })
                                             .on_add_annotation(move |range, window, cx| {
                                                 let _ = adding.update(cx, |this, cx| {
@@ -2757,7 +3637,8 @@ impl Render for ChangesView {
                                             })
                                             .size_full(),
                                     )
-                                    .children(tour_card),
+                                    .children(tour_card)
+                                    .children(mark_card),
                             )
                             .children(composer),
                     )

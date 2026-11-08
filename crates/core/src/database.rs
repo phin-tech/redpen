@@ -128,6 +128,16 @@ const MIGRATIONS: &[&str] = &[
         tour TEXT NOT NULL,
         seen INTEGER NOT NULL DEFAULT 0
     );",
+    // 16: what's been said at a tour's stops, which goes with the tour.
+    "CREATE TABLE tour_thread (
+        id INTEGER PRIMARY KEY,
+        tour INTEGER NOT NULL REFERENCES tours (id) ON DELETE CASCADE,
+        stop INTEGER NOT NULL,
+        by TEXT NOT NULL,
+        body TEXT NOT NULL,
+        at TEXT NOT NULL
+    );
+    CREATE INDEX tour_thread_by_tour ON tour_thread (tour);",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -636,6 +646,7 @@ impl Database {
             "SELECT COUNT(*) * 1000003 + COALESCE(MAX(id), 0) * 31 + COUNT(resolved)
                     + COALESCE(SUM(promoted), 0) * 7919 + COUNT(posted) * 104729
                     + (SELECT COALESCE(MAX(id), 0) * 1299709 + COUNT(*) * 15485863 FROM tours)
+                    + (SELECT COALESCE(MAX(id), 0) * 32452843 + COUNT(*) * 49979687 FROM tour_thread)
              FROM notes",
             [],
             |row| row.get(0),
@@ -695,6 +706,39 @@ impl Database {
             }
             None => Ok(None),
         }
+    }
+
+    /// Says `body` at stop `stop` (from zero) of the tour with id `tour`, as `by`, and says its id.
+    pub fn add_tour_said(
+        &self,
+        tour: i64,
+        stop: usize,
+        by: &str,
+        body: &str,
+    ) -> Result<i64, DatabaseError> {
+        self.connection.execute(
+            "INSERT INTO tour_thread (tour, stop, by, body, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![tour, stop as i64, by, body, Timestamp::now().to_string()],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    /// What's been said at the stops of the tour with id `tour`, oldest first.
+    pub fn tour_thread(&self, tour: i64) -> Result<Vec<crate::tours::Said>, DatabaseError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, stop, by, body, at FROM tour_thread WHERE tour = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![tour], |row| {
+            let at: String = row.get(4)?;
+            Ok(crate::tours::Said {
+                id: row.get(0)?,
+                stop: row.get::<_, i64>(1)? as usize,
+                by: row.get(2)?,
+                body: row.get(3)?,
+                at: at.parse().unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Notes that you've been shown the tour of `pull`'s changes.
@@ -875,6 +919,24 @@ mod tests {
             "Again"
         );
         database.set_tour("acme/api#2", &tour("Other")).unwrap();
+        // What's said at its stops goes with it, to the next tour or the end of this one.
+        let tour_id = database.tour("acme/api#2", "h1").unwrap().unwrap().id;
+        database
+            .add_tour_said(tour_id, 0, "you", "Why a JoinSet?")
+            .unwrap();
+        database
+            .add_tour_said(tour_id, 0, "Claude Code", "It cancels on drop.")
+            .unwrap();
+        let said = database.tour_thread(tour_id).unwrap();
+        assert_eq!(
+            said.iter()
+                .map(|said| (said.stop, said.by.as_str(), said.body.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, "you", "Why a JoinSet?"),
+                (0, "Claude Code", "It cancels on drop.")
+            ]
+        );
         // Kept until you've seen it, and told so, and after that for as long as the head commit is the same.
         assert!(!database.tour("acme/api#2", "h1").unwrap().unwrap().seen);
         database.see_tour("acme/api#2").unwrap();
@@ -886,6 +948,10 @@ mod tests {
         // A new commit ends it, for good, even if the old head comes back.
         assert_eq!(database.tour("acme/api#2", "h2").unwrap(), None);
         assert_eq!(database.tour("acme/api#2", "h1").unwrap(), None);
+        assert!(
+            database.tour_thread(tour_id).unwrap().is_empty(),
+            "it went with its tour"
+        );
         database.end_tour("acme/api#1").unwrap();
         assert_eq!(database.tour("acme/api#1", "h1").unwrap(), None);
     }

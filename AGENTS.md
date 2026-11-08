@@ -48,7 +48,24 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   kept while the head commit is the one it was made on (new commits end it), and replaced when the agent makes another.
   `changes.rs` shows it as a card floating over the diff (`tour_card`), offered first if unseen, then stop by stop (`t`,
   `⇧T`, Escape puts it away), scrolling the diff to each stop; the Tour button in the heading brings it back or, with
-  none, asks the agent for one, and the card's Ask starts a message to the agent about the stop.
+  none, asks the agent for one, and each stop has a thread under it in the card: you ask in its box (a message to the agent, only for pull requests), and the agent answers with `tour_reply`, kept with the tour (`tour_thread`) and gone with it. The card floats beside
+  the stop's lines (`anchored_stop`), following them as the diff scrolls and sticking to the top or bottom edge when they
+  leave the view, or, with `tour_card_pinned` in Settings, is a row pinned under them. Floating needs `line_bounds` and a
+  scroll notification, which the vendored kit has (`vendor/`, every change marked `REDPEN:`).
+- Showing kinds on the diff: `Layer` in `changes.rs` (notes, the forge's comments, House notes, the tour's pinned stop)
+  is hidden or shown from the Show menu in the heading, the View menu and the leader (`Space v n/f/h/t/a`), for the
+  open changes only. A hidden kind is left out of `marks`, so it's out of the notes keys' way too.
+- Notes, the forge's comments and House notes on a diff are blocks under their lines, or with `notes_floating` in
+  Settings a marker in the gutter each (`render_gutter_marker`), the one moved to (`]`, `[`, or a click) floating beside
+  its lines as a card (`mark_card`, placed by `card_place` like the tour's), which Escape puts away. Both floating
+  cards have a grip to drag them by (`Floating`, `drag_card`); the offset is kept, so they still follow their lines, and a
+  double-click on the grip puts the card back. A mark on a whole
+  file has no line to float beside, and keeps its block.
+- Links the agent writes in the Agent panel: `redpen:note/12` (a note, `redpen_core::notes::link`) and
+  `redpen:diff/owner/repo/123/src/pool.rs:11-14` (lines of a pull request's diff, `lines_link`, `@old` for removed
+  lines). `view.rs` opens the changes at them (`reveal_note`, `reveal_lines`); the prompt and the `diff` tool tell the
+  agent the format. They only move around Red Pen, so unlike the `redpen:` links a web page may open (`opened.rs`),
+  they come from the panel alone.
 - `cli.rs`: installs the `redpen` command (a link in `~/.local/bin`, `redpen_core::cli`) and the skill, from Settings
   or the Red Pen menu.
 - `hooks.rs`: runs the Hooks in `hooks.toml` (`docs/hooks.md`); `redpen_core::hooks` tells what's new at each
@@ -107,6 +124,7 @@ foreground.
   nothing while it has focus.
 - Anything reached with the mouse should be a Command in a menu, which puts it in the palette as well.
 - macOS adds Enter Full Screen to the View menu itself, so there's no menu item for `window.fullscreen`, only ⌃⌘F.
+- `vendor/gpui-component` is the kit's diff with a small patch (`grep -rn REDPEN: vendor`); re-vendor it when the kit is bumped.
 - `gpui-kit` is pinned exactly, and its GPUI snapshot's API moves. Bump it on its own, with `rust-toolchain.toml` if it
   needs that. If the kit itself needs changing, copy the crate to `vendor/`, add it under `[patch.crates-io]`, exclude
   `vendor` from the workspace and mark each change, so it can be reapplied at the next bump.
