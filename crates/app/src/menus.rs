@@ -5,7 +5,8 @@ use std::borrow::Cow;
 
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
-use redpen_core::SavedSearch;
+use redpen_core::Settings;
+use redpen_core::prompts::{self, About};
 use rust_i18n::t;
 
 use crate::searches::SLOTS;
@@ -29,8 +30,10 @@ fn menu(name: Cow<str>, items: Vec<MenuItem>) -> Menu {
     }
 }
 
-/// The menus, with the first nine of `searches` under View › Saved Searches, named as their owner named them.
-pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
+/// The menus, with the first nine Saved Searches under View › Saved Searches and the prompts under Pull Request › Ask
+/// the Agent, yours named as you named them.
+pub fn menus(settings: &Settings) -> Vec<Menu> {
+    let searches = &settings.searches;
     let mut saved = vec![
         run(t!("Save Search…"), "search.save"),
         run(t!("Jump to Saved Search…"), "search.jump"),
@@ -40,6 +43,23 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
     }
     for (search, slot) in searches.iter().zip(SLOTS) {
         saved.push(run(search.name.clone().into(), slot));
+    }
+    let mut ask = vec![];
+    for about in [About::Pull, About::Queue] {
+        if !ask.is_empty() {
+            ask.push(MenuItem::separator());
+        }
+        for prompt in prompts::all(&settings.prompts)
+            .into_iter()
+            .filter(|prompt| prompt.about == about)
+        {
+            let label = if prompt.command.starts_with("ask.own-") {
+                prompt.name.into()
+            } else {
+                t!(prompt.name.as_str())
+            };
+            ask.push(run(label, prompt.command));
+        }
     }
     vec![
         menu(
@@ -132,6 +152,7 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                 run(t!("Post Your Review"), "changes.post-review"),
                 run(t!("Propose the House Note to the Team"), "changes.propose"),
                 run(t!("Ask the Agent about the Selection"), "changes.ask"),
+                MenuItem::submenu(menu(t!("Ask the Agent"), ask)),
                 run(
                     t!("Show the Agent's Tour or Go On to Its Next Stop"),
                     "changes.tour",

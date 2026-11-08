@@ -369,6 +369,45 @@ impl MainView {
         cx.notify();
     }
 
+    /// Sends the prompt the Command `name` names: about the pull request you're looking at, in its conversation, or
+    /// about them all, in the conversation about them all. The panel shows, to see it answer.
+    fn ask_prompt(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = redpen_core::prompts::find(name, &settings::current(cx).prompts) else {
+            return;
+        };
+        if self.examples(cx) {
+            self.said =
+                Some(t!("The agent doesn't talk about made-up pull requests.").into_owned());
+            return cx.notify();
+        }
+        let topic = match prompt.about {
+            redpen_core::prompts::About::Queue => None,
+            redpen_core::prompts::About::Pull => {
+                // Local Changes have their own agent, the one writing them, which rounds go to.
+                if let Some(changes) = &self.changes
+                    && local::is_local(&changes.read(cx).key())
+                {
+                    self.said = Some(
+                        t!("Prompts are for pull requests. Local Changes go to their agent in rounds.")
+                            .into_owned(),
+                    );
+                    return cx.notify();
+                }
+                let Some(item) = self.selected_item(cx) else {
+                    self.said = Some(t!("Select a pull request to ask about.").into_owned());
+                    return cx.notify();
+                };
+                Some(format!("{}#{}", item.pull.repo, item.pull.number))
+            }
+        };
+        let Some(panel) = self.agent_panel(window, cx) else {
+            return;
+        };
+        panel.update(cx, |panel, cx| panel.send_in(topic, prompt.text, cx));
+        self.show_agent = true;
+        cx.notify();
+    }
+
     /// Passes your reply to a note of the agent's to it, in the pull request's thread, and shows the panel to see it
     /// answer, leaving you in the diff.
     fn reply_to_agent(&mut self, replied: &Replied, window: &mut Window, cx: &mut Context<Self>) {
@@ -897,6 +936,24 @@ impl MainView {
         match name {
             "app.palette" => self.open_palette(window, cx),
             "agent.toggle" => self.toggle_agent(window, cx),
+            "ask.review" => self.ask_prompt(name, window, cx),
+            "ask.summary" => self.ask_prompt(name, window, cx),
+            "ask.risks" => self.ask_prompt(name, window, cx),
+            "ask.tests" => self.ask_prompt(name, window, cx),
+            "ask.since" => self.ask_prompt(name, window, cx),
+            "ask.house" => self.ask_prompt(name, window, cx),
+            "ask.answers" => self.ask_prompt(name, window, cx),
+            "ask.tour" => self.ask_prompt(name, window, cx),
+            "ask.triage" => self.ask_prompt(name, window, cx),
+            "ask.own-1" => self.ask_prompt(name, window, cx),
+            "ask.own-2" => self.ask_prompt(name, window, cx),
+            "ask.own-3" => self.ask_prompt(name, window, cx),
+            "ask.own-4" => self.ask_prompt(name, window, cx),
+            "ask.own-5" => self.ask_prompt(name, window, cx),
+            "ask.own-6" => self.ask_prompt(name, window, cx),
+            "ask.own-7" => self.ask_prompt(name, window, cx),
+            "ask.own-8" => self.ask_prompt(name, window, cx),
+            "ask.own-9" => self.ask_prompt(name, window, cx),
             "queue.changes" => self.open_changes(window, cx),
             "local.open" => self.pick_local(window, cx),
             // Notes are written on the changes, so without them open these do nothing.
@@ -3027,7 +3084,7 @@ mod tests {
         for (_, name, _) in SHORTCUTS {
             assert!(COMMANDS.contains(name), "{name}");
         }
-        for entry in palette::entries(&[]) {
+        for entry in palette::entries(&redpen_core::Settings::default()) {
             assert!(
                 COMMANDS.contains(&entry.name),
                 "{}: {}",
@@ -3041,7 +3098,7 @@ mod tests {
     fn every_command_runs_and_can_be_reached(_: &mut TestAppContext) {
         // A debug_assert in `run` only catches a missing case when it's tried; this catches it in `cargo test`.
         let source = [include_str!("view.rs"), include_str!("commands.rs")].concat();
-        let in_menus: Vec<_> = palette::entries(&[])
+        let in_menus: Vec<_> = palette::entries(&redpen_core::Settings::default())
             .into_iter()
             .map(|entry| entry.name)
             .collect();

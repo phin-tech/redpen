@@ -594,10 +594,7 @@ impl ChangesView {
         self.said = Some(t!("Asked the agent for a tour.").into_owned());
         cx.emit(Replied {
             pull: self.name.clone(),
-            message: t!(
-                "Give me a guided tour of this pull request: offer it with start_tour, the few places that matter, in the order that makes sense of the change."
-            )
-            .into_owned(),
+            message: redpen_core::prompts::tour().to_string(),
         });
         cx.notify();
     }
@@ -769,6 +766,32 @@ impl ChangesView {
             scroll: self.tour_thread_scroll.clone(),
             body_scroll: self.tour_body_scroll.clone(),
         })
+    }
+
+    /// The Ask menu in the heading: the prompts about a pull request, Red Pen's and yours, each sent to the agent at
+    /// once, as their Commands send them from the menu bar.
+    fn ask_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let prompts: Vec<redpen_core::prompts::Prompt> =
+            redpen_core::prompts::all(&crate::settings::current(cx).prompts)
+                .into_iter()
+                .filter(|prompt| prompt.about == redpen_core::prompts::About::Pull)
+                .collect();
+        Button::new("ask")
+            .small()
+            .label(t!("Ask").into_owned())
+            .dropdown_menu(move |menu: PopupMenu, _, _| {
+                prompts.iter().fold(menu, |menu, prompt| {
+                    let name = prompt.command;
+                    let label = if name.starts_with("ask.own-") {
+                        prompt.name.clone()
+                    } else {
+                        t!(prompt.name.as_str()).into_owned()
+                    };
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(crate::shortcuts::RunAction { name }), cx);
+                    }))
+                })
+            })
     }
 
     /// The Show menu in the heading: which kinds of notes and comments are on the diff, to tick or untick. It says
@@ -3621,6 +3644,7 @@ impl Render for ChangesView {
             .map_or(String::new(), |card| card.number.to_string());
         let tour_button = self.tour_button_element(cx);
         let show_menu = self.show_menu(cx);
+        let ask_menu = self.subject.pull().is_some().then(|| self.ask_menu(cx));
         let forge = self.subject.pull().is_some();
         let description_button = forge.then(|| Hinted {
             button: Button::new("description")
@@ -3689,6 +3713,7 @@ impl Render for ChangesView {
                             .child(self.subject.title()),
                     )
                     .children(description_button)
+                    .children(ask_menu)
                     .child(show_menu)
                     .children(tour_button)
                     .child(

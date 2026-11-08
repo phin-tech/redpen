@@ -12,6 +12,7 @@ pub mod lists;
 pub mod local;
 mod locale;
 pub mod notes;
+pub mod prompts;
 pub mod pull;
 pub mod rounds;
 pub mod seen;

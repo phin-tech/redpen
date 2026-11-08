@@ -42,8 +42,9 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
             placeholder: t!("Ask about this pull request…").into_owned(),
             general: t!("All pull requests").into_owned(),
             empty_topic: t!(
-                "Ask %{agent} about %{topic}. Each pull request has a conversation of its own. Choose another \
-                 agent in Settings."
+                "Ask %{agent} about %{topic}, or send one of the prompts under Ask in the changes or Pull Request › \
+                 Ask the Agent (Space q). Each pull request has a conversation of its own. Choose another agent in \
+                 Settings."
             )
             .into_owned(),
             empty_general: t!(

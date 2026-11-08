@@ -12,7 +12,7 @@ use typecase::palette::{Command, CommandPalette, PaletteEvent, Source};
 
 use crate::shortcuts::{self, RunAction};
 use crate::{menus, settings};
-use redpen_core::SavedSearch;
+use redpen_core::Settings;
 
 /// The palette's own Command, which it doesn't list.
 pub const NAME: &str = "app.palette";
@@ -31,7 +31,7 @@ pub struct Entry {
 
 /// Each Command in the menus, with `searches` in View › Saved Searches, in menu order: the palette lists them, and
 /// Keys shows their keys.
-pub fn entries(searches: &[SavedSearch]) -> Vec<Entry> {
+pub fn entries(settings: &Settings) -> Vec<Entry> {
     fn walk(menu: &SharedString, items: Vec<MenuItem>, into: &mut Vec<Entry>) {
         for item in items {
             match item {
@@ -50,7 +50,7 @@ pub fn entries(searches: &[SavedSearch]) -> Vec<Entry> {
         }
     }
     let mut entries = vec![];
-    for menu in menus::menus(searches) {
+    for menu in menus::menus(settings) {
         walk(&menu.name, menu.items, &mut entries);
     }
     entries
@@ -84,7 +84,7 @@ fn pull_keys() -> [(&'static str, String, &'static str); 4] {
 
 /// Each Command in the menus but the palette's own, with its keys and menu beside it.
 fn commands(cx: &App) -> Vec<Command<Target>> {
-    entries(&settings::current(cx).searches)
+    entries(&settings::current(cx))
         .into_iter()
         .filter(|entry| entry.name != NAME)
         .map(|entry| {

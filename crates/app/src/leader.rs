@@ -72,6 +72,26 @@ pub fn tree() -> Binding {
                 ),
             ),
             (
+                'q',
+                group(
+                    "ask the agent",
+                    vec![
+                        ('r', action("review it", "ask.review")),
+                        ('s', action("summarize it", "ask.summary")),
+                        ('b', action("what could it break?", "ask.risks")),
+                        ('t', action("check its tests", "ask.tests")),
+                        ('n', action("what's new since I looked?", "ask.since")),
+                        ('h', action("check it against the house notes", "ask.house")),
+                        (
+                            'a',
+                            action("draft answers to its review comments", "ask.answers"),
+                        ),
+                        ('o', action("give me a tour of it", "ask.tour")),
+                        ('w', action("what should I review first?", "ask.triage")),
+                    ],
+                ),
+            ),
+            (
                 'x',
                 group(
                     "exclude repository",
@@ -184,8 +204,16 @@ mod tests {
 
     #[test]
     fn every_button_over_the_changes_has_a_leader_key_too() {
-        // The heading's buttons, the Show menu's kinds and the tour offer's.
+        // The heading's buttons, the Ask and Show menus' items and the tour offer's.
         let buttons = [
+            "ask.review",
+            "ask.summary",
+            "ask.risks",
+            "ask.tests",
+            "ask.since",
+            "ask.house",
+            "ask.answers",
+            "ask.tour",
             "changes.description",
             "changes.show-notes",
             "changes.show-forge",

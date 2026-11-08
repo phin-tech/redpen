@@ -287,7 +287,7 @@ pub fn remove_search(index: usize, window: &mut Window, cx: &mut App) {
 
 /// The menus name each Saved Search, so they're built again when one changes.
 fn menus_again(cx: &mut App) {
-    cx.set_menus(crate::menus::menus(&current(cx).searches));
+    cx.set_menus(crate::menus::menus(&current(cx)));
 }
 
 /// Makes text a step bigger (1), smaller (-1), or with 0, its actual size.
@@ -1334,6 +1334,87 @@ impl SettingsView {
 }
 
 /// The Saved Searches, numbered as ⌘1 to ⌘9 runs them, each with what it filters by.
+/// Your own prompts, each with its key, after a word on Red Pen's; or, with none, how to add one.
+fn prompts_section(
+    own: &[redpen_core::prompts::OwnPrompt],
+    muted: Hsla,
+    mono: SharedString,
+) -> AnyElement {
+    let intro = div().text_sm().text_color(muted).child(
+        t!(
+            "Red Pen's prompts are under Pull Request › Ask the Agent, under Ask in a pull request's changes, and \
+             behind Space q. Each is sent to the agent at once, in the pull request's conversation."
+        )
+        .into_owned(),
+    );
+    let listed = if own.is_empty() {
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().text_color(muted).child(
+                t!("Add prompts of your own to the settings file, and they're listed with Red Pen's:").into_owned(),
+            ))
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(muted.opacity(0.4))
+                    .text_sm()
+                    .font_family(mono)
+                    .child(
+                        "[[prompts]]\nname = \"Check the Migrations\"\ntext = \"Check this pull request's \
+                         migrations for…\"\nabout = \"pull\"  # or \"queue\"",
+                    ),
+            )
+            .into_any_element()
+    } else {
+        v_flex()
+            .gap_1()
+            .children(own.iter().enumerate().map(|(index, prompt)| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(rems(2.5))
+                            .flex_none()
+                            .text_sm()
+                            .text_color(muted)
+                            .when(index < 9, |this| this.child(format!("⌥⌘{}", index + 1))),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(prompt.name.clone())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(prompt.text.clone()),
+                            ),
+                    )
+                    .child(
+                        div().flex_none().text_sm().text_color(muted).child(
+                            match prompt.about {
+                                redpen_core::prompts::About::Pull => t!("A pull request"),
+                                redpen_core::prompts::About::Queue => t!("All of them"),
+                            }
+                            .into_owned(),
+                        ),
+                    )
+            }))
+            .into_any_element()
+    };
+    v_flex()
+        .gap_2()
+        .child(intro)
+        .child(listed)
+        .into_any_element()
+}
+
 fn searches_section(searches: &[redpen_core::SavedSearch], muted: Hsla) -> AnyElement {
     if searches.is_empty() {
         return div()
@@ -1897,6 +1978,18 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                         .into_owned(),
                     )
                     .keywords(["agent", "acp", "claude", "codex", "pi", "registry"]),
+                ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Prompts").into_owned()).item(
+                    SettingItem::render(draw(view, s, |_, _, cx| {
+                        prompts_section(
+                            &current(cx).prompts,
+                            cx.theme().muted_foreground,
+                            cx.theme().mono_font_family.clone(),
+                        )
+                    }))
+                    .keywords(["prompt", "prompts", "ask", "review", "summarize", "own"]),
                 ),
             )
             .group(

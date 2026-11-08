@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use redpen_core::{SavedSearch, version};
+use redpen_core::{Settings, prompts, version};
 use rust_i18n::t;
 
 use crate::palette;
@@ -48,9 +48,9 @@ pub fn about(window: &mut Window, cx: &mut App) {
 
 /// The Commands that have keys, grouped by the menu they're in, with any that are in no menu at the end.
 /// A Saved Search's key is listed with it under its menu, and a key with no Saved Search behind it not at all.
-pub fn key_groups(searches: &[SavedSearch]) -> Vec<(SharedString, Vec<(String, String)>)> {
+pub fn key_groups(settings: &Settings) -> Vec<(SharedString, Vec<(String, String)>)> {
     let mut groups: Vec<(SharedString, Vec<(String, String)>)> = vec![];
-    let entries = palette::entries(searches);
+    let entries = palette::entries(settings);
     for entry in &entries {
         let Some(key) = shortcuts::key_for(entry.name) else {
             continue;
@@ -67,7 +67,8 @@ pub fn key_groups(searches: &[SavedSearch]) -> Vec<(SharedString, Vec<(String, S
             .iter()
             .find(|(_, bound, _)| bound == name)
             .map(|(keys, _, _)| keys);
-        if !listed && first == Some(shortcut) && !SLOTS.contains(name) {
+        let slot = SLOTS.contains(name) || prompts::OWN_SLOTS.contains(name);
+        if !listed && first == Some(shortcut) && !slot {
             others.push((name.to_string(), shortcuts::symbols(shortcut)));
         }
     }
@@ -80,7 +81,7 @@ pub fn key_groups(searches: &[SavedSearch]) -> Vec<(SharedString, Vec<(String, S
 pub fn keys(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, |dialog, _, cx| {
         let muted = cx.theme().muted_foreground;
-        let groups = key_groups(&crate::settings::current(cx).searches);
+        let groups = key_groups(&crate::settings::current(cx));
         // Taller than a small window, so it scrolls.
         dialog.w(px(420.)).title(t!("Keys").into_owned()).child(
             v_flex()
@@ -111,7 +112,7 @@ mod tests {
 
     #[test]
     fn keys_are_grouped_by_their_menu() {
-        let groups = key_groups(&[]);
+        let groups = key_groups(&redpen_core::Settings::default());
         let file = groups
             .iter()
             .find(|(menu, _)| menu == "File")

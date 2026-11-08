@@ -78,7 +78,7 @@ fn main() {
         #[cfg(feature = "devtools")]
         gpui_devtools::init(cx);
         // After the keys are bound, since the menus show them.
-        cx.set_menus(menus::menus(&settings::current(cx).searches));
+        cx.set_menus(menus::menus(&settings::current(cx)));
         // Not while capturing frames, which must leave nothing behind.
         if !cfg!(feature = "screenshot") {
             menu_bar::start(cx);

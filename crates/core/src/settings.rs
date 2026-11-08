@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{AcpAgent, AgentKind, Chosen};
 use crate::files::write_atomically;
+use crate::prompts::OwnPrompt;
 
 /// A repository whose pull requests are kept out of the lists, for a time or for good. Unlike a Snooze, nothing new
 /// on them ends it: it's the repository you've no time for.
@@ -224,6 +225,9 @@ pub struct Settings {
     /// The Saved Searches, in the order they're listed and numbered for ⌘1 to ⌘9. Last, since TOML puts tables
     /// after plain values.
     pub searches: Vec<SavedSearch>,
+    /// Prompts of your own, to send the agent from the menus as Red Pen's own are. The first nine have Commands.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<OwnPrompt>,
 }
 
 impl Default for Settings {
@@ -247,6 +251,7 @@ impl Default for Settings {
             excluded: vec![],
             acp: None,
             chosen: BTreeMap::new(),
+            prompts: vec![],
             searches: vec![],
         }
     }
@@ -486,6 +491,7 @@ mod tests {
                     effort: Some("high".to_string()),
                 },
             )]),
+            prompts: vec![],
             searches: vec![SavedSearch {
                 name: "Failing".to_string(),
                 query: "is:failing -label:\"good first issue\"".to_string(),
@@ -516,6 +522,7 @@ mod tests {
             excluded: vec![],
             acp: None,
             chosen: BTreeMap::new(),
+            prompts: vec![],
             searches: vec![SavedSearch {
                 name: "Platform".to_string(),
                 query: "repo:acme/api repo:acme/web".to_string(),

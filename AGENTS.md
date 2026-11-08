@@ -42,6 +42,10 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   `~/Library/Caches/tech.phin.redpen/agent` with a `redpen` link on its `PATH`, and conversations kept in
   `conversations/` beside the settings. Its tools are `redpen_mcp`'s, as an MCP server or as commands (`redpen queue`,
   `redpen diff owner/repo#1`); what it's told is `redpen_core::agent::prompt`.
+- Prompts (`redpen_core::prompts`): messages to the agent kept under a name, Red Pen's own (`BUILT_IN`, written for its
+  tools) and yours from `[[prompts]]` in the settings file (the first nine as `ask.own-1`…, ⌥⌘1…). Each is about the
+  pull request you're looking at or the whole queue, and `view::ask_prompt` sends it at once in that conversation.
+  They're under Pull Request › Ask the Agent, Ask in the changes' heading, and `Space q`.
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.
