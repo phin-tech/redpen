@@ -13,7 +13,9 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in `~/.config/redpen`, beside
   the database (`data.sqlite`). The window is Typecase's `SettingsFrame`: a sidebar of `Section`s and a search box,
   each section a page of gpui-kit setting groups. A new setting is a `SettingItem` in `page`, drawn with `draw` from
-  the view's state, given `keywords` for the search box and, with `resets`, a way back to its default. `open_at`
+  the view's state, given `keywords` for the search box and, with `resets`, a way back to its default. Its control is
+  a `Switch` for on or off, Typecase's `Choice` (a pop-up) for one of several, or its `FontPicker` for a font, never a
+  row of radio buttons. `open_at`
   opens on a section; otherwise Settings opens on the one shown last (`settings_section` in `state.toml`).
   `restore.rs` puts the main window back where it was (`state.toml`, beside the settings).
 - `language.rs` and `locales/app.toml`: the language, and translations keyed by the English text.

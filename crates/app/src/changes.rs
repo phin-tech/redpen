@@ -2764,6 +2764,7 @@ pub fn note_words(words: Div, ink: Hsla, slant: bool, cx: &App) -> Div {
         NoteFont::App => words,
         NoteFont::Code => words.font_family(theme.mono_font_family.clone()),
         NoteFont::Serif => words.font_family(SERIF),
+        NoteFont::Family(family) => words.font_family(SharedString::from(family)),
     };
     match settings.note_size {
         NoteSize::Smaller => words.text_sm(),
@@ -2778,7 +2779,7 @@ fn note_body(words: TextView, ink: Hsla, card: bool, cx: &App) -> Div {
 }
 
 /// The serif notes can be set in, which every Mac has.
-const SERIF: &str = "Georgia";
+pub const SERIF: &str = "Georgia";
 
 /// What the tour's card says at a stop.
 struct StopCard {

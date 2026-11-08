@@ -20,18 +20,18 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
-    radio::RadioGroup,
     switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use redpen_core::{
-    AcpChoice, AgentKind, Appearance, Cards, Forge, NoteFont, NoteSize, Settings, TokenSource,
-    repo_to_follow, step_text_scale,
+    AcpChoice, AgentKind, Appearance, Cards, Forge, NoteFont, NoteSize, Settings, TEXT_SCALES,
+    TokenSource, repo_to_follow, step_text_scale,
 };
 use rust_i18n::t;
-use typecase::settings::SettingsFrame;
+use typecase::font_picker::{self, FontPicker, FontPickerEvent, Preset};
+use typecase::settings::{Choice, SettingsFrame};
 use typecase_agent::registry::{self, Registry};
 
 use crate::cli::{self, Installed};
@@ -435,6 +435,8 @@ pub struct SettingsView {
     focus: FocusHandle,
     /// Typecase's sidebar and pane, drawing the sections from this view's state.
     frame: Entity<SettingsFrame>,
+    /// The font notes' words are set in: the installed families, with the app's own choices first.
+    note_font: Entity<FontPicker>,
     /// The section last drawn, so it's the one Settings opens on next time.
     shown: Option<Section>,
     /// Adding an Account: which Forge, its host, and the token.
@@ -553,11 +555,33 @@ impl SettingsView {
                 cx.notify();
             }
         }));
+        let note_font = cx.new(|cx| {
+            FontPicker::new(
+                note_presets(cx),
+                Some(picked(&current(cx).note_font)),
+                window,
+                cx,
+            )
+        });
+        inputs.push(cx.subscribe_in(
+            &note_font,
+            window,
+            |_, _, event: &FontPickerEvent, window, cx| {
+                let FontPickerEvent::Chose(font) = event;
+                let font = match font {
+                    font_picker::Font::Preset(key) | font_picker::Font::Family(key) => {
+                        NoteFont::from(key.to_string())
+                    }
+                };
+                set_note_font(font, window, cx);
+            },
+        ));
         let sections = sections(&cx.weak_entity(), cx);
         let frame = cx.new(|cx| SettingsFrame::new(sections, window, cx));
         Self {
             focus,
             frame,
+            note_font,
             shown: None,
             login: (login_item::is_on(), login_item::needs_approval()),
             installed: (cli::command_status(), cli::skill_status()),
@@ -1104,17 +1128,19 @@ impl SettingsView {
                 this.child(div().text_sm().text_color(muted).child(t!("No accounts yet.").into_owned()))
             })
             .child(
-                RadioGroup::horizontal("forge")
-                    .children(FORGES.map(|forge| forge.name()))
-                    .selected_index(Some(self.forge))
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                        this.forge = *ix;
-                        cx.notify();
-                    })),
-            )
-            .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
+                    .child({
+                        let view = cx.weak_entity();
+                        Choice::new("forge", FORGES.map(|forge| forge.name()), Some(self.forge))
+                            .on_choose(move |ix, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.forge = ix;
+                                    cx.notify();
+                                });
+                            })
+                    })
                     .child(div().w(px(170.)).child(Input::new(&self.host)))
                     .child(div().flex_1().child(Input::new(&self.token)))
                     .child(
@@ -1272,25 +1298,30 @@ impl SettingsView {
                         )
                 },
             )))
-            .when(several, |this| {
-                this.child(
-                    RadioGroup::horizontal("follow-through")
-                        .children(
-                            accounts
-                                .iter()
-                                .map(|account| format!("{} @ {}", account.login, account.host)),
-                        )
-                        .selected_index(Some(self.follow_through))
-                        .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                            this.follow_through = *ix;
-                            cx.notify();
-                        })),
-                )
-            })
             .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
                     .child(div().flex_1().child(Input::new(&self.repo)))
+                    // Which account follows it, when there's more than one: one on its host, for an address.
+                    .when(several, |row| {
+                        let view = cx.weak_entity();
+                        row.child(
+                            Choice::new(
+                                "follow-through",
+                                accounts
+                                    .iter()
+                                    .map(|account| format!("{} @ {}", account.login, account.host)),
+                                Some(self.follow_through),
+                            )
+                            .on_choose(move |ix, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.follow_through = ix;
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                    })
                     .child(
                         Button::new("follow")
                             .outline()
@@ -1349,6 +1380,34 @@ fn searches_section(searches: &[redpen_core::SavedSearch], muted: Hsla) -> AnyEl
                 )
         }))
         .into_any_element()
+}
+
+/// The choices for notes' font that aren't a family's name, each drawn in the face it stands for.
+fn note_presets(cx: &App) -> Vec<Preset> {
+    let theme = cx.theme();
+    NoteFont::PRESETS
+        .iter()
+        .map(|font| {
+            let (label, face) = match font {
+                NoteFont::App => (t!("The app's font"), theme.font_family.clone()),
+                NoteFont::Code => (t!("The code's font"), theme.mono_font_family.clone()),
+                _ => (t!("A serif"), crate::changes::SERIF.into()),
+            };
+            Preset {
+                key: font.key().to_string().into(),
+                label: label.into_owned().into(),
+                face,
+            }
+        })
+        .collect()
+}
+
+/// A note font as the picker shows it.
+fn picked(font: &NoteFont) -> font_picker::Font {
+    match font {
+        NoteFont::Family(family) => font_picker::Font::Family(family.clone().into()),
+        preset => font_picker::Font::Preset(preset.key().to_string().into()),
+    }
 }
 
 /// Draws a setting from the view's state, for gpui-kit's items and fields, which hand over only the App. Drawing it
@@ -1600,14 +1659,12 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
                                 let minutes = current(cx).refresh_minutes;
-                                RadioGroup::horizontal("refresh")
-                                    .children(REFRESH_MINUTES.map(|minutes| {
-                                        t!("%{minutes} min", minutes = minutes).into_owned()
-                                    }))
-                                    .selected_index(REFRESH_MINUTES.iter().position(|every| *every == minutes))
-                                    .on_click(|ix, window, cx| {
-                                        set_refresh_minutes(REFRESH_MINUTES[*ix], window, cx);
-                                    })
+                                let options =
+                                    REFRESH_MINUTES.map(|minutes| t!("%{minutes} min", minutes = minutes).into_owned());
+                                let chosen = REFRESH_MINUTES.iter().position(|every| *every == minutes);
+                                Choice::new("refresh", options, chosen).on_choose(|ix, window, cx| {
+                                    set_refresh_minutes(REFRESH_MINUTES[ix], window, cx);
+                                })
                             })),
                             |now, default| now.refresh_minutes != default.refresh_minutes,
                             |window, cx| {
@@ -1628,10 +1685,10 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                         t!("Line under a note"),
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
-                                RadioGroup::horizontal("note-rule")
-                                    .children([t!("Wavy").into_owned(), t!("Straight").into_owned()])
-                                    .selected_index(Some(usize::from(!current(cx).wavy_notes)))
-                                    .on_click(|ix, window, cx| set_wavy_notes(*ix == 0, window, cx))
+                                let options = [t!("Wavy").into_owned(), t!("Straight").into_owned()];
+                                let chosen = Some(usize::from(!current(cx).wavy_notes));
+                                Choice::new("note-rule", options, chosen)
+                                    .on_choose(|ix, window, cx| set_wavy_notes(ix == 0, window, cx))
                             })),
                             |now, default| now.wavy_notes != default.wavy_notes,
                             |window, cx| set_wavy_notes(Settings::default().wavy_notes, window, cx),
@@ -1645,16 +1702,13 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
                                 let chosen = current(cx).cards;
-                                RadioGroup::vertical("cards")
-                                    .children(Cards::ALL.map(|cards| match cards {
-                                        Cards::Blocks => t!("Under their lines").into_owned(),
-                                        Cards::Floating => t!("Floating beside them").into_owned(),
-                                        Cards::FloatingWithRoom => {
-                                            t!("Floating where there's room").into_owned()
-                                        }
-                                    }))
-                                    .selected_index(Cards::ALL.iter().position(|cards| *cards == chosen))
-                                    .on_click(|ix, window, cx| set_cards(Cards::ALL[*ix], window, cx))
+                                let options = Cards::ALL.map(|cards| match cards {
+                                    Cards::Blocks => t!("Under their lines").into_owned(),
+                                    Cards::Floating => t!("Floating beside them").into_owned(),
+                                    Cards::FloatingWithRoom => t!("Floating where there's room").into_owned(),
+                                });
+                                Choice::new("cards", options, Cards::ALL.iter().position(|cards| *cards == chosen))
+                                    .on_choose(|ix, window, cx| set_cards(Cards::ALL[ix], window, cx))
                             })),
                             |now, default| now.cards != default.cards,
                             |window, cx| set_cards(Settings::default().cards, window, cx),
@@ -1682,13 +1736,12 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                 )
                 .item(
                     item(
-                        t!("Slant"),
+                        t!("Italic"),
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
-                                RadioGroup::horizontal("note-slant")
-                                    .children([t!("Italic").into_owned(), t!("Upright").into_owned()])
-                                    .selected_index(Some(usize::from(!current(cx).note_italic)))
-                                    .on_click(|ix, window, cx| set_note_italic(*ix == 0, window, cx))
+                                Switch::new("note-italic")
+                                    .checked(current(cx).note_italic)
+                                    .on_click(|on, window, cx| set_note_italic(*on, window, cx))
                             })),
                             |now, default| now.note_italic != default.note_italic,
                             |window, cx| set_note_italic(Settings::default().note_italic, window, cx),
@@ -1700,22 +1753,23 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                     item(
                         t!("Font"),
                         resets(
-                            SettingField::render(draw(view, s, |_, _, cx| {
-                                let chosen = current(cx).note_font;
-                                RadioGroup::horizontal("note-font")
-                                    .children(NoteFont::ALL.map(|font| match font {
-                                        NoteFont::App => t!("The app's").into_owned(),
-                                        NoteFont::Code => t!("The code's").into_owned(),
-                                        NoteFont::Serif => t!("Serif").into_owned(),
-                                    }))
-                                    .selected_index(NoteFont::ALL.iter().position(|font| *font == chosen))
-                                    .on_click(|ix, window, cx| set_note_font(NoteFont::ALL[*ix], window, cx))
-                            })),
+                            SettingField::render(draw(view, s, |this, _, _| this.note_font.clone())),
                             |now, default| now.note_font != default.note_font,
-                            |window, cx| set_note_font(Settings::default().note_font, window, cx),
+                            {
+                                let view = view.clone();
+                                move |window, cx| {
+                                    let font = Settings::default().note_font;
+                                    set_note_font(font.clone(), window, cx);
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.note_font.update(cx, |picker, cx| {
+                                            picker.show(&picked(&font), window, cx);
+                                        });
+                                    });
+                                }
+                            },
                         ),
                     )
-                    .keywords(["font", "typeface", "serif", "monospace", "notes"]),
+                    .keywords(["font", "family", "typeface", "serif", "monospace", "notes"]),
                 )
                 .item(
                     item(
@@ -1723,14 +1777,13 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
                                 let chosen = current(cx).note_size;
-                                RadioGroup::horizontal("note-size")
-                                    .children(NoteSize::ALL.map(|size| match size {
-                                        NoteSize::Smaller => t!("Smaller").into_owned(),
-                                        NoteSize::Same => t!("As the code").into_owned(),
-                                        NoteSize::Larger => t!("Larger").into_owned(),
-                                    }))
-                                    .selected_index(NoteSize::ALL.iter().position(|size| *size == chosen))
-                                    .on_click(|ix, window, cx| set_note_size(NoteSize::ALL[*ix], window, cx))
+                                let options = NoteSize::ALL.map(|size| match size {
+                                    NoteSize::Smaller => t!("Smaller").into_owned(),
+                                    NoteSize::Same => t!("As the code").into_owned(),
+                                    NoteSize::Larger => t!("Larger").into_owned(),
+                                });
+                                Choice::new("note-size", options, NoteSize::ALL.iter().position(|size| *size == chosen))
+                                    .on_choose(|ix, window, cx| set_note_size(NoteSize::ALL[ix], window, cx))
                             })),
                             |now, default| now.note_size != default.note_size,
                             |window, cx| set_note_size(Settings::default().note_size, window, cx),
@@ -1740,18 +1793,18 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                 )
                 .item(
                     item(
-                        t!("Colour"),
+                        t!("In the note's ink"),
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
-                                RadioGroup::horizontal("note-colour")
-                                    .children([t!("The text's").into_owned(), t!("Its ink's").into_owned()])
-                                    .selected_index(Some(usize::from(current(cx).note_in_ink)))
-                                    .on_click(|ix, window, cx| set_note_in_ink(*ix == 1, window, cx))
+                                Switch::new("note-in-ink")
+                                    .checked(current(cx).note_in_ink)
+                                    .on_click(|on, window, cx| set_note_in_ink(*on, window, cx))
                             })),
                             |now, default| now.note_in_ink != default.note_in_ink,
                             |window, cx| set_note_in_ink(Settings::default().note_in_ink, window, cx),
                         ),
                     )
+                    .description(t!("Red for a Finding, and so on. Off, they're the text's colour.").into_owned())
                     .keywords(["colour", "color", "ink", "notes"]),
                 )
                 .item(
@@ -1788,24 +1841,23 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                         t!("Text size"),
                         resets(
                             SettingField::render(draw(view, s, |_, _, cx| {
-                                let scale = current(cx).text_scale;
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .pr_1()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("{:.0}%", scale * 100.)),
-                                    )
-                                    .child(text_button("smaller", t!("Smaller"), -1))
-                                    .child(text_button("actual", t!("Actual Size"), 0))
-                                    .child(text_button("bigger", t!("Bigger"), 1))
+                                // A scale saved by hand that isn't one of the steps shows as the nearest.
+                                let scale = step_text_scale(current(cx).text_scale, 0);
+                                Choice::new(
+                                    "text-size",
+                                    TEXT_SCALES.map(|scale| format!("{:.0}%", scale * 100.)),
+                                    TEXT_SCALES.iter().position(|step| *step == scale),
+                                )
+                                .on_choose(|ix, window, cx| {
+                                    change(window, cx, |settings| settings.text_scale = TEXT_SCALES[ix]);
+                                })
                             })),
                             |now, default| now.text_scale != default.text_scale,
                             |window, cx| step_text(0, window, cx),
                         ),
+                    )
+                    .description(
+                        t!("View › Bigger Text and Smaller Text change it too, with ⌘+ and ⌘−.").into_owned(),
                     )
                     .keywords(["font", "zoom", "bigger", "smaller", "scale"]),
                 ),
@@ -1821,16 +1873,15 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                                 let acp = (settings.agent == AgentKind::Acp)
                                     .then(|| this.acp_choice(&settings, cx));
                                 v_flex()
+                                    .items_end()
                                     .gap_2()
                                     .child(
-                                        RadioGroup::horizontal("agent")
-                                            .children(AgentKind::ALL.map(|kind| kind.label().to_string()))
-                                            .selected_index(
-                                                AgentKind::ALL.iter().position(|kind| *kind == settings.agent),
-                                            )
-                                            .on_click(|ix, window, cx| {
-                                                set_agent(AgentKind::ALL[*ix], window, cx);
-                                            }),
+                                        Choice::new(
+                                            "agent",
+                                            AgentKind::ALL.map(|kind| kind.label().to_string()),
+                                            AgentKind::ALL.iter().position(|kind| *kind == settings.agent),
+                                        )
+                                        .on_choose(|ix, window, cx| set_agent(AgentKind::ALL[ix], window, cx)),
                                     )
                                     .children(acp)
                             })),
@@ -1838,7 +1889,6 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                             |window, cx| set_agent(Settings::default().agent, window, cx),
                         ),
                     )
-                    .layout(Axis::Vertical)
                     .description(
                         t!(
                             "The coding agent you already use, signed in as you are, talks about pull requests in \
@@ -1856,14 +1906,6 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
                 ),
             ),
     }
-}
-
-fn text_button(id: &'static str, label: Cow<str>, steps: isize) -> Button {
-    Button::new(id)
-        .outline()
-        .small()
-        .label(label.into_owned())
-        .on_click(move |_, window, cx| step_text(steps, window, cx))
 }
 
 impl Render for SettingsView {

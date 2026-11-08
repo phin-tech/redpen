@@ -72,21 +72,51 @@ impl Appearance {
     }
 }
 
-/// The typeface a note's words are set in.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// The typeface a note's words are set in. It's kept as a word: `app`, `code`, `serif`, or a family's name.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum NoteFont {
-    /// The one the rest of the app is in.
+    /// The one the rest of the app is in, whichever the theme says.
     #[default]
     App,
-    /// The one the code is in.
+    /// The one the code is in, whichever the theme says.
     Code,
     /// A serif, as on a printed page.
     Serif,
+    /// A family installed, by its name.
+    Family(String),
 }
 
 impl NoteFont {
-    pub const ALL: [NoteFont; 3] = [NoteFont::App, NoteFont::Code, NoteFont::Serif];
+    /// The ones that follow the theme or stand for a kind of face, rather than naming a family.
+    pub const PRESETS: [NoteFont; 3] = [NoteFont::App, NoteFont::Code, NoteFont::Serif];
+
+    /// The word it's kept as.
+    pub fn key(&self) -> &str {
+        match self {
+            NoteFont::App => "app",
+            NoteFont::Code => "code",
+            NoteFont::Serif => "serif",
+            NoteFont::Family(family) => family,
+        }
+    }
+}
+
+impl From<String> for NoteFont {
+    fn from(word: String) -> Self {
+        match word.as_str() {
+            "app" => NoteFont::App,
+            "code" => NoteFont::Code,
+            "serif" => NoteFont::Serif,
+            _ => NoteFont::Family(word),
+        }
+    }
+}
+
+impl From<NoteFont> for String {
+    fn from(font: NoteFont) -> Self {
+        font.key().to_string()
+    }
 }
 
 /// How big a note's words are beside the code.
@@ -514,6 +544,26 @@ mod tests {
         name = "Platform"
         query = "repo:acme/api repo:acme/web"
         "#);
+    }
+
+    #[test]
+    fn a_notes_font_is_kept_as_a_word_or_a_familys_name() {
+        let path = scratch("note-font");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (written, font) in [
+            ("serif", NoteFont::Serif),
+            ("code", NoteFont::Code),
+            ("Iosevka Aile", NoteFont::Family("Iosevka Aile".into())),
+        ] {
+            std::fs::write(&path, format!("note_font = \"{written}\"\n")).unwrap();
+            assert_eq!(Settings::load(&path).note_font, font);
+        }
+        let settings = Settings {
+            note_font: NoteFont::Family("Charter".into()),
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).note_font, settings.note_font);
     }
 
     #[test]
