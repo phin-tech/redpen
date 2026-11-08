@@ -114,6 +114,19 @@ pub fn set_files_hidden(hidden: bool, cx: &mut App) {
     }
 }
 
+/// The key of the section of Settings shown last.
+pub fn settings_section(cx: &App) -> Option<String> {
+    cx.try_global::<Remembered>()
+        .and_then(|remembered| remembered.state.settings_section.clone())
+}
+
+/// Remembers the section of Settings shown, to open on again, saved on quitting with the rest.
+pub fn set_settings_section(key: &str, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.settings_section = Some(key.to_string());
+    }
+}
+
 /// Where to put the first window: where it was, if that can still be reached.
 pub fn bounds(cx: &App) -> Option<WindowBounds> {
     let frame = cx.try_global::<Remembered>()?.state.window?;

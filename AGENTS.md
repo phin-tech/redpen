@@ -11,7 +11,11 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   a `run` and a place in a menu or a key. The palette is Typecase's (`typecase::palette`); in the main window `#`
   lists its pull requests too, from `MainView::palette_pulls`.
 - `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in `~/.config/redpen`, beside
-  the database (`data.sqlite`). `restore.rs` puts the main window back where it was (`state.toml`, beside the settings).
+  the database (`data.sqlite`). The window is Typecase's `SettingsFrame`: a sidebar of `Section`s and a search box,
+  each section a page of gpui-kit setting groups. A new setting is a `SettingItem` in `page`, drawn with `draw` from
+  the view's state, given `keywords` for the search box and, with `resets`, a way back to its default. `open_at`
+  opens on a section; otherwise Settings opens on the one shown last (`settings_section` in `state.toml`).
+  `restore.rs` puts the main window back where it was (`state.toml`, beside the settings).
 - `language.rs` and `locales/app.toml`: the language, and translations keyed by the English text.
 - `crates/core/src/database.rs`: SQLite, with migrations; `crates/app/src/database.rs` opens it.
 - `login_item.rs`: Open at login, in Settings.

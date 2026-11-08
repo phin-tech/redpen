@@ -244,7 +244,9 @@ fn sign_in(cx: &mut App) -> AnyElement {
                     Button::new("settings")
                         .outline()
                         .label(t!("Add an Account in Settings…").into_owned())
-                        .on_click(|_, _, cx| settings::open(cx)),
+                        .on_click(|_, _, cx| {
+                            settings::open_at(Some(settings::Section::Accounts), cx);
+                        }),
                 ),
         )
         .when_some(step.filter(|_| refreshing), |this, step| {

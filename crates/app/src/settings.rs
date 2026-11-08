@@ -1,12 +1,22 @@
 //! The Settings window (⌘,) and the settings behind it, which `redpen_core::Settings` keeps in
 //! `~/.config/redpen/settings.toml` (`$XDG_CONFIG_HOME/redpen` when that's set). `REDPEN_SETTINGS` points somewhere
 //! else.
+//!
+//! The window is Typecase's settings frame: a sidebar of [`Section`]s, with a search box that finds each setting by
+//! its name, what it says and its keywords, and the one chosen beside it. Each setting is a gpui-kit item, its name
+//! on the left and its control on the right, and one that's been changed can be put back with the section's reset
+//! button. Changes apply as they're made. Settings opens on the section shown last.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::setting::{
+    RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
+};
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Sizable as _, StyledExt as _, TitleBar,
+    ActiveTheme, Disableable as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -21,13 +31,14 @@ use redpen_core::{
     repo_to_follow, step_text_scale,
 };
 use rust_i18n::t;
+use typecase::settings::SettingsFrame;
 use typecase_agent::registry::{self, Registry};
 
 use crate::cli::{self, Installed};
 use crate::login_item;
 use crate::shortcuts::RunAction;
 use crate::update;
-use crate::{commands, database, queue, theme};
+use crate::{commands, database, queue, restore, theme};
 
 /// The Forges an Account can be on, in the order Settings offers them.
 const FORGES: [Forge; 3] = [Forge::GitHub, Forge::Forgejo, Forge::Gitea];
@@ -40,6 +51,8 @@ struct Prefs {
     settings: Settings,
     path: Option<PathBuf>,
     window: Option<AnyWindowHandle>,
+    /// The view in that window, to show a section in.
+    view: Option<WeakEntity<SettingsView>>,
 }
 
 impl Global for Prefs {}
@@ -88,6 +101,7 @@ pub fn init(cx: &mut App) {
         settings,
         path,
         window: None,
+        view: None,
     });
 }
 
@@ -98,6 +112,7 @@ pub fn in_memory(cx: &mut App) {
         settings: Settings::default(),
         path: None,
         window: None,
+        view: None,
     });
 }
 
@@ -286,20 +301,106 @@ pub fn step_text(steps: isize, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// A section of Settings: a line in the sidebar, and the page beside it when it's chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Accounts,
+    PullRequests,
+    Reviewing,
+    Appearance,
+    Agent,
+}
+
+impl Section {
+    /// In the sidebar's order.
+    pub const ALL: [Section; 6] = [
+        Section::General,
+        Section::Accounts,
+        Section::PullRequests,
+        Section::Reviewing,
+        Section::Appearance,
+        Section::Agent,
+    ];
+
+    /// What `state.toml` remembers it by, which doesn't change with the language.
+    fn key(self) -> &'static str {
+        match self {
+            Section::General => "general",
+            Section::Accounts => "accounts",
+            Section::PullRequests => "pull-requests",
+            Section::Reviewing => "reviewing",
+            Section::Appearance => "appearance",
+            Section::Agent => "agent",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Section> {
+        Section::ALL
+            .into_iter()
+            .find(|section| section.key() == key)
+    }
+
+    fn title(self) -> String {
+        match self {
+            Section::General => t!("General"),
+            Section::Accounts => t!("Accounts"),
+            Section::PullRequests => t!("Pull Requests"),
+            Section::Reviewing => t!("Reviewing"),
+            Section::Appearance => t!("Appearance"),
+            Section::Agent => t!("Agent"),
+        }
+        .into_owned()
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Section::General => IconName::Settings,
+            Section::Accounts => IconName::CircleUser,
+            Section::PullRequests => IconName::Inbox,
+            Section::Reviewing => IconName::Eye,
+            Section::Appearance => IconName::Palette,
+            Section::Agent => IconName::Bot,
+        }
+    }
+}
+
+/// The section a new Settings window opens on: the one asked for, or the one shown last.
+fn opening_on(asked: Option<Section>, cx: &App) -> Option<Section> {
+    asked.or_else(|| {
+        restore::settings_section(cx)
+            .as_deref()
+            .and_then(Section::from_key)
+    })
+}
+
 /// Opens the Settings window, or brings it forward if it's open.
 pub fn open(cx: &mut App) {
+    open_at(None, cx);
+}
+
+/// Opens Settings on `section`, as a button elsewhere sending you to one does, or with none, on the section shown
+/// last.
+pub fn open_at(section: Option<Section>, cx: &mut App) {
     let open = cx.try_global::<Prefs>().and_then(|prefs| prefs.window);
     if let Some(handle) = open
         && handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
     {
+        if let Some(section) = section
+            && let Some(view) = cx
+                .try_global::<Prefs>()
+                .and_then(|prefs| prefs.view.as_ref()?.upgrade())
+        {
+            view.update(cx, |view, cx| view.show(section, cx));
+        }
         return;
     }
-    let bounds = Bounds::centered(None, size(px(600.), px(760.)), cx);
+    let bounds = Bounds::centered(None, size(px(820.), px(640.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(480.), px(400.))),
+        window_min_size: Some(size(px(640.), px(420.))),
         is_minimizable: false,
         titlebar: Some(TitlebarOptions {
             title: Some(t!("%{app} Settings", app = "Red Pen").into_owned().into()),
@@ -309,12 +410,21 @@ pub fn open(cx: &mut App) {
         focus: !cfg!(feature = "screenshot"),
         ..TitleBar::window_options()
     };
+    let section = opening_on(section, cx);
     match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| SettingsView::new(window, cx))
+        cx.new(|cx| {
+            let mut view = SettingsView::new(window, cx);
+            if let Some(section) = section {
+                view.show(section, cx);
+            }
+            view
+        })
     }) {
-        Ok((handle, _)) => {
+        Ok((handle, view)) => {
             if cx.has_global::<Prefs>() {
-                cx.global_mut::<Prefs>().window = Some(handle);
+                let prefs = cx.global_mut::<Prefs>();
+                prefs.window = Some(handle);
+                prefs.view = Some(view.downgrade());
             }
         }
         Err(error) => tracing::error!("the Settings window didn't open: {error}"),
@@ -323,12 +433,16 @@ pub fn open(cx: &mut App) {
 
 pub struct SettingsView {
     focus: FocusHandle,
+    /// Typecase's sidebar and pane, drawing the sections from this view's state.
+    frame: Entity<SettingsFrame>,
+    /// The section last drawn, so it's the one Settings opens on next time.
+    shown: Option<Section>,
     /// Adding an Account: which Forge, its host, and the token.
     forge: usize,
     host: Entity<InputState>,
     token: Entity<InputState>,
-    /// What became of the last thing tried: an Account added, or why it wasn't.
-    said: Option<(bool, String)>,
+    /// What became of the last thing tried, shown beside where it was tried: an Account added, or why it wasn't.
+    said: Option<Said>,
     checking: bool,
     /// Following a repository, and through which Account.
     repo: Entity<InputState>,
@@ -352,6 +466,23 @@ pub struct SettingsView {
     /// Reading the registry, or making an agent ready.
     acp_task: Option<Task<()>>,
     _inputs: Vec<Subscription>,
+}
+
+/// What became of something tried in Settings, and the part of it where it was tried.
+#[derive(Debug, Clone)]
+struct Said {
+    at: Tried,
+    worked: bool,
+    text: String,
+}
+
+/// The parts of Settings where something is tried that can go wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    Accounts,
+    Following,
+    Excluded,
+    CommandLine,
 }
 
 /// Where making an ACP agent ready has got to.
@@ -403,17 +534,12 @@ impl SettingsView {
             cx.subscribe_in(
                 &hotkey,
                 window,
-                |this, state, event: &InputEvent, window, cx| {
+                // What it says under it tells when the new one starts working.
+                |_, state, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let shortcut = state.read(cx).value().trim().to_string();
                         if !shortcut.is_empty() {
                             change(window, cx, |settings| settings.hotkey = shortcut);
-                            this.said = Some((
-                                true,
-                                t!("The new shortcut works from the next time Red Pen opens.")
-                                    .into_owned(),
-                            ));
-                            cx.notify();
                         }
                     }
                 },
@@ -427,8 +553,12 @@ impl SettingsView {
                 cx.notify();
             }
         }));
+        let sections = sections(&cx.weak_entity(), cx);
+        let frame = cx.new(|cx| SettingsFrame::new(sections, window, cx));
         Self {
             focus,
+            frame,
+            shown: None,
             login: (login_item::is_on(), login_item::needs_approval()),
             installed: (cli::command_status(), cli::skill_status()),
             installing: false,
@@ -589,8 +719,8 @@ impl SettingsView {
                 this.installing = false;
                 this.installed = (cli::command_status(), cli::skill_status());
                 match done {
-                    Ok(said) => this.say(true, said, cx),
-                    Err(error) => this.say(false, format!("{error:#}"), cx),
+                    Ok(said) => this.say(Tried::CommandLine, true, said, cx),
+                    Err(error) => this.say(Tried::CommandLine, false, format!("{error:#}"), cx),
                 }
             });
         })
@@ -636,6 +766,7 @@ impl SettingsView {
         };
         v_flex()
             .gap_2()
+            .children(self.said_at(Tried::CommandLine, cx))
             .child(row(
                 "install-cli",
                 t!("Install redpen Command").into_owned(),
@@ -653,9 +784,78 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn say(&mut self, worked: bool, what: String, cx: &mut Context<Self>) {
-        self.said = Some((worked, what));
+    /// Open at login, and when macOS wants it allowed first, what to do about it.
+    fn login_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_1()
+            .items_end()
+            .child(
+                Switch::new("login")
+                    .checked(self.login.0)
+                    .on_click(cx.listener(|this, on, _, cx| {
+                        if let Err(error) = login_item::set(*on) {
+                            tracing::warn!("open at login not changed: {error:#}");
+                        }
+                        this.login = (login_item::is_on(), login_item::needs_approval());
+                        cx.notify();
+                    })),
+            )
+            .when(self.login.1, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(t!("macOS asks you to allow it first.").into_owned()),
+                        )
+                        .child(
+                            Button::new("login-items")
+                                .outline()
+                                .small()
+                                .label(t!("Open Login Items").into_owned())
+                                .on_click(|_, _, _| login_item::open_system_settings()),
+                        ),
+                )
+            })
+    }
+
+    fn say(&mut self, at: Tried, worked: bool, text: String, cx: &mut Context<Self>) {
+        self.said = Some(Said { at, worked, text });
         cx.notify();
+    }
+
+    /// What became of the last thing tried at `at`, if that's where it was tried.
+    fn said_at(&self, at: Tried, cx: &App) -> Option<impl IntoElement + use<>> {
+        let said = self.said.as_ref().filter(|said| said.at == at)?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .text_sm()
+                .text_color(if said.worked {
+                    theme.muted_foreground
+                } else {
+                    theme.danger
+                })
+                .child(said.text.clone()),
+        )
+    }
+
+    /// Goes to `section`.
+    pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        let title = section.title();
+        self.frame.update(cx, |frame, cx| frame.show(&title, cx));
+    }
+
+    /// Notes that `section` is the one being drawn, which is the one chosen in the sidebar, to open on next time.
+    fn seen(&mut self, section: Section, cx: &mut App) {
+        if self.shown != Some(section) {
+            self.shown = Some(section);
+            restore::set_settings_section(section.key(), cx);
+        }
     }
 
     /// Checks the token pasted in by asking the Forge who it is, keeps it in the Keychain, and adds the Account.
@@ -669,6 +869,7 @@ impl SettingsView {
             ("", Forge::GitHub) => "github.com".to_string(),
             ("", _) => {
                 return self.say(
+                    Tried::Accounts,
                     false,
                     t!("Say which host it's on, like git.example.com.").into_owned(),
                     cx,
@@ -682,10 +883,16 @@ impl SettingsView {
         };
         let token = self.token.read(cx).value().trim().to_string();
         if token.is_empty() {
-            return self.say(false, t!("Paste a token first.").into_owned(), cx);
+            return self.say(
+                Tried::Accounts,
+                false,
+                t!("Paste a token first.").into_owned(),
+                cx,
+            );
         }
         self.checking = true;
         self.say(
+            Tried::Accounts,
             true,
             t!("Checking the token with %{host}…", host = host).into_owned(),
             cx,
@@ -705,6 +912,7 @@ impl SettingsView {
                         this.token
                             .update(cx, |token, cx| token.set_value("", window, cx));
                         this.say(
+                            Tried::Accounts,
                             true,
                             t!("Added %{login} on %{host}.", login = login, host = host)
                                 .into_owned(),
@@ -712,7 +920,7 @@ impl SettingsView {
                         );
                         queue::refresh(cx);
                     }
-                    Err(error) => this.say(false, format!("{error:#}"), cx),
+                    Err(error) => this.say(Tried::Accounts, false, format!("{error:#}"), cx),
                 }
             });
         })
@@ -721,7 +929,7 @@ impl SettingsView {
 
     /// Adds the GitHub account `gh` is signed in to, using its token rather than one of Red Pen's own.
     fn use_gh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.say(true, t!("Asking gh…").into_owned(), cx);
+        self.say(Tried::Accounts, true, t!("Asking gh…").into_owned(), cx);
         let task = cx.background_spawn(async move {
             let token = redpen_forges::token::gh("github.com")?;
             redpen_forges::github_viewer("github.com", &token)
@@ -732,13 +940,14 @@ impl SettingsView {
                 Ok(login) => {
                     database::add_account(Forge::GitHub, "github.com", &login, TokenSource::Gh, cx);
                     this.say(
+                        Tried::Accounts,
                         true,
                         t!("Added %{login} on github.com, through gh.", login = login).into_owned(),
                         cx,
                     );
                     queue::refresh(cx);
                 }
-                Err(error) => this.say(false, format!("{error:#}"), cx),
+                Err(error) => this.say(Tried::Accounts, false, format!("{error:#}"), cx),
             });
         })
         .detach();
@@ -750,6 +959,7 @@ impl SettingsView {
         let typed = self.repo.read(cx).value().to_string();
         let Some((host, repo)) = repo_to_follow(&typed) else {
             return self.say(
+                Tried::Following,
                 false,
                 t!("That isn't owner/name, or a repository's address.").into_owned(),
                 cx,
@@ -761,6 +971,7 @@ impl SettingsView {
         };
         let Some(account) = account else {
             return self.say(
+                Tried::Following,
                 false,
                 match host {
                     Some(host) => t!(
@@ -776,7 +987,12 @@ impl SettingsView {
         database::follow(account.id, &repo, cx);
         self.repo
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.say(true, t!("Following %{repo}.", repo = repo).into_owned(), cx);
+        self.say(
+            Tried::Following,
+            true,
+            t!("Following %{repo}.", repo = repo).into_owned(),
+            cx,
+        );
         queue::refresh(cx);
     }
 
@@ -823,7 +1039,7 @@ impl SettingsView {
                     )
                     .into_owned()
                 };
-                this.say(true, said, cx);
+                this.say(Tried::Accounts, true, said, cx);
                 queue::refresh(cx);
             },
         );
@@ -843,8 +1059,10 @@ impl SettingsView {
             .iter()
             .any(|account| account.token == TokenSource::Gh);
         let muted = theme.muted_foreground;
+        let said = self.said_at(Tried::Accounts, cx);
         v_flex()
             .gap_3()
+            .children(said)
             .child(v_flex().gap_3().children(accounts.iter().zip(inputs).map(|(account, orgs)| {
                 let id = account.id;
                 let how = match account.token {
@@ -927,6 +1145,7 @@ impl SettingsView {
         let typed = self.exclude.read(cx).value().trim().to_string();
         let Some((_, repo)) = repo_to_follow(&typed) else {
             return self.say(
+                Tried::Excluded,
                 false,
                 t!("That isn't owner/name, or a repository's address.").into_owned(),
                 cx,
@@ -938,7 +1157,12 @@ impl SettingsView {
         rebuild_lists(cx);
         self.exclude
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.say(true, t!("Excluded %{repo}.", repo = repo).into_owned(), cx);
+        self.say(
+            Tried::Excluded,
+            true,
+            t!("Excluded %{repo}.", repo = repo).into_owned(),
+            cx,
+        );
     }
 
     fn excluded_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -952,38 +1176,45 @@ impl SettingsView {
             .collect();
         v_flex()
             .gap_3()
-            .child(div().text_xs().text_color(muted).child(
-                t!("Their pull requests aren't shown, from any account. x d, x w, x m and x x exclude the selected one's repository for a day, a week, a month or for good.").into_owned(),
-            ))
-            .child(v_flex().gap_1().children(excluded.into_iter().map(|excluded| {
-                let id = SharedString::from(format!("include-{}", excluded.repo));
-                let until = match excluded.until {
-                    Some(until) => t!(
-                        "until %{when}",
-                        when = until.to_zoned(zone.clone()).strftime("%a %-d %b, %-H:%M").to_string()
-                    ),
-                    None => t!("for good"),
-                };
-                let repo = excluded.repo.clone();
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().child(excluded.repo))
-                    .child(div().text_sm().text_color(muted).child(until.into_owned()))
-                    .child(
-                        Button::new(id)
-                            .ghost()
-                            .small()
-                            .label(t!("Include Again").into_owned())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                change_excluded(cx, |excluded| {
-                                    excluded.retain(|kept| !kept.repo.eq_ignore_ascii_case(&repo));
-                                });
-                                rebuild_lists(cx);
-                                cx.notify();
-                            })),
-                    )
-            })))
+            .children(self.said_at(Tried::Excluded, cx))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .children(excluded.into_iter().map(|excluded| {
+                        let id = SharedString::from(format!("include-{}", excluded.repo));
+                        let until = match excluded.until {
+                            Some(until) => t!(
+                                "until %{when}",
+                                when = until
+                                    .to_zoned(zone.clone())
+                                    .strftime("%a %-d %b, %-H:%M")
+                                    .to_string()
+                            ),
+                            None => t!("for good"),
+                        };
+                        let repo = excluded.repo.clone();
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().flex_1().child(excluded.repo))
+                            .child(div().text_sm().text_color(muted).child(until.into_owned()))
+                            .child(
+                                Button::new(id)
+                                    .ghost()
+                                    .small()
+                                    .label(t!("Include Again").into_owned())
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        change_excluded(cx, |excluded| {
+                                            excluded.retain(|kept| {
+                                                !kept.repo.eq_ignore_ascii_case(&repo)
+                                            });
+                                        });
+                                        rebuild_lists(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                    })),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -1017,32 +1248,38 @@ impl SettingsView {
             .collect();
         v_flex()
             .gap_3()
-            .child(div().text_xs().text_color(muted).child(
-                t!("Open pull requests in these show under Following, even when they ask nothing of you.").into_owned(),
-            ))
-            .child(v_flex().gap_1().children(follows.into_iter().map(|(account, repo, through)| {
-                let id = SharedString::from(format!("unfollow-{account}-{repo}"));
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().child(repo.clone()))
-                    .when(several, |row| row.child(div().text_sm().text_color(muted).child(through)))
-                    .child(
-                        Button::new(id)
-                            .ghost()
-                            .small()
-                            .label(t!("Unfollow").into_owned())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                database::unfollow(account, &repo, cx);
-                                queue::refresh(cx);
-                                cx.notify();
-                            })),
-                    )
-            })))
+            .children(self.said_at(Tried::Following, cx))
+            .child(v_flex().gap_1().children(follows.into_iter().map(
+                |(account, repo, through)| {
+                    let id = SharedString::from(format!("unfollow-{account}-{repo}"));
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().child(repo.clone()))
+                        .when(several, |row| {
+                            row.child(div().text_sm().text_color(muted).child(through))
+                        })
+                        .child(
+                            Button::new(id)
+                                .ghost()
+                                .small()
+                                .label(t!("Unfollow").into_owned())
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    database::unfollow(account, &repo, cx);
+                                    queue::refresh(cx);
+                                    cx.notify();
+                                })),
+                        )
+                },
+            )))
             .when(several, |this| {
                 this.child(
                     RadioGroup::horizontal("follow-through")
-                        .children(accounts.iter().map(|account| format!("{} @ {}", account.login, account.host)))
+                        .children(
+                            accounts
+                                .iter()
+                                .map(|account| format!("{} @ {}", account.login, account.host)),
+                        )
                         .selected_index(Some(self.follow_through))
                         .on_click(cx.listener(|this, ix: &usize, _, cx| {
                             this.follow_through = *ix;
@@ -1114,121 +1351,524 @@ fn searches_section(searches: &[redpen_core::SavedSearch], muted: Hsla) -> AnyEl
         .into_any_element()
 }
 
-/// A titled part of the window.
-fn section(title: std::borrow::Cow<str>, body: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .gap_2()
-        .child(div().text_sm().font_semibold().child(title.into_owned()))
-        .child(body)
+/// Draws a setting from the view's state, for gpui-kit's items and fields, which hand over only the App. Drawing it
+/// also notes its section as the one shown, since only the section chosen in the sidebar is drawn.
+fn draw<E: IntoElement>(
+    view: &WeakEntity<SettingsView>,
+    section: Section,
+    body: impl Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>) -> E + 'static,
+) -> impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement + 'static {
+    let view = view.clone();
+    move |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.seen(section, cx);
+            body(this, window, cx).into_any_element()
+        })
+        .unwrap_or_else(|_| div().into_any_element())
+    }
 }
 
-/// How notes' words are set, each choice on a row of its own, over a note set that way to see it by.
-fn note_text_section(muted: Hsla, cx: &App) -> impl IntoElement {
-    let settings = current(cx);
-    let row = |label: std::borrow::Cow<str>, choices: AnyElement| {
-        h_flex()
-            .gap_3()
-            .child(
-                div()
-                    .w(rems(4.5))
-                    .flex_none()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(label.into_owned()),
+/// Lets the section's reset button put a setting back: `differs` says whether it's been changed from the default,
+/// and `reset` changes it back.
+fn resets(
+    field: SettingField<SharedString>,
+    differs: fn(&Settings, &Settings) -> bool,
+    reset: impl Fn(&mut Window, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    field.on_reset(move |cx| differs(&current(cx), &Settings::default()), reset)
+}
+
+/// A setting with its name on the left and `field` on the right.
+fn item(title: Cow<str>, field: SettingField<SharedString>) -> SettingItem {
+    SettingItem::new(title.into_owned(), field)
+}
+
+/// Typecase's sections, one to each of Red Pen's, drawn from `view`.
+fn sections(view: &WeakEntity<SettingsView>, cx: &App) -> Vec<typecase::settings::Section> {
+    Section::ALL
+        .into_iter()
+        .map(|section| {
+            typecase::settings::Section::page(section.title(), page(section, view, cx))
+                .icon(section.icon())
+        })
+        .collect()
+}
+
+fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingPage {
+    let page = SettingPage::new(section.title());
+    let s = section;
+    match section {
+        Section::General => {
+            let sparkle = update::available();
+            let file = cx
+                .try_global::<Prefs>()
+                .and_then(|prefs| prefs.path.clone());
+            // As it's written in a terminal, from the home folder.
+            let shown_file = file.as_ref().map(|path| {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                match home.and_then(|home| path.strip_prefix(&home).ok().map(PathBuf::from)) {
+                    Some(inside) => format!("~/{}", inside.display()),
+                    None => path.display().to_string(),
+                }
+            });
+            let hotkey_view = view.clone();
+            page.group(
+                SettingGroup::new()
+                    .title(t!("Startup").into_owned())
+                    .item(
+                        item(
+                            t!("Open %{app} at login", app = "Red Pen"),
+                            SettingField::render(draw(view, s, |this, _, cx| this.login_field(cx))),
+                        )
+                        .keywords(["launch", "start", "login items"]),
+                    )
+                    .item(
+                        item(
+                            t!("Shortcut to bring %{app} forward", app = "Red Pen"),
+                            resets(
+                                SettingField::render(draw(view, s, |this, _, _| {
+                                    div().w(rems(16.)).child(Input::new(&this.hotkey))
+                                })),
+                                |now, default| now.hotkey != default.hotkey,
+                                move |window, cx| {
+                                    let hotkey = Settings::default().hotkey;
+                                    change(window, cx, |settings| settings.hotkey = hotkey.clone());
+                                    let _ = hotkey_view.update(cx, |this, cx| {
+                                        this.hotkey
+                                            .update(cx, |input, cx| input.set_value(hotkey, window, cx));
+                                    });
+                                },
+                            ),
+                        )
+                        .description(
+                            t!(
+                                "From any app, like ctrl+alt+super+Space. Press Return to keep it; it works from the \
+                                 next time %{app} opens.",
+                                app = "Red Pen"
+                            )
+                            .into_owned(),
+                        )
+                        .keywords(["hotkey", "keyboard", "global", "menu bar"]),
+                    ),
             )
-            .child(choices)
-    };
-    let theme = cx.theme();
-    let sample = crate::changes::note_words(
-        v_flex()
-            .mt_1()
-            .pl_3()
-            .py_1()
-            .border_l_2()
-            .border_color(theme.danger.opacity(0.75)),
-        theme.danger.opacity(0.75),
-        true,
-        cx,
-    )
-    .child(
-        t!("This lease is never given back if the worker panics. Hold it in a guard?").into_owned(),
-    );
-    v_flex()
-        .gap_2()
-        .child(row(
-            t!("Slant"),
-            RadioGroup::horizontal("note-slant")
-                .children([t!("Italic").into_owned(), t!("Upright").into_owned()])
-                .selected_index(Some(usize::from(!settings.note_italic)))
-                .on_click(|ix, window, cx| set_note_italic(*ix == 0, window, cx))
-                .into_any_element(),
-        ))
-        .child(row(
-            t!("Font"),
-            RadioGroup::horizontal("note-font")
-                .children(NoteFont::ALL.map(|font| match font {
-                    NoteFont::App => t!("The app's").into_owned(),
-                    NoteFont::Code => t!("The code's").into_owned(),
-                    NoteFont::Serif => t!("Serif").into_owned(),
+            .group(
+                SettingGroup::new()
+                    .title(t!("Updates").into_owned())
+                    .item(
+                        item(
+                            t!("Check for updates automatically"),
+                            SettingField::render(draw(view, s, move |_, _, _| {
+                                Switch::new("automatic")
+                                    .checked(update::automatic())
+                                    .disabled(!sparkle)
+                                    .on_click(|on, window, _| {
+                                        update::set_automatic(*on);
+                                        window.refresh();
+                                    })
+                            })),
+                        )
+                        .description(
+                            if sparkle {
+                                t!(
+                                    "Once a day, %{app} looks for a newer release on apps.phin.tech.",
+                                    app = "Red Pen"
+                                )
+                            } else {
+                                t!("Updates come with the released app.")
+                            }
+                            .into_owned(),
+                        )
+                        .disabled(!sparkle),
+                    )
+                    .item(
+                        item(
+                            t!("Get beta versions"),
+                            resets(
+                                SettingField::render(draw(view, s, |_, _, cx| {
+                                    Switch::new("beta")
+                                        .checked(current(cx).beta_updates)
+                                        .on_click(|on, window, cx| set_beta_updates(*on, window, cx))
+                                })),
+                                |now, default| now.beta_updates != default.beta_updates,
+                                |window, cx| {
+                                    set_beta_updates(Settings::default().beta_updates, window, cx);
+                                },
+                            ),
+                        )
+                        .description(t!("They come before a release.").into_owned()),
+                    )
+                    .item(
+                        item(
+                            t!("Look for an update now"),
+                            SettingField::render(draw(view, s, move |_, _, _| {
+                                Button::new("check")
+                                    .outline()
+                                    .small()
+                                    .label(t!("Check Now").into_owned())
+                                    .disabled(!sparkle)
+                                    .on_click(|_, _, _| {
+                                        update::check();
+                                    })
+                            })),
+                        )
+                        .disabled(!sparkle),
+                    ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Settings File").into_owned()).item(
+                    item(
+                        t!("The settings, as text"),
+                        SettingField::render(draw(view, s, move |_, _, _| {
+                            let file = file.clone();
+                            Button::new("reveal-settings")
+                                .outline()
+                                .small()
+                                .label(t!("Show in Finder").into_owned())
+                                .disabled(file.is_none())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(file) = &file {
+                                        cx.reveal_path(file);
+                                    }
+                                })
+                        })),
+                    )
+                    .description(match &shown_file {
+                        Some(path) => t!("Everything here is kept in %{path}, as TOML.", path = path).into_owned(),
+                        None => t!("These settings are kept nowhere this time.").into_owned(),
+                    })
+                    .keywords(["toml", "config", "file", "edit"]),
+                ),
+            )
+        }
+        Section::Accounts => page.group(
+            SettingGroup::new().item(
+                SettingItem::render(draw(view, s, |this, window, cx| {
+                    this.accounts_section(window, cx)
                 }))
-                .selected_index(
-                    NoteFont::ALL
-                        .iter()
-                        .position(|font| *font == settings.note_font),
+                .keywords([
+                    "account",
+                    "token",
+                    "sign in",
+                    "github",
+                    "forgejo",
+                    "gitea",
+                    "gh",
+                    "organization",
+                ]),
+            ),
+        ),
+        Section::PullRequests => page
+            .group(
+                SettingGroup::new()
+                    .title(t!("Following").into_owned())
+                    .description(
+                        t!("Open pull requests in these show under Following, even when they ask nothing of you.")
+                            .into_owned(),
+                    )
+                    .item(
+                        SettingItem::render(draw(view, s, |this, _, cx| this.following_section(cx)))
+                            .keywords(["follow", "following", "repository", "watch"]),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("Excluded Repositories").into_owned())
+                    .description(
+                        t!(
+                            "Their pull requests aren't shown, from any account. x d, x w, x m and x x exclude the \
+                             selected one's repository for a day, a week, a month or for good."
+                        )
+                        .into_owned(),
+                    )
+                    .item(
+                        SettingItem::render(draw(view, s, |this, _, cx| this.excluded_section(cx)))
+                            .keywords(["exclude", "excluded", "hide", "ignore", "mute", "repository"]),
+                    ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Saved Searches").into_owned()).item(
+                    SettingItem::render(draw(view, s, |_, _, cx| {
+                        searches_section(&current(cx).searches, cx.theme().muted_foreground)
+                    }))
+                    .keywords(["saved search", "search", "filter", "query"]),
+                ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Refreshing").into_owned()).item(
+                    item(
+                        t!("Refresh every"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let minutes = current(cx).refresh_minutes;
+                                RadioGroup::horizontal("refresh")
+                                    .children(REFRESH_MINUTES.map(|minutes| {
+                                        t!("%{minutes} min", minutes = minutes).into_owned()
+                                    }))
+                                    .selected_index(REFRESH_MINUTES.iter().position(|every| *every == minutes))
+                                    .on_click(|ix, window, cx| {
+                                        set_refresh_minutes(REFRESH_MINUTES[*ix], window, cx);
+                                    })
+                            })),
+                            |now, default| now.refresh_minutes != default.refresh_minutes,
+                            |window, cx| {
+                                set_refresh_minutes(Settings::default().refresh_minutes, window, cx);
+                            },
+                        ),
+                    )
+                    .description(t!("How often each account is asked what's new.").into_owned())
+                    .keywords(["refresh", "interval", "minutes", "poll"]),
+                ),
+            ),
+        Section::Reviewing => page
+            .group(
+            SettingGroup::new()
+                .title(t!("On a Diff").into_owned())
+                .item(
+                    item(
+                        t!("Line under a note"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                RadioGroup::horizontal("note-rule")
+                                    .children([t!("Wavy").into_owned(), t!("Straight").into_owned()])
+                                    .selected_index(Some(usize::from(!current(cx).wavy_notes)))
+                                    .on_click(|ix, window, cx| set_wavy_notes(*ix == 0, window, cx))
+                            })),
+                            |now, default| now.wavy_notes != default.wavy_notes,
+                            |window, cx| set_wavy_notes(Settings::default().wavy_notes, window, cx),
+                        ),
+                    )
+                    .keywords(["wavy", "straight", "underline", "notes"]),
                 )
-                .on_click(|ix, window, cx| set_note_font(NoteFont::ALL[*ix], window, cx))
-                .into_any_element(),
-        ))
-        .child(row(
-            t!("Size"),
-            RadioGroup::horizontal("note-size")
-                .children(NoteSize::ALL.map(|size| match size {
-                    NoteSize::Smaller => t!("Smaller").into_owned(),
-                    NoteSize::Same => t!("As the code").into_owned(),
-                    NoteSize::Larger => t!("Larger").into_owned(),
-                }))
-                .selected_index(
-                    NoteSize::ALL
-                        .iter()
-                        .position(|size| *size == settings.note_size),
+                .item(
+                    item(
+                        t!("Notes, comments and tour stops"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let chosen = current(cx).cards;
+                                RadioGroup::vertical("cards")
+                                    .children(Cards::ALL.map(|cards| match cards {
+                                        Cards::Blocks => t!("Under their lines").into_owned(),
+                                        Cards::Floating => t!("Floating beside them").into_owned(),
+                                        Cards::FloatingWithRoom => {
+                                            t!("Floating where there's room").into_owned()
+                                        }
+                                    }))
+                                    .selected_index(Cards::ALL.iter().position(|cards| *cards == chosen))
+                                    .on_click(|ix, window, cx| set_cards(Cards::ALL[*ix], window, cx))
+                            })),
+                            |now, default| now.cards != default.cards,
+                            |window, cx| set_cards(Settings::default().cards, window, cx),
+                        ),
+                    )
+                    .description(
+                        t!(
+                            "Floating leaves the code where it is. Where there's no room beside the code, the card \
+                             goes under its lines rather than cover any."
+                        )
+                        .into_owned(),
+                    )
+                    .keywords(["cards", "floating", "blocks", "comments", "tour", "house notes"]),
+                ),
+        )
+        .group(
+            SettingGroup::new()
+                .title(t!("Note Text").into_owned())
+                .description(
+                    t!(
+                        "The words of notes, replies, review comments and House notes. A note's heading and \
+                         buttons keep the app's font, upright."
+                    )
+                    .into_owned(),
                 )
-                .on_click(|ix, window, cx| set_note_size(NoteSize::ALL[*ix], window, cx))
-                .into_any_element(),
-        ))
-        .child(row(
-            t!("Colour"),
-            RadioGroup::horizontal("note-colour")
-                .children([t!("The text's").into_owned(), t!("Its ink's").into_owned()])
-                .selected_index(Some(usize::from(settings.note_in_ink)))
-                .on_click(|ix, window, cx| set_note_in_ink(*ix == 1, window, cx))
-                .into_any_element(),
-        ))
-        .child(sample)
+                .item(
+                    item(
+                        t!("Slant"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                RadioGroup::horizontal("note-slant")
+                                    .children([t!("Italic").into_owned(), t!("Upright").into_owned()])
+                                    .selected_index(Some(usize::from(!current(cx).note_italic)))
+                                    .on_click(|ix, window, cx| set_note_italic(*ix == 0, window, cx))
+                            })),
+                            |now, default| now.note_italic != default.note_italic,
+                            |window, cx| set_note_italic(Settings::default().note_italic, window, cx),
+                        ),
+                    )
+                    .keywords(["italic", "upright", "slant", "notes"]),
+                )
+                .item(
+                    item(
+                        t!("Font"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let chosen = current(cx).note_font;
+                                RadioGroup::horizontal("note-font")
+                                    .children(NoteFont::ALL.map(|font| match font {
+                                        NoteFont::App => t!("The app's").into_owned(),
+                                        NoteFont::Code => t!("The code's").into_owned(),
+                                        NoteFont::Serif => t!("Serif").into_owned(),
+                                    }))
+                                    .selected_index(NoteFont::ALL.iter().position(|font| *font == chosen))
+                                    .on_click(|ix, window, cx| set_note_font(NoteFont::ALL[*ix], window, cx))
+                            })),
+                            |now, default| now.note_font != default.note_font,
+                            |window, cx| set_note_font(Settings::default().note_font, window, cx),
+                        ),
+                    )
+                    .keywords(["font", "typeface", "serif", "monospace", "notes"]),
+                )
+                .item(
+                    item(
+                        t!("Size"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let chosen = current(cx).note_size;
+                                RadioGroup::horizontal("note-size")
+                                    .children(NoteSize::ALL.map(|size| match size {
+                                        NoteSize::Smaller => t!("Smaller").into_owned(),
+                                        NoteSize::Same => t!("As the code").into_owned(),
+                                        NoteSize::Larger => t!("Larger").into_owned(),
+                                    }))
+                                    .selected_index(NoteSize::ALL.iter().position(|size| *size == chosen))
+                                    .on_click(|ix, window, cx| set_note_size(NoteSize::ALL[*ix], window, cx))
+                            })),
+                            |now, default| now.note_size != default.note_size,
+                            |window, cx| set_note_size(Settings::default().note_size, window, cx),
+                        ),
+                    )
+                    .keywords(["size", "font size", "bigger", "smaller", "notes"]),
+                )
+                .item(
+                    item(
+                        t!("Colour"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                RadioGroup::horizontal("note-colour")
+                                    .children([t!("The text's").into_owned(), t!("Its ink's").into_owned()])
+                                    .selected_index(Some(usize::from(current(cx).note_in_ink)))
+                                    .on_click(|ix, window, cx| set_note_in_ink(*ix == 1, window, cx))
+                            })),
+                            |now, default| now.note_in_ink != default.note_in_ink,
+                            |window, cx| set_note_in_ink(Settings::default().note_in_ink, window, cx),
+                        ),
+                    )
+                    .keywords(["colour", "color", "ink", "notes"]),
+                )
+                .item(
+                    // A note set as chosen, to see the choices by.
+                    SettingItem::render(draw(view, s, |_, _, cx| {
+                        let ink = cx.theme().danger.opacity(0.75);
+                        crate::changes::note_words(
+                            v_flex().pl_3().py_1().border_l_2().border_color(ink),
+                            ink,
+                            true,
+                            cx,
+                        )
+                        .child(
+                            t!("This lease is never given back if the worker panics. Hold it in a guard?")
+                                .into_owned(),
+                        )
+                    }))
+                    .keywords(["italic", "upright", "font", "size", "colour", "color", "ink", "notes"]),
+                ),
+        ),
+        Section::Appearance => page
+            .group(
+                SettingGroup::new().item(
+                    // Typecase's: the appearance, and a theme for each mode, each shown in its own colours.
+                    SettingItem::render(draw(view, s, |_, _, _| {
+                        typecase::theme::ThemePicker::new("themes")
+                    }))
+                    .keywords(["theme", "appearance", "dark", "light", "mode", "colour", "color"]),
+                ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Text Size").into_owned()).item(
+                    item(
+                        t!("Text size"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let scale = current(cx).text_scale;
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .pr_1()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("{:.0}%", scale * 100.)),
+                                    )
+                                    .child(text_button("smaller", t!("Smaller"), -1))
+                                    .child(text_button("actual", t!("Actual Size"), 0))
+                                    .child(text_button("bigger", t!("Bigger"), 1))
+                            })),
+                            |now, default| now.text_scale != default.text_scale,
+                            |window, cx| step_text(0, window, cx),
+                        ),
+                    )
+                    .keywords(["font", "zoom", "bigger", "smaller", "scale"]),
+                ),
+            ),
+        Section::Agent => page
+            .group(
+                SettingGroup::new().item(
+                    item(
+                        t!("Coding agent"),
+                        resets(
+                            SettingField::render(draw(view, s, |this, _, cx| {
+                                let settings = current(cx);
+                                let acp = (settings.agent == AgentKind::Acp)
+                                    .then(|| this.acp_choice(&settings, cx));
+                                v_flex()
+                                    .gap_2()
+                                    .child(
+                                        RadioGroup::horizontal("agent")
+                                            .children(AgentKind::ALL.map(|kind| kind.label().to_string()))
+                                            .selected_index(
+                                                AgentKind::ALL.iter().position(|kind| *kind == settings.agent),
+                                            )
+                                            .on_click(|ix, window, cx| {
+                                                set_agent(AgentKind::ALL[*ix], window, cx);
+                                            }),
+                                    )
+                                    .children(acp)
+                            })),
+                            |now, default| now.agent != default.agent,
+                            |window, cx| set_agent(Settings::default().agent, window, cx),
+                        ),
+                    )
+                    .layout(Axis::Vertical)
+                    .description(
+                        t!(
+                            "The coding agent you already use, signed in as you are, talks about pull requests in \
+                             the Agent panel. It's kept to Red Pen's own tools."
+                        )
+                        .into_owned(),
+                    )
+                    .keywords(["agent", "acp", "claude", "codex", "pi", "registry"]),
+                ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Command Line").into_owned()).item(
+                    SettingItem::render(draw(view, s, |this, _, cx| this.command_line_section(cx)))
+                        .keywords(["command", "terminal", "cli", "skill", "install", "redpen"]),
+                ),
+            ),
+    }
 }
 
-fn text_button(id: &'static str, label: std::borrow::Cow<str>, steps: isize) -> Button {
+fn text_button(id: &'static str, label: Cow<str>, steps: isize) -> Button {
     Button::new(id)
         .outline()
+        .small()
         .label(label.into_owned())
         .on_click(move |_, window, cx| step_text(steps, window, cx))
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let settings = current(cx);
-        let every = REFRESH_MINUTES
-            .iter()
-            .position(|minutes| *minutes == settings.refresh_minutes);
-        let said = self.said.clone();
-        let (danger, muted) = (theme.danger, theme.muted_foreground);
-        let accounts = self.accounts_section(window, cx);
-        let following = self.following_section(cx);
-        let excluded = self.excluded_section(cx);
-        let command_line = self.command_line_section(cx);
-        let acp_choice = self.acp_choice(&settings, cx);
-        let theme = cx.theme();
-        let sparkle = update::available();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -1239,232 +1879,30 @@ impl Render for SettingsView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(TitleBar::new().child(t!("Settings").into_owned()))
-            .child(
-                v_flex()
-                    .id("settings")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p_6()
-                    .gap_6()
-                    .when_some(said, |this, (worked, said)| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(if worked { muted } else { danger })
-                                .child(said),
-                        )
-                    })
-                    .child(section(t!("Accounts"), accounts))
-                    .child(section(t!("Following"), following))
-                    .child(section(t!("Excluded Repositories"), excluded))
-                    .child(section(t!("Saved Searches"), searches_section(&settings.searches, muted)))
-                    .child(section(
-                        t!("Notes on a Diff"),
-                        RadioGroup::horizontal("note-rule")
-                            .children([t!("Wavy line").into_owned(), t!("Straight line").into_owned()])
-                            .selected_index(Some(usize::from(!settings.wavy_notes)))
-                            .on_click(|ix, window, cx| set_wavy_notes(*ix == 0, window, cx)),
-                    ))
-                    .child(section(t!("Note Text"), note_text_section(muted, cx)))
-                    .child(section(
-                        t!("Notes, Comments and Tour Stops on a Diff"),
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                RadioGroup::vertical("cards")
-                                    .children(Cards::ALL.map(|cards| match cards {
-                                        Cards::Blocks => t!("Under their lines").into_owned(),
-                                        Cards::Floating => t!("Floating beside them").into_owned(),
-                                        Cards::FloatingWithRoom => {
-                                            t!("Floating where there's room").into_owned()
-                                        }
-                                    }))
-                                    .selected_index(
-                                        Cards::ALL.iter().position(|cards| *cards == settings.cards),
-                                    )
-                                    .on_click(|ix, window, cx| {
-                                        set_cards(Cards::ALL[*ix], window, cx);
-                                    }),
-                            )
-                            .child(div().text_xs().text_color(muted).child(
-                                t!(
-                                    "Floating leaves the code where it is. Where there's no room \
-                                     beside the code, the card goes under its lines rather than \
-                                     cover any."
-                                )
-                                .into_owned(),
-                            )),
-                    ))
-                    .child(section(
-                        t!("Refresh Every"),
-                        RadioGroup::horizontal("refresh")
-                            .children(REFRESH_MINUTES.map(|minutes| {
-                                t!("%{minutes} min", minutes = minutes).into_owned()
-                            }))
-                            .selected_index(every)
-                            .on_click(|ix, window, cx| {
-                                set_refresh_minutes(REFRESH_MINUTES[*ix], window, cx);
-                            }),
-                    ))
-                    .child(section(
-                        t!("Shortcut to Bring Red Pen Forward"),
-                        v_flex().gap_1().child(Input::new(&self.hotkey)).child(
-                            div().text_xs().text_color(muted).child(
-                                t!("Like ctrl+alt+super+Space. Press Return to keep it.")
-                                    .into_owned(),
-                            ),
-                        ),
-                    ))
-                    .child(section(
-                        t!("Startup"),
-                        v_flex()
-                            .gap_2()
-                            .child(
-                                Switch::new("login")
-                                    .label(t!("Open %{app} at login", app = "Red Pen").into_owned())
-                                    .checked(self.login.0)
-                                    .on_click(cx.listener(|this, on, _, cx| {
-                                        if let Err(error) = login_item::set(*on) {
-                                            tracing::warn!("open at login not changed: {error:#}");
-                                        }
-                                        this.login = (login_item::is_on(), login_item::needs_approval());
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(self.login.1, |this| {
-                                this.child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(t!("macOS asks you to allow it first.").into_owned()),
-                                        )
-                                        .child(
-                                            Button::new("login-items")
-                                                .outline()
-                                                .label(t!("Open Login Items").into_owned())
-                                                .on_click(|_, _, _| login_item::open_system_settings()),
-                                        ),
-                                )
-                            }),
-                    ))
-                    .child(section(t!("Command Line"), command_line))
-                    // Typecase's: the appearance, and a theme for each mode, each shown in its own colours.
-                    .child(typecase::theme::ThemePicker::new("themes"))
-                    .child(section(
-                        t!("Agent"),
-                        v_flex()
-                            .gap_2()
-                            .child(
-                                RadioGroup::horizontal("agent")
-                                    .children(
-                                        redpen_core::AgentKind::ALL.map(|kind| kind.label().to_string()),
-                                    )
-                                    .selected_index(
-                                        redpen_core::AgentKind::ALL.iter().position(|kind| *kind == settings.agent),
-                                    )
-                                    .on_click(|ix, window, cx| {
-                                        set_agent(redpen_core::AgentKind::ALL[*ix], window, cx);
-                                    }),
-                            )
-                            .when(settings.agent == AgentKind::Acp, |section| {
-                                section.child(acp_choice)
-                            })
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(
-                                        t!(
-                                            "The coding agent you already use, signed in as you are, talks about \
-                                             pull requests in the Agent panel. It's kept to Red Pen's own tools."
-                                        )
-                                        .into_owned(),
-                                    ),
-                            ),
-                    ))
-                    .child(section(
-                        t!("Text Size"),
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(text_button("smaller", t!("Smaller"), -1))
-                            .child(text_button("actual", t!("Actual Size"), 0))
-                            .child(text_button("bigger", t!("Bigger"), 1))
-                            .child(
-                                div()
-                                    .pl_2()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{:.0}%", settings.text_scale * 100.)),
-                            ),
-                    ))
-                    .child(section(
-                        t!("Updates"),
-                        v_flex()
-                            .gap_3()
-                            .child(
-                                Switch::new("automatic")
-                                    .label(t!("Check for updates automatically").into_owned())
-                                    .checked(update::automatic())
-                                    .disabled(!sparkle)
-                                    .on_click(|on, window, _| {
-                                        update::set_automatic(*on);
-                                        window.refresh();
-                                    }),
-                            )
-                            .child(
-                                Switch::new("beta")
-                                    .label(t!("Get beta versions, which come before a release").into_owned())
-                                    .checked(settings.beta_updates)
-                                    .on_click(|on, window, cx| set_beta_updates(*on, window, cx)),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_3()
-                                    .items_center()
-                                    .child(
-                                        Button::new("check")
-                                            .outline()
-                                            .label(t!("Check Now").into_owned())
-                                            .disabled(!sparkle)
-                                            .on_click(|_, _, _| {
-                                                update::check();
-                                            }),
-                                    )
-                                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                                        if sparkle {
-                                            t!("Once a day, %{app} looks for a newer release on apps.phin.tech.", app = "Red Pen")
-                                        } else {
-                                            t!("Updates come with the released app.")
-                                        }
-                                        .into_owned(),
-                                    )),
-                            ),
-                    ))
-            )
+            .child(div().flex_1().min_h_0().child(self.frame.clone()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, SettingsView, current, set_appearance};
-    use crate::{database, queue, theme};
+    use super::{Prefs, Section, SettingsView, current, opening_on, set_appearance};
+    use crate::{database, queue, restore, theme};
     use gpui_kit::base::Root;
     use gpui_kit::component::ActiveTheme as _;
-    use gpui_kit::{AppContext as _, Context, Focusable as _};
+    use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, px, size};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use redpen_core::{Appearance, Settings};
 
-    #[gpui_kit::test]
-    fn an_account_can_be_kept_to_some_organizations(cx: &mut TestAppContext) {
+    /// A Settings window over settings and an account kept nowhere, showing `section`.
+    fn window(
+        cx: &mut TestAppContext,
+        section: Section,
+    ) -> (Entity<SettingsView>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::init(cx);
             super::in_memory(cx);
+            restore::in_memory(cx);
             database::init(cx);
             queue::init(cx);
             database::add_account(
@@ -1477,12 +1915,41 @@ mod tests {
         });
         let made = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (_, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
-            let settings = cx.new(|cx| SettingsView::new(window, cx));
+            let settings = cx.new(|cx| {
+                let mut view = SettingsView::new(window, cx);
+                view.show(section, cx);
+                view
+            });
             *made.borrow_mut() = Some(settings.clone());
             Root::new(settings, window, cx)
         });
-        let settings = made.borrow_mut().take().unwrap();
+        cx.simulate_resize(size(px(820.), px(640.)));
         cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let settings = made.borrow_mut().take().unwrap();
+        (settings, cx)
+    }
+
+    #[gpui_kit::test]
+    fn settings_opens_again_on_the_section_shown_last(cx: &mut TestAppContext) {
+        let (_, cx) = window(cx, Section::PullRequests);
+        cx.update(|_, cx| {
+            assert_eq!(
+                restore::settings_section(cx).as_deref(),
+                Some("pull-requests")
+            );
+            assert_eq!(opening_on(None, cx), Some(Section::PullRequests));
+            assert_eq!(
+                opening_on(Some(Section::Accounts), cx),
+                Some(Section::Accounts),
+                "a button sending you to a section wins"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_account_can_be_kept_to_some_organizations(cx: &mut TestAppContext) {
+        let (settings, cx) = window(cx, Section::Accounts);
         let input = cx.update(|_, cx| settings.read(cx).orgs.values().next().cloned().unwrap());
         cx.update(|window, cx| {
             input.update(cx, |input, cx| {
@@ -1508,6 +1975,7 @@ mod tests {
                 settings: Settings::default(),
                 path: Some(path.clone()),
                 window: None,
+                view: None,
             });
         });
         let window = cx.add_window(|_, _| gpui_kit::Empty);

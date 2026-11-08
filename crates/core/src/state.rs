@@ -28,6 +28,9 @@ pub struct State {
     /// The changes' file list was put away, leaving the diff the whole width.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_hidden: bool,
+    /// The section of Settings shown last, by its key, which Settings opens on again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_section: Option<String>,
 }
 
 /// A window's place on the screen, in points from the top left of the main display.
@@ -110,6 +113,7 @@ mod tests {
             lists_share: Some(0.6),
             files_width: Some(14.0),
             files_hidden: true,
+            settings_section: Some("accounts".to_string()),
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);
