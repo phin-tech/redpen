@@ -17,8 +17,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use redpen_core::{
-    AcpChoice, AgentKind, Appearance, Cards, Forge, Settings, TokenSource, repo_to_follow,
-    step_text_scale,
+    AcpChoice, AgentKind, Appearance, Cards, Forge, NoteFont, NoteSize, Settings, TokenSource,
+    repo_to_follow, step_text_scale,
 };
 use rust_i18n::t;
 use typecase_agent::registry::{self, Registry};
@@ -214,6 +214,26 @@ pub fn set_wavy_notes(on: bool, window: &mut Window, cx: &mut App) {
 /// How notes, comments and the tour's stops are shown on a diff: under their lines, floating, or floating where there's room.
 pub fn set_cards(cards: Cards, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.cards = cards);
+}
+
+/// Sets notes' words slanted or upright.
+pub fn set_note_italic(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.note_italic = on);
+}
+
+/// Sets notes' words in the app's font, the code's, or a serif.
+pub fn set_note_font(font: NoteFont, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.note_font = font);
+}
+
+/// Sets notes' words smaller than, as big as, or bigger than the code beside them.
+pub fn set_note_size(size: NoteSize, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.note_size = size);
+}
+
+/// Sets notes' words in their ink's colour or the text's.
+pub fn set_note_in_ink(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.note_in_ink = on);
 }
 
 /// Asks every Account again this often.
@@ -1102,6 +1122,90 @@ fn section(title: std::borrow::Cow<str>, body: impl IntoElement) -> impl IntoEle
         .child(body)
 }
 
+/// How notes' words are set, each choice on a row of its own, over a note set that way to see it by.
+fn note_text_section(muted: Hsla, cx: &App) -> impl IntoElement {
+    let settings = current(cx);
+    let row = |label: std::borrow::Cow<str>, choices: AnyElement| {
+        h_flex()
+            .gap_3()
+            .child(
+                div()
+                    .w(rems(4.5))
+                    .flex_none()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(label.into_owned()),
+            )
+            .child(choices)
+    };
+    let theme = cx.theme();
+    let sample = crate::changes::note_words(
+        v_flex()
+            .mt_1()
+            .pl_3()
+            .py_1()
+            .border_l_2()
+            .border_color(theme.danger.opacity(0.75)),
+        theme.danger.opacity(0.75),
+        true,
+        cx,
+    )
+    .child(
+        t!("This lease is never given back if the worker panics. Hold it in a guard?").into_owned(),
+    );
+    v_flex()
+        .gap_2()
+        .child(row(
+            t!("Slant"),
+            RadioGroup::horizontal("note-slant")
+                .children([t!("Italic").into_owned(), t!("Upright").into_owned()])
+                .selected_index(Some(usize::from(!settings.note_italic)))
+                .on_click(|ix, window, cx| set_note_italic(*ix == 0, window, cx))
+                .into_any_element(),
+        ))
+        .child(row(
+            t!("Font"),
+            RadioGroup::horizontal("note-font")
+                .children(NoteFont::ALL.map(|font| match font {
+                    NoteFont::App => t!("The app's").into_owned(),
+                    NoteFont::Code => t!("The code's").into_owned(),
+                    NoteFont::Serif => t!("Serif").into_owned(),
+                }))
+                .selected_index(
+                    NoteFont::ALL
+                        .iter()
+                        .position(|font| *font == settings.note_font),
+                )
+                .on_click(|ix, window, cx| set_note_font(NoteFont::ALL[*ix], window, cx))
+                .into_any_element(),
+        ))
+        .child(row(
+            t!("Size"),
+            RadioGroup::horizontal("note-size")
+                .children(NoteSize::ALL.map(|size| match size {
+                    NoteSize::Smaller => t!("Smaller").into_owned(),
+                    NoteSize::Same => t!("As the code").into_owned(),
+                    NoteSize::Larger => t!("Larger").into_owned(),
+                }))
+                .selected_index(
+                    NoteSize::ALL
+                        .iter()
+                        .position(|size| *size == settings.note_size),
+                )
+                .on_click(|ix, window, cx| set_note_size(NoteSize::ALL[*ix], window, cx))
+                .into_any_element(),
+        ))
+        .child(row(
+            t!("Colour"),
+            RadioGroup::horizontal("note-colour")
+                .children([t!("The text's").into_owned(), t!("Its ink's").into_owned()])
+                .selected_index(Some(usize::from(settings.note_in_ink)))
+                .on_click(|ix, window, cx| set_note_in_ink(*ix == 1, window, cx))
+                .into_any_element(),
+        ))
+        .child(sample)
+}
+
 fn text_button(id: &'static str, label: std::borrow::Cow<str>, steps: isize) -> Button {
     Button::new(id)
         .outline()
@@ -1161,6 +1265,7 @@ impl Render for SettingsView {
                             .selected_index(Some(usize::from(!settings.wavy_notes)))
                             .on_click(|ix, window, cx| set_wavy_notes(*ix == 0, window, cx)),
                     ))
+                    .child(section(t!("Note Text"), note_text_section(muted, cx)))
                     .child(section(
                         t!("Notes, Comments and Tour Stops on a Diff"),
                         v_flex()

@@ -31,7 +31,7 @@ use redpen_core::notes::{
 };
 use redpen_core::rounds;
 use redpen_core::tours::{self, Tour};
-use redpen_core::{Cards, Comment, CommentKind, Pull, Verdict};
+use redpen_core::{Cards, Comment, CommentKind, NoteFont, NoteSize, Pull, Verdict};
 use rust_i18n::t;
 
 use typecase::tour::TourTargetExt as _;
@@ -2728,7 +2728,7 @@ fn ink(ink: Ink, theme: &Theme) -> Hsla {
 }
 
 /// A note set like an editor's mark in the margin, not a card: a wavy rule in its ink under the line it's about, the
-/// words indented beneath and slanted, as handwriting is. The one the keys act on has the heavier rule.
+/// words indented beneath, slanted as handwriting is unless Settings says not (`note_body`). The one the keys act on has the heavier rule.
 fn margin_note(color: Hsla, current: bool, card: bool, cx: &App) -> Div {
     // In a card over the diff, which has an edge of its own, there's no ruling, indent or italic.
     if card {
@@ -2741,7 +2741,6 @@ fn margin_note(color: Hsla, current: bool, card: bool, cx: &App) -> Div {
         .mb_2()
         .pl_4()
         .gap_1()
-        .italic()
         // Stretches back over the indent, so the squiggle runs the note's whole width.
         .child(
             rule(
@@ -2752,6 +2751,34 @@ fn margin_note(color: Hsla, current: bool, card: bool, cx: &App) -> Div {
             .ml(px(-16.)),
         )
 }
+
+/// Sets a note's words as Settings says: slanted or not, in which font, how big, and whether in `ink`. The note's
+/// heading and buttons keep the app's. `slant` is false in a card, which is upright either way.
+pub fn note_words(words: Div, ink: Hsla, slant: bool, cx: &App) -> Div {
+    let settings = crate::settings::current(cx);
+    let theme = cx.theme();
+    let words = words
+        .when(slant && settings.note_italic, |words| words.italic())
+        .when(settings.note_in_ink, |words| words.text_color(ink));
+    let words = match settings.note_font {
+        NoteFont::App => words,
+        NoteFont::Code => words.font_family(theme.mono_font_family.clone()),
+        NoteFont::Serif => words.font_family(SERIF),
+    };
+    match settings.note_size {
+        NoteSize::Smaller => words.text_sm(),
+        NoteSize::Same => words,
+        NoteSize::Larger => words.text_lg(),
+    }
+}
+
+/// A note's words, set as Settings says. Upright in a card, which has an edge of its own.
+fn note_body(words: TextView, ink: Hsla, card: bool, cx: &App) -> Div {
+    note_words(div(), ink, !card, cx).child(words)
+}
+
+/// The serif notes can be set in, which every Mac has.
+const SERIF: &str = "Georgia";
 
 /// What the tour's card says at a stop.
 struct StopCard {
@@ -3261,11 +3288,11 @@ fn thread(
                 )),
         )
         .child(
-            TextView::markdown(
+            note_body(TextView::markdown(
                 SharedString::from(format!("note {id}")),
                 redpen_core::notes::shown(root),
             )
-            .selectable(true),
+            .selectable(true), color, card, cx),
         )
         .children(shown.replies.iter().map(|reply| {
             v_flex()
@@ -3280,11 +3307,11 @@ fn thread(
                         .child(reply.by.clone()),
                 )
                 .child(
-                    TextView::markdown(
+                    note_body(TextView::markdown(
                         SharedString::from(format!("note {}", reply.id)),
                         reply.body.clone(),
                     )
-                    .selectable(true),
+                    .selectable(true), color, card, cx),
                 )
         }))
         .into_any_element()
@@ -3322,13 +3349,16 @@ fn house_thread(note: &HouseNote, current: bool, card: bool, cx: &App) -> AnyEle
                         .child(note.file.clone()),
                 ),
         )
-        .child(
+        .child(note_body(
             TextView::markdown(
                 SharedString::from(format!("house {}", note.file)),
                 note.body.clone(),
             )
             .selectable(true),
-        )
+            color,
+            card,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -3400,13 +3430,16 @@ fn forge_thread(
                         .child(div().flex_1())
                         .children(answer),
                 )
-                .child(
+                .child(note_body(
                     TextView::markdown(
                         SharedString::from(format!("{key} {index}")),
                         comment.body.clone(),
                     )
                     .selectable(true),
-                )
+                    color,
+                    card,
+                    cx,
+                ))
         }))
         .into_any_element()
 }

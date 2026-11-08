@@ -72,6 +72,37 @@ impl Appearance {
     }
 }
 
+/// The typeface a note's words are set in.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteFont {
+    /// The one the rest of the app is in.
+    #[default]
+    App,
+    /// The one the code is in.
+    Code,
+    /// A serif, as on a printed page.
+    Serif,
+}
+
+impl NoteFont {
+    pub const ALL: [NoteFont; 3] = [NoteFont::App, NoteFont::Code, NoteFont::Serif];
+}
+
+/// How big a note's words are beside the code.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteSize {
+    Smaller,
+    #[default]
+    Same,
+    Larger,
+}
+
+impl NoteSize {
+    pub const ALL: [NoteSize; 3] = [NoteSize::Smaller, NoteSize::Same, NoteSize::Larger];
+}
+
 /// How notes, the forge's comments, House notes and the tour's stops are shown on a diff.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -142,6 +173,13 @@ pub struct Settings {
     /// Notes, the forge's comments, House notes and the tour's stops on a diff: blocks under their lines, or cards
     /// floating beside them. Floating, each mark is a marker in the gutter and only the one moved to is a card.
     pub cards: Cards,
+    /// A note's words on a diff are slanted, as handwriting is; off, upright. Cards over the diff are upright either
+    /// way.
+    pub note_italic: bool,
+    pub note_font: NoteFont,
+    pub note_size: NoteSize,
+    /// A note's words are in its ink's colour, red for a Finding and so on; off, in the text's own.
+    pub note_in_ink: bool,
     /// The coding agent of your own that the Agent panel talks to.
     pub agent: AgentKind,
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
@@ -171,6 +209,10 @@ impl Default for Settings {
             group_by_repo: false,
             wavy_notes: true,
             cards: Cards::default(),
+            note_italic: true,
+            note_font: NoteFont::default(),
+            note_size: NoteSize::default(),
+            note_in_ink: false,
             agent: AgentKind::default(),
             excluded: vec![],
             acp: None,
@@ -312,8 +354,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        AcpAgent, AcpChoice, AgentKind, Appearance, Cards, Chosen, Excluded, SavedSearch, Settings,
-        TEXT_SCALES, step_text_scale,
+        AcpAgent, AcpChoice, AgentKind, Appearance, Cards, Chosen, Excluded, NoteFont, NoteSize,
+        SavedSearch, Settings, TEXT_SCALES, step_text_scale,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -397,6 +439,10 @@ mod tests {
             group_by_repo: true,
             wavy_notes: false,
             cards: Cards::Blocks,
+            note_italic: false,
+            note_font: NoteFont::Serif,
+            note_size: NoteSize::Larger,
+            note_in_ink: true,
             agent: AgentKind::Acp,
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
@@ -432,6 +478,10 @@ mod tests {
             group_by_repo: false,
             wavy_notes: true,
             cards: Cards::FloatingWithRoom,
+            note_italic: true,
+            note_font: NoteFont::App,
+            note_size: NoteSize::Same,
+            note_in_ink: false,
             agent: AgentKind::Claude,
             excluded: vec![],
             acp: None,
@@ -453,6 +503,10 @@ mod tests {
         group_by_repo = false
         wavy_notes = true
         cards = "floating-with-room"
+        note_italic = true
+        note_font = "app"
+        note_size = "same"
+        note_in_ink = false
         agent = "claude"
         excluded = []
 

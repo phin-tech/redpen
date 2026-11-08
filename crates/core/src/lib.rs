@@ -34,8 +34,8 @@ pub use pull::{
 };
 pub use seen::{Change, Seen, changes};
 pub use settings::{
-    AcpChoice, Appearance, Cards, ExcludeFor, Excluded, SavedSearch, Settings, TEXT_SCALES,
-    exclude, excludes, step_text_scale,
+    AcpChoice, Appearance, Cards, ExcludeFor, Excluded, NoteFont, NoteSize, SavedSearch, Settings,
+    TEXT_SCALES, exclude, excludes, step_text_scale,
 };
 pub use state::{Frame, Screen, State};
 
