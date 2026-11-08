@@ -120,6 +120,8 @@ pub fn menus(searches: &[SavedSearch]) -> Vec<Menu> {
                     t!("Show Changes Side by Side or in One Column"),
                     "changes.split",
                 ),
+                run(t!("Show or Hide the Description"), "changes.description"),
+                run(t!("Show or Hide the Changed Files"), "changes.files"),
                 run(t!("Next Note"), "changes.next-note"),
                 run(t!("Previous Note"), "changes.previous-note"),
                 run(t!("Reply to the Note"), "changes.reply"),

@@ -22,6 +22,12 @@ pub struct State {
     /// The share of the width the lists were dragged to beside the preview; none for their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lists_share: Option<f32>,
+    /// How wide the changes' file list was dragged to, in rems so it keeps up with the text size; none for its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_width: Option<f32>,
+    /// The changes' file list was put away, leaving the diff the whole width.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files_hidden: bool,
 }
 
 /// A window's place on the screen, in points from the top left of the main display.
@@ -102,6 +108,8 @@ mod tests {
             welcomed: true,
             agent_width: Some(420.0),
             lists_share: Some(0.6),
+            files_width: Some(14.0),
+            files_hidden: true,
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);

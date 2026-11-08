@@ -88,6 +88,32 @@ pub fn set_lists_share(share: Option<f32>, cx: &mut App) {
     }
 }
 
+/// How wide the changes' file list was dragged to, in rems, if it was.
+pub fn files_width(cx: &App) -> Option<f32> {
+    cx.try_global::<Remembered>()
+        .and_then(|remembered| remembered.state.files_width)
+}
+
+/// Remembers the file list's width, or none for its own, to be saved on quitting with the rest.
+pub fn set_files_width(width: Option<f32>, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.files_width = width;
+    }
+}
+
+/// Whether the changes' file list was put away.
+pub fn files_hidden(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.files_hidden)
+}
+
+/// Remembers whether the file list is put away, to be saved on quitting with the rest.
+pub fn set_files_hidden(hidden: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.files_hidden = hidden;
+    }
+}
+
 /// Where to put the first window: where it was, if that can still be reached.
 pub fn bounds(cx: &App) -> Option<WindowBounds> {
     let frame = cx.try_global::<Remembered>()?.state.window?;

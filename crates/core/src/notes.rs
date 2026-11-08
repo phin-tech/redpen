@@ -390,6 +390,69 @@ pub fn lines_of(diff: &str, path: &str, side: Side) -> Vec<(u32, String)> {
     lines
 }
 
+/// The code on `count` rows of a unified diff as it's drawn, from line `start` of `path` on `side`, running on past
+/// the file's end into the files after it. A file's or a hunk's heading is a row with no code. For seeing what's under
+/// something laid over the diff from those lines down.
+pub fn rows_from(diff: &str, path: &str, side: Side, start: u32, count: usize) -> Vec<String> {
+    let mut rows: Vec<String> = vec![];
+    let mut inside = false;
+    let mut found = false;
+    let (mut old, mut new) = (0u32, 0u32);
+    for line in diff.lines() {
+        if rows.len() >= count {
+            break;
+        }
+        if let Some(header) = line.strip_prefix("diff --git ") {
+            inside = header.rsplit_once(" b/").is_some_and(|(_, b)| b == path)
+                || header
+                    .split_once(" b/")
+                    .is_some_and(|(a, _)| a.trim_start_matches("a/") == path);
+            if found {
+                rows.push(String::new());
+            }
+            continue;
+        }
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            let mut numbers = hunk.split(' ').take(2).map(|part| {
+                part[1..]
+                    .split(',')
+                    .next()
+                    .and_then(|start| start.parse::<u32>().ok())
+                    .unwrap_or(1)
+            });
+            old = numbers.next().unwrap_or(1);
+            new = numbers.next().unwrap_or(1);
+            if found {
+                rows.push(String::new());
+            }
+            continue;
+        }
+        let (mark, text) = line.split_at(line.len().min(1));
+        if !matches!(mark, " " | "-" | "+") || line.starts_with("--- ") || line.starts_with("+++ ")
+        {
+            continue;
+        }
+        let number = match (mark, side) {
+            (" " | "-", Side::Old) => Some(old),
+            (" " | "+", Side::New) => Some(new),
+            _ => None,
+        };
+        found = found || (inside && number == Some(start));
+        if found {
+            rows.push(text.to_string());
+        }
+        match mark {
+            " " => {
+                old += 1;
+                new += 1;
+            }
+            "-" => old += 1,
+            _ => new += 1,
+        }
+    }
+    rows
+}
+
 /// The code on `start..=end` of `lines`, a line each, as a note keeps it.
 pub fn code_at(lines: &[(u32, String)], start: u32, end: u32) -> String {
     lines
@@ -438,7 +501,7 @@ pub fn find(code: &str, near: Option<Lines>, side: Side, lines: &[(u32, String)]
 mod tests {
     use super::{
         Ink, Lines, Note, Side, answer, code_at, commented, find, forge_body, lines_link,
-        lines_linked, lines_of, link, linked, place, review, shown,
+        lines_linked, lines_of, link, linked, place, review, rows_from, shown,
     };
 
     const DIFF: &str = "diff --git a/src/pool.rs b/src/pool.rs
@@ -459,6 +522,18 @@ diff --git a/README.md b/README.md
  # Pool
 +More.
 ";
+
+    #[test]
+    fn the_rows_under_some_lines_run_on_into_the_next_file() {
+        assert_eq!(
+            rows_from(DIFF, "src/pool.rs", Side::New, 4, 5),
+            ["    workers: Vec<Worker>,", "}", "", "", "# Pool"]
+        );
+        assert_eq!(
+            rows_from(DIFF, "src/pool.rs", Side::Old, 1, 2),
+            ["use std::thread;", "use tokio::task::JoinSet;"]
+        );
+    }
 
     fn note(code: &str, start: u32, end: u32) -> Note {
         Note {

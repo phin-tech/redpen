@@ -845,6 +845,12 @@ impl MainView {
                 "changes.show-tour" => {
                     return changes.update(cx, |changes, cx| changes.toggle_layer(Layer::Tour, cx));
                 }
+                "changes.files" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_files(cx));
+                }
+                "changes.description" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_description(cx));
+                }
                 "changes.show-all" => {
                     return changes.update(cx, |changes, cx| changes.show_all_layers(cx));
                 }
@@ -2080,7 +2086,8 @@ impl Render for MainView {
                     // Clicks stop here, so one on the sheet doesn't open the row under it.
                     .occlude()
                     .p_4()
-                    .bg(cx.theme().background.opacity(0.6))
+                    // Opaque: rows showing through the margin round the sheet were only clutter.
+                    .bg(cx.theme().background)
                     .child(self.preview_pane(&item, true, cx))
             });
         let theme = cx.theme();
@@ -2112,10 +2119,11 @@ impl Render for MainView {
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(TitleBar::new().child(if examples {
-                t!("Red Pen: Made-Up Pull Requests").into_owned()
-            } else {
-                "Red Pen".to_string()
+            // With the changes open, which pull request they're of, so their heading needn't say.
+            .child(TitleBar::new().child(match (&self.changes, examples) {
+                (Some(changes), _) => changes.read(cx).name().to_string(),
+                (None, true) => t!("Red Pen: Made-Up Pull Requests").into_owned(),
+                (None, false) => "Red Pen".to_string(),
             }))
             .when(examples, |this| {
                 this.child(
@@ -2133,13 +2141,17 @@ impl Render for MainView {
                         ),
                 )
             })
-            .child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .child(self.filter.clone())
-                    .tour_target("filter"),
-            )
+            // The filter narrows the lists, so while the changes or the sheet cover them it would do nothing.
+            .when(self.changes.is_none() && !self.full, |this| {
+                this.child(
+                    div()
+                        .debug_selector(|| "filter".into())
+                        .px_3()
+                        .pt_2()
+                        .child(self.filter.clone())
+                        .tour_target("filter"),
+                )
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -2236,7 +2248,7 @@ impl Render for MainView {
                                 // Clicks stop here, so one on the diff doesn't open the row under it.
                                 .occlude()
                                 .p_4()
-                                .bg(cx.theme().background.opacity(0.6))
+                                .bg(cx.theme().background)
                                 .child(changes),
                         )
                     })
@@ -2637,6 +2649,18 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("sheet").is_none());
         assert!(!view.read_with(cx, |view, _| view.in_preview));
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_is_hidden_while_a_pull_covers_the_lists_it_narrows(cx: &mut TestAppContext) {
+        let (_view, cx) = showing_three(cx);
+        assert!(cx.debug_bounds("filter").is_some());
+        cx.simulate_keystrokes("f");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_none());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_some());
     }
 
     #[gpui_kit::test]

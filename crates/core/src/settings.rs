@@ -72,6 +72,35 @@ impl Appearance {
     }
 }
 
+/// How notes, the forge's comments, House notes and the tour's stops are shown on a diff.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cards {
+    /// Each a block under its lines, pushing the code below it down.
+    Blocks,
+    /// Each a card floating beside its lines, leaving the code where it is, even where the card covers some.
+    Floating,
+    /// Floating where there's room beside the code for the card, and a block where there isn't, so no code is covered.
+    #[default]
+    FloatingWithRoom,
+}
+
+impl Cards {
+    /// Every choice, in the order the Settings window lists them.
+    pub const ALL: [Cards; 3] = [Cards::Blocks, Cards::Floating, Cards::FloatingWithRoom];
+
+    /// What the two settings this one replaced chose, read from a settings file that has them and not this: either one
+    /// set away from its old default says which way someone leaned, and otherwise there's the new default.
+    fn from_before(table: &toml::Table) -> Cards {
+        let on = |key: &str| table.get(key).and_then(toml::Value::as_bool) == Some(true);
+        match (on("notes_floating"), on("tour_card_pinned")) {
+            (true, false) => Cards::Floating,
+            (false, true) => Cards::Blocks,
+            _ => Cards::default(),
+        }
+    }
+}
+
 /// The ACP agent the Agent panel runs when the agent is one, from the ACP registry: its id there, and how to run it, as
 /// it was made ready.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,12 +139,9 @@ pub struct Settings {
     pub group_by_repo: bool,
     /// Notes on a diff are ruled off with a wavy line, as an editor underlines; off, with a straight one.
     pub wavy_notes: bool,
-    /// The tour's card is pinned under its stop's lines in the diff, where it moves with the code and pushes it apart;
-    /// off, it floats beside them, following them as the diff scrolls without moving the code.
-    pub tour_card_pinned: bool,
-    /// Notes, the forge's comments and House notes show as a marker in the gutter, the one you've moved to floating
-    /// beside its lines, which leaves the code where it is; off, each is a block under its lines.
-    pub notes_floating: bool,
+    /// Notes, the forge's comments, House notes and the tour's stops on a diff: blocks under their lines, or cards
+    /// floating beside them. Floating, each mark is a marker in the gutter and only the one moved to is a card.
+    pub cards: Cards,
     /// The coding agent of your own that the Agent panel talks to.
     pub agent: AgentKind,
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
@@ -144,8 +170,7 @@ impl Default for Settings {
             beta_updates: crate::VERSION.contains("-beta"),
             group_by_repo: false,
             wavy_notes: true,
-            tour_card_pinned: false,
-            notes_floating: false,
+            cards: Cards::default(),
             agent: AgentKind::default(),
             excluded: vec![],
             acp: None,
@@ -235,10 +260,18 @@ impl Settings {
 
     /// The settings in `path`, or the defaults if there's no file there or it doesn't parse.
     pub fn load(path: &Path) -> Settings {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default()
+        let Some(text) = fs::read_to_string(path).ok() else {
+            return Settings::default();
+        };
+        let Ok(mut settings) = toml::from_str::<Settings>(&text) else {
+            return Settings::default();
+        };
+        if let Ok(table) = text.parse::<toml::Table>()
+            && !table.contains_key("cards")
+        {
+            settings.cards = Cards::from_before(&table);
+        }
+        settings
     }
 
     /// Writes the settings to `path`, making its folder if need be. Settings the file has that this version doesn't
@@ -279,7 +312,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        AcpAgent, AcpChoice, AgentKind, Appearance, Chosen, Excluded, SavedSearch, Settings,
+        AcpAgent, AcpChoice, AgentKind, Appearance, Cards, Chosen, Excluded, SavedSearch, Settings,
         TEXT_SCALES, step_text_scale,
     };
     use std::fs;
@@ -363,8 +396,7 @@ mod tests {
             beta_updates: true,
             group_by_repo: true,
             wavy_notes: false,
-            tour_card_pinned: true,
-            notes_floating: true,
+            cards: Cards::Blocks,
             agent: AgentKind::Acp,
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
@@ -399,8 +431,7 @@ mod tests {
             beta_updates: false,
             group_by_repo: false,
             wavy_notes: true,
-            tour_card_pinned: false,
-            notes_floating: false,
+            cards: Cards::FloatingWithRoom,
             agent: AgentKind::Claude,
             excluded: vec![],
             acp: None,
@@ -421,8 +452,7 @@ mod tests {
         beta_updates = false
         group_by_repo = false
         wavy_notes = true
-        tour_card_pinned = false
-        notes_floating = false
+        cards = "floating-with-room"
         agent = "claude"
         excluded = []
 
@@ -430,6 +460,44 @@ mod tests {
         name = "Platform"
         query = "repo:acme/api repo:acme/web"
         "#);
+    }
+
+    #[test]
+    fn the_two_settings_cards_replaced_carry_over_a_choice_made_in_them() {
+        let read = |name: &str, text: &str| {
+            let path = scratch(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            Settings::load(&path).cards
+        };
+        assert_eq!(
+            read(
+                "floating-before",
+                "notes_floating = true\ntour_card_pinned = false\n"
+            ),
+            Cards::Floating
+        );
+        assert_eq!(
+            read(
+                "pinned-before",
+                "notes_floating = false\ntour_card_pinned = true\n"
+            ),
+            Cards::Blocks
+        );
+        assert_eq!(
+            read(
+                "defaults-before",
+                "notes_floating = false\ntour_card_pinned = false\n"
+            ),
+            Cards::FloatingWithRoom
+        );
+        assert_eq!(
+            read(
+                "chosen-since",
+                "notes_floating = true\ncards = \"blocks\"\n"
+            ),
+            Cards::Blocks
+        );
     }
 
     #[test]

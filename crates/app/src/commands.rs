@@ -34,6 +34,8 @@ pub const COMMANDS: &[&str] = &[
     "changes.ask",
     "changes.cancel-note",
     "changes.delete-note",
+    "changes.description",
+    "changes.files",
     "changes.ink",
     "changes.post-review",
     "changes.next-note",

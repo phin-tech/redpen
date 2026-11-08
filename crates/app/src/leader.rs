@@ -52,6 +52,26 @@ pub fn tree() -> Binding {
                 ),
             ),
             (
+                'c',
+                group(
+                    "changes",
+                    vec![
+                        ('c', action("show the changes", "queue.changes")),
+                        ('d', action("description", "changes.description")),
+                        ('f', action("changed files", "changes.files")),
+                        ('t', action("tour, or its next stop", "changes.tour")),
+                        ('b', action("back a stop", "changes.tour-back")),
+                        ('e', action("put the tour away", "changes.tour-end")),
+                        ('s', action("only what's new", "changes.since")),
+                        ('v', action("side by side or one column", "changes.split")),
+                        ('n', action("next note", "changes.next-note")),
+                        ('p', action("previous note", "changes.previous-note")),
+                        ('a', action("ask the agent", "changes.ask")),
+                        ('w', action("write your review…", "changes.review")),
+                    ],
+                ),
+            ),
+            (
                 'x',
                 group(
                     "exclude repository",
@@ -161,6 +181,26 @@ pub fn tree() -> Binding {
 #[cfg(test)]
 mod tests {
     use crate::commands::COMMANDS;
+
+    #[test]
+    fn every_button_over_the_changes_has_a_leader_key_too() {
+        // The heading's buttons, the Show menu's kinds and the tour offer's.
+        let buttons = [
+            "changes.description",
+            "changes.show-notes",
+            "changes.show-forge",
+            "changes.show-house",
+            "changes.show-tour",
+            "changes.show-all",
+            "changes.tour",
+            "changes.tour-end",
+            "changes.review",
+        ];
+        let names = super::tree().action_names();
+        for button in buttons {
+            assert!(names.iter().any(|name| name == button), "{button}");
+        }
+    }
 
     #[test]
     fn every_leader_action_is_a_command() {

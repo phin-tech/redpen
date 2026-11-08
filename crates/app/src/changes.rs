@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::base::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffFileStatus, DiffGutterMarker,
@@ -15,6 +16,7 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -25,11 +27,11 @@ use gpui_kit::*;
 use redpen_core::house::{self, HouseNote};
 use redpen_core::local::Checkout;
 use redpen_core::notes::{
-    Ink, Lines, NewNote, Note, Side, code_at, commented, find, lines_of, place, review,
+    self, Ink, Lines, NewNote, Note, Side, code_at, commented, find, lines_of, place, review,
 };
 use redpen_core::rounds;
 use redpen_core::tours::{self, Tour};
-use redpen_core::{Comment, CommentKind, Pull, Verdict};
+use redpen_core::{Cards, Comment, CommentKind, Pull, Verdict};
 use rust_i18n::t;
 
 use typecase::tour::TourTargetExt as _;
@@ -317,6 +319,8 @@ pub struct ChangesView {
     said: Option<String>,
     /// Posting a review, which isn't done twice at once.
     posting: bool,
+    /// The pull request's description shown under the heading, to read what it says it does beside what it does.
+    describing: bool,
     /// The head commit when the changes were last looked at, if there have been new commits since.
     since: Option<String>,
     /// Showing only what's changed since then.
@@ -424,6 +428,7 @@ impl ChangesView {
                 .into_owned()
             }),
             posting: false,
+            describing: false,
             since,
             only_since: false,
             whole: None,
@@ -469,6 +474,31 @@ impl ChangesView {
         let shown = self.layers.of(layer);
         *shown = !*shown;
         cx.notify();
+    }
+
+    /// `owner/repo#number`, or the repository and branch, for the title bar.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Puts the changed files' list away, leaving the diff the whole width, or brings it back.
+    pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        let hidden = crate::restore::files_hidden(cx);
+        crate::restore::set_files_hidden(!hidden, cx);
+        cx.notify();
+    }
+
+    /// Shows or hides the pull request's description. Local Changes have none.
+    pub fn toggle_description(&mut self, cx: &mut Context<Self>) {
+        if self.subject.pull().is_some() {
+            self.describing = !self.describing;
+            cx.notify();
+        }
+    }
+
+    /// The description's first line that says something, for the heading while the description is hidden.
+    fn description_gist(&self) -> Option<String> {
+        gist(&self.subject.pull()?.body)
     }
 
     /// Shows every kind again.
@@ -736,9 +766,9 @@ impl ChangesView {
             .small()
             .when(hidden > 0, |button| button.primary())
             .label(if hidden == 0 {
-                t!("Show").into_owned()
+                t!("On the Diff").into_owned()
             } else {
-                t!("Show (%{count} hidden)", count = hidden).into_owned()
+                t!("On the Diff (%{count} hidden)", count = hidden).into_owned()
             })
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 let item = |label: String, shown: bool, layer: Layer| {
@@ -786,8 +816,8 @@ impl ChangesView {
             path,
             &card.stop.code,
             lines,
-            380.,
-            self.rem * 27.,
+            STOP_TALL,
+            self.rem * STOP_WIDE,
             px(0.),
             cx,
         )?;
@@ -909,22 +939,38 @@ impl ChangesView {
         let start = at(lines.start).filter(|start| {
             start.top() < viewport.bottom() && start.top() > viewport.top() - px(1.)
         })?;
-        // How far right the lines' code runs, by their longest line, from the diff's left edge, past the numbers.
-        let chars = code
-            .lines()
-            .map(|line| line.replace('\t', "    ").chars().count())
-            .max()
-            .unwrap_or(0);
-        let text_right = viewport.left() + rem * 9. + rem * 0.46 * chars as f32 + px(12.);
-        let room = viewport.right() - edge - shift - text_right;
-        let narrowest = (rem * 20.).min(full);
-        let (width, under) = if chars == 0 || room >= full {
-            (full, false)
-        } else if room >= narrowest {
-            (room, false)
-        } else {
-            (full, true)
+        // How far right code runs, by its longest line, from the diff's left edge, past the numbers.
+        let widest = |code: &str| {
+            code.lines()
+                .map(|line| line.replace('\t', "    ").chars().count())
+                .max()
+                .unwrap_or(0)
         };
+        let room_beside = |chars: usize| {
+            let text_right = viewport.left() + rem * 9. + rem * 0.46 * chars as f32 + px(12.);
+            viewport.right() - edge - shift - text_right
+        };
+        let narrowest = (rem * 20.).min(full);
+        // Level with the first line, the card hangs down over the lines after them too, so it keeps right of those
+        // as well if it can, and of the lines' own code if not.
+        let below = self.diff.as_deref().map_or(String::new(), |diff| {
+            let rows = (tall / f32::from(rem * 1.7)).ceil() as usize;
+            notes::rows_from(diff, path, lines.side, lines.start, rows).join("\n")
+        });
+        let chars = widest(code);
+        let (width, under) = [widest(&below).max(chars), chars]
+            .into_iter()
+            .map(room_beside)
+            .find_map(|room| {
+                if chars == 0 || room >= full {
+                    Some((full, false))
+                } else if room >= narrowest {
+                    Some((room, false))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or((full, true));
         // Level with the first line, since a line's row has any notes under it in it, which would put the card below
         // them, away from the lines; or, if the code is too long for any width, under its last line.
         let top = if under {
@@ -950,26 +996,27 @@ impl ChangesView {
         marks: &Rc<HashMap<ElementId, Mark>>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !crate::settings::current(cx).notes_floating {
-            return None;
-        }
         let id = self.current.as_ref()?;
         let mark = marks.get(id)?;
         let (path, lines) = (mark.path().to_string(), mark.lines()?);
-        // The tour's card is about 27 rems wide, on the right.
-        let shift =
-            if self.tour_anchor().is_some() && !crate::settings::current(cx).tour_card_pinned {
-                self.rem * 27. + px(12.)
-            } else {
-                px(0.)
-            };
+        if self.mark_dropped(id, &path, lines, cx) {
+            return None;
+        }
+        let shift = self.mark_shift(cx);
         let code = match mark {
             Mark::Note(shown) => shown.root.code.clone(),
             Mark::House(note, _) => note.code.clone(),
             Mark::Comments(_) => String::new(),
         };
-        let (corner, at, width) =
-            self.card_place(&path, &code, lines, 300., self.rem * 36., shift, cx)?;
+        let (corner, at, width) = self.card_place(
+            &path,
+            &code,
+            lines,
+            MARK_TALL,
+            self.rem * MARK_WIDE,
+            shift,
+            cx,
+        )?;
         let at = point(at.x + self.mark_offset.x, at.y + self.mark_offset.y);
         let grip = self.grip(Floating::Mark, cx);
         let (view, forge) = (cx.entity().downgrade(), self.subject.pull().is_some());
@@ -1028,7 +1075,82 @@ impl ChangesView {
 
     /// Whether a note's floating card is open, which Escape puts away before it closes the changes.
     pub fn card_open(&self, cx: &App) -> bool {
-        crate::settings::current(cx).notes_floating && self.current.is_some()
+        crate::settings::current(cx).cards != Cards::Blocks && self.current.is_some()
+    }
+
+    /// Whether a card on `lines` of `path` goes under them in the diff rather than floating: always with Blocks, never
+    /// with Floating, and where there's room, when beside the code it would hang over there isn't room for one
+    /// `width` wide, narrowed down to a point, `shift` in from the right. `tall` is about how tall it is. It doesn't
+    /// hang on where the diff is scrolled to, only on its width, so a card doesn't go back and forth while scrolling.
+    fn drops_in(
+        &self,
+        path: &str,
+        lines: Lines,
+        tall: f32,
+        width: Pixels,
+        shift: Pixels,
+        cx: &App,
+    ) -> bool {
+        match crate::settings::current(cx).cards {
+            Cards::Blocks => return true,
+            Cards::Floating => return false,
+            Cards::FloatingWithRoom => {}
+        }
+        let viewport = self.state.read(cx).viewport_bounds();
+        // Not laid out yet: floating, as it most often is, so it doesn't jump in a moment.
+        let Some(diff) = self
+            .diff
+            .as_deref()
+            .filter(|_| viewport.size.width > px(0.))
+        else {
+            return false;
+        };
+        let rem = self.rem;
+        let rows = (tall / f32::from(rem * 1.7)).ceil() as usize;
+        let chars = notes::rows_from(diff, path, lines.side, lines.start, rows)
+            .iter()
+            .map(|row| row.replace('\t', "    ").chars().count())
+            .max()
+            .unwrap_or(0);
+        let text_right = rem * 9. + rem * 0.46 * chars as f32 + px(12.);
+        let room = viewport.size.width - px(16.) - shift - text_right;
+        room < (rem * 20.).min(width)
+    }
+
+    /// Whether the tour's stop goes under its lines in the diff rather than floating beside them.
+    fn stop_dropped(&self, cx: &App) -> bool {
+        match self.tour_anchor() {
+            Some((path, Some(lines))) => {
+                self.drops_in(&path, lines, STOP_TALL, self.rem * STOP_WIDE, px(0.), cx)
+            }
+            Some((_, None)) => crate::settings::current(cx).cards == Cards::Blocks,
+            None => false,
+        }
+    }
+
+    /// How far in from the right a note's card keeps, to leave the tour's floating card room.
+    fn mark_shift(&self, cx: &App) -> Pixels {
+        if self.tour_anchor().is_some() && !self.stop_dropped(cx) {
+            self.rem * STOP_WIDE + px(12.)
+        } else {
+            px(0.)
+        }
+    }
+
+    /// Whether the note or comment `id`, on `lines` of `path`, goes under its lines rather than being a marker in the
+    /// gutter. Only the one moved to is ever a card, so only it can need to.
+    fn mark_dropped(&self, id: &ElementId, path: &str, lines: Lines, cx: &App) -> bool {
+        let cards = crate::settings::current(cx).cards;
+        cards == Cards::Blocks
+            || (self.current.as_ref() == Some(id)
+                && self.drops_in(
+                    path,
+                    lines,
+                    MARK_TALL,
+                    self.rem * MARK_WIDE,
+                    self.mark_shift(cx),
+                    cx,
+                ))
     }
 
     /// Puts the floating card away.
@@ -1061,13 +1183,12 @@ impl ChangesView {
         })
     }
 
-    /// The card over the diff: the tour on offer, or the stop it's at.
-    fn tour_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let TourView { tour, at, shown } = self.tour.as_ref()?;
-        if !shown || !self.layers.tour {
+    /// The tour on offer, before it's started: a strip under the heading, so it's seen without hiding any lines.
+    fn tour_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tour = self.tour.as_ref()?;
+        if !tour.shown || tour.at.is_some() || !self.layers.tour {
             return None;
         }
-        let total = tour.stops.len();
         let button =
             |name: &'static str, label: String, detail: String, key: Option<&'static str>| Hinted {
                 button: Button::new(name).outline().xsmall().label(label.clone()),
@@ -1076,35 +1197,63 @@ impl ChangesView {
                 detail,
                 key,
             };
+        let start = button(
+            "tour-start",
+            t!("Start").into_owned(),
+            t!("Scrolls to the first stop, and shows what to notice there.").into_owned(),
+            Some("t"),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.tour_next(cx)));
+        let dismiss = button(
+            "tour-dismiss",
+            t!("Not now").into_owned(),
+            t!("Puts the tour away. The Tour button brings it back.").into_owned(),
+            Some("escape"),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx)));
         let theme = cx.theme();
-        let shown = |at: Option<usize>| match at {
-            Some(stop) => t!("Stop %{n} of %{total}", n = stop + 1, total = total).into_owned(),
-            None => t!("%{total} stops", total = total).into_owned(),
-        };
-        let head = h_flex()
-            .gap_2()
-            .text_sm()
-            .child(
-                div()
-                    .font_semibold()
-                    .text_color(theme.primary)
-                    .child(t!("TOUR").into_owned()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(tour.title.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(theme.muted_foreground)
-                    .child(shown(*at)),
-            );
-        // The stop's own content has its own head, so the card's is for the offer.
+        Some(
+            h_flex()
+                .id("tour-offer")
+                .debug_selector(|| "tour-offer".into())
+                .px_4()
+                .py_2()
+                .gap_3()
+                .text_sm()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(t!("TOUR").into_owned()),
+                )
+                .child(
+                    div().flex_1().min_w_0().truncate().child(
+                        t!(
+                            "%{agent} made a tour of this change in %{total} stops: %{title}.",
+                            agent = tour.tour.by.clone(),
+                            title = tour.tour.title.clone(),
+                            total = tour.tour.stops.len()
+                        )
+                        .into_owned(),
+                    ),
+                )
+                .child(h_flex().flex_none().gap_2().child(start).child(dismiss))
+                .into_any_element(),
+        )
+    }
+
+    /// The card over the diff at the stop the tour is at.
+    fn tour_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let TourView { at, shown, .. } = self.tour.as_ref()?;
+        if !shown || !self.layers.tour {
+            return None;
+        }
+        let theme = cx.theme();
         let card = v_flex()
             .id("tour-card")
             .occlude()
@@ -1122,44 +1271,11 @@ impl ChangesView {
             .text_color(theme.popover_foreground)
             .shadow_lg();
         let card = match at {
-            None => card
-                .child(head)
-                .child(
-                    div().text_sm().child(
-                        t!(
-                            "%{agent} made a tour of this change, to walk you through it.",
-                            agent = tour.by.clone()
-                        )
-                        .into_owned(),
-                    ),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            button(
-                                "tour-start",
-                                t!("Start").into_owned(),
-                                t!("Scrolls to the first stop, and shows what to notice there.")
-                                    .into_owned(),
-                                Some("t"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.tour_next(cx))),
-                        )
-                        .child(
-                            button(
-                                "tour-dismiss",
-                                t!("Not now").into_owned(),
-                                t!("Puts the tour away. The Tour button brings it back.")
-                                    .into_owned(),
-                                Some("escape"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx))),
-                        ),
-                ),
+            // The offer is a strip under the heading (`tour_offer`), where it covers none of the diff.
+            None => return None,
             Some(_) => {
                 let stop_card = self.stop_card()?;
-                let pinned = crate::settings::current(cx).tour_card_pinned;
+                let pinned = self.stop_dropped(cx);
                 match self.tour_anchor() {
                     // Pinned under its lines in the diff, where it scrolls with the code.
                     Some(_) if pinned => return None,
@@ -1392,7 +1508,9 @@ impl ChangesView {
         let theme = cx.theme();
         // Floating, a mark with lines gets a marker in the gutter and its block floats when it's the current one, so
         // it has no row under its lines. One on a whole file has no line to float beside, and keeps its row.
-        let floating = crate::settings::current(cx).notes_floating;
+        let floating = |id: &ElementId, path: &str, lines: Option<Lines>| {
+            lines.is_some_and(|lines| !self.mark_dropped(id, path, lines, cx))
+        };
         let (mut annotations, mut decorations, mut shown, mut elsewhere) =
             (vec![], vec![], HashMap::new(), 0);
         for root in self.notes.iter().filter(|note| {
@@ -1439,7 +1557,7 @@ impl ChangesView {
                 }
                 None => DiffAnnotation::file(id.clone(), root.path.clone()),
             };
-            if !(floating && now.is_some()) {
+            if !floating(&id, &root.path, now) {
                 annotations.push(annotation);
             }
             shown.insert(
@@ -1486,7 +1604,7 @@ impl ChangesView {
                 decorations
                     .push(DiffDecoration::new(range).with_background(theme.info.opacity(0.07)));
             }
-            if !(floating && lines.is_some()) {
+            if !floating(&id, &note.path, lines) {
                 annotations.push(match lines {
                     Some(lines) => DiffAnnotation::line(
                         id.clone(),
@@ -1508,7 +1626,7 @@ impl ChangesView {
         };
         for (index, said) in commented.into_iter().enumerate() {
             let id = ElementId::from(SharedString::from(format!("forge-{index}")));
-            if !(floating && said.lines.is_some()) {
+            if !floating(&id, &said.path, said.lines) {
                 annotations.push(match said.lines {
                     Some(lines) => DiffAnnotation::line(
                         id.clone(),
@@ -1527,7 +1645,7 @@ impl ChangesView {
         if let Some((path, now)) = self.tour_anchor() {
             let id = ElementId::from("tour-stop");
             // Pinned, the card is a row under the lines; floating, it's laid over the diff and the lines are only tinted.
-            let pinned = crate::settings::current(cx).tour_card_pinned;
+            let pinned = self.stop_dropped(cx);
             match now {
                 Some(lines) => {
                     if pinned {
@@ -3293,6 +3411,38 @@ fn forge_thread(
         .into_any_element()
 }
 
+/// The first line of a description that says something. Headings ("## Summary"), a template's comments and rules
+/// don't, and quote and list marks are left off.
+fn gist(body: &str) -> Option<String> {
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && !line.starts_with("<!--"))
+        .map(|line| line.trim_start_matches(['>', '-', '*', ' ']).trim())
+        .find(|line| !line.is_empty() && !line.chars().all(|c| "-*_=".contains(c)))
+        .map(str::to_string)
+}
+
+/// About how tall, in points, and how wide, in rems, the tour's card and a note's card are, to find room for them.
+const STOP_TALL: f32 = 380.;
+const STOP_WIDE: f32 = 27.;
+const MARK_TALL: f32 = 300.;
+const MARK_WIDE: f32 = 36.;
+
+/// The changed files' list's own width, and how narrow and wide dragging it goes, in rems.
+const FILES_WIDTH: f32 = 18.;
+const FILES_NARROWEST: f32 = 10.;
+const FILES_WIDEST: f32 = 40.;
+
+/// What dragging the file list's edge carries, drawn as nothing.
+#[derive(Clone)]
+struct ResizeFiles;
+
+impl Render for ResizeFiles {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 fn mode(split: bool) -> DiffMode {
     if split {
         DiffMode::Split
@@ -3312,9 +3462,9 @@ impl Render for ChangesView {
         let adding = view.clone();
         let composer = self.composer(cx);
         let tour_card = self.tour_card(cx);
+        let tour_offer = self.tour_offer(cx);
         let mark_card = self.mark_card(&shown, cx);
         let stop_card = self.stop_card().map(Rc::new);
-        let floating = crate::settings::current(cx).notes_floating;
         // A numbered badge in the gutter on the stop's first line, where the eye goes along the lines' tint.
         let markers: Vec<DiffGutterMarker> = self
             .tour_anchor()
@@ -3329,8 +3479,11 @@ impl Render for ChangesView {
             })
             .into_iter()
             // Floating, each note or comment on lines is a marker on the first of them, which opens it.
-            .chain(shown.iter().filter(|_| floating).filter_map(|(id, mark)| {
+            .chain(shown.iter().filter_map(|(id, mark)| {
                 let lines = mark.lines()?;
+                if self.mark_dropped(id, mark.path(), lines, cx) {
+                    return None;
+                }
                 Some(DiffGutterMarker::new(
                     id.clone(),
                     DiffLinePosition::new(
@@ -3349,7 +3502,55 @@ impl Render for ChangesView {
         let tour_button = self.tour_button_element(cx);
         let show_menu = self.show_menu(cx);
         let forge = self.subject.pull().is_some();
+        let description_button = forge.then(|| Hinted {
+            button: Button::new("description")
+                .small()
+                // Selected while open, so the one filled button is still Review.
+                .selected(self.describing)
+                .label(t!("Description").into_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_description(cx))),
+            id: ElementId::from("description-hint"),
+            title: t!("Description").into_owned(),
+            detail: t!("Shows or hides what the pull request says it does.").into_owned(),
+            key: Some("i"),
+        });
+        let gist = (!self.describing)
+            .then(|| self.description_gist())
+            .flatten();
+        let files_hidden = crate::restore::files_hidden(cx);
+        let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
         let theme = cx.theme();
+        // The description over the diff, kept short enough to leave the diff most of the room, and scrolled if longer.
+        let description = self.subject.pull().filter(|_| self.describing).map(|pull| {
+            let body = pull.body.trim();
+            div()
+                .id("description")
+                .debug_selector(|| "description".into())
+                .max_h(rems(16.))
+                .overflow_y_scroll()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(if body.is_empty() {
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("No description.").into_owned())
+                        .into_any_element()
+                } else {
+                    div()
+                        .max_w(rems(46.))
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("{} description", pull.key())),
+                                body.to_string(),
+                            )
+                            .line_height(relative(crate::view::READING_LINE))
+                            .selectable(true),
+                        )
+                        .into_any_element()
+                })
+        });
         let heading = v_flex()
             .px_4()
             .py_3()
@@ -3367,48 +3568,54 @@ impl Render for ChangesView {
                             .font_semibold()
                             .child(self.subject.title()),
                     )
+                    .children(description_button)
                     .child(show_menu)
                     .children(tour_button)
                     .child(
-                        div().tour_target("review").child(Button::new("review")
-                            .small()
-                            .label(match (forge, self.promoted().len()) {
-                                (true, 0) => t!("Review…").into_owned(),
-                                (true, count) => t!("Review (%{count})…", count = count).into_owned(),
-                                (false, 0) => t!("Send to Agent…").into_owned(),
-                                (false, count) => {
-                                    t!("Send to Agent (%{count})…", count = count).into_owned()
-                                }
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.review(window, cx)))),
+                        div().tour_target("review").child(
+                            Button::new("review")
+                                .small()
+                                // What finishes the job, so the one filled button in the heading.
+                                .primary()
+                                .label(match (forge, self.promoted().len()) {
+                                    (true, 0) => t!("Review…").into_owned(),
+                                    (true, count) => {
+                                        t!("Review (%{count})…", count = count).into_owned()
+                                    }
+                                    (false, 0) => t!("Send to Agent…").into_owned(),
+                                    (false, count) => {
+                                        t!("Send to Agent (%{count})…", count = count).into_owned()
+                                    }
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.review(window, cx)),
+                                ),
+                        ),
                     ),
             )
+            // While the description's hidden, its first line, which says what it's meant to do. Where it is goes in
+            // the title bar. The keys are in Keys (⌘/) and the menus, so they needn't take room here.
             .child(
-                div()
+                h_flex()
+                    .gap_1()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(if forge {
-                        t!(
-                            "%{pull} · j and k move between changes, J and K between files, ] and [ between notes, n notes the selected lines, r replies, e resolves, p promotes to your review, ⌘Return writes it, Escape closes",
-                            pull = self.name.clone()
-                        )
-                    } else {
-                        t!(
-                            "%{pull} · j and k move between changes, J and K between files, ] and [ between notes, n notes the selected lines, r replies, e resolves, p promotes to the next round, ⌘Return sends it to the agent, ⌘R reads the changes again, Escape closes",
-                            pull = self.name.clone()
-                        )
-                    }
-                    .into_owned()),
+                    .when_some(gist, |line, gist| {
+                        line.child(div().flex_1().min_w_0().truncate().child(gist))
+                    }),
             )
             .when_some(self.said.clone(), |heading, said| {
                 heading.child(div().text_sm().text_color(theme.primary).child(said))
             })
             .when(elsewhere > 0, |heading| {
                 heading.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("%{count} notes are on files this diff no longer shows.", count = elsewhere).into_owned()),
+                    div().text_sm().text_color(theme.muted_foreground).child(
+                        t!(
+                            "%{count} notes are on files this diff no longer shows.",
+                            count = elsewhere
+                        )
+                        .into_owned(),
+                    ),
                 )
             });
         let body = match &self.showing {
@@ -3441,9 +3648,7 @@ impl Render for ChangesView {
                 let list = v_flex()
                     .id("changed-files")
                     .tour_target("changed-files")
-                    .w(rems(18.))
-                    .flex_none()
-                    .h_full()
+                    .size_full()
                     .overflow_y_scroll()
                     .border_r_1()
                     .border_color(theme.border)
@@ -3525,7 +3730,46 @@ impl Render for ChangesView {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(list)
+                    // Dragging the list's edge sets its width, in rems so it keeps up with the text size.
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<ResizeFiles>, _, cx| {
+                            let from = f32::from(event.bounds.left());
+                            let rems =
+                                (f32::from(event.event.position.x) - from) / f32::from(this.rem);
+                            crate::restore::set_files_width(
+                                Some(rems.clamp(FILES_NARROWEST, FILES_WIDEST)),
+                                cx,
+                            );
+                            cx.notify();
+                        }),
+                    )
+                    .when(!files_hidden, |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .flex_none()
+                                .w(rems(files_width))
+                                .child(list)
+                                .child(
+                                    resize_handle::<ResizeFiles, ResizeFiles>(
+                                        "files-edge",
+                                        Axis::Horizontal,
+                                    )
+                                    .inside(HandleEdge::Trailing)
+                                    .on_drag(ResizeFiles, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                                    // A double click gives the list back its own width.
+                                    .on_click(
+                                        |event: &ClickEvent, _, cx| {
+                                            if event.click_count() == 2 {
+                                                crate::restore::set_files_width(None, cx);
+                                                cx.refresh_windows();
+                                            }
+                                        },
+                                    ),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -3658,6 +3902,24 @@ impl Render for ChangesView {
             .bg(theme.background)
             .overflow_hidden()
             .child(heading)
+            .children(tour_offer)
+            .children(description)
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gist;
+
+    #[test]
+    fn the_heading_shows_the_first_line_of_the_description_that_says_something() {
+        let body = "<!-- Say what this changes -->\n\n## Summary\n\nMoves the pool onto tokio.\n";
+        assert_eq!(gist(body).as_deref(), Some("Moves the pool onto tokio."));
+        assert_eq!(
+            gist("---\n\n> Moves the pool.").as_deref(),
+            Some("Moves the pool.")
+        );
+        assert_eq!(gist("  \n<!-- nothing -->\n"), None);
     }
 }
