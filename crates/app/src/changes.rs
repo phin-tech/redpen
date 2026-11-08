@@ -17,6 +17,7 @@ use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -299,6 +300,10 @@ pub struct ChangesView {
     layers: Layers,
     /// What's been said at the tour's stops, by you and the agent.
     tour_thread: Vec<tours::Said>,
+    /// Where the tour's thread is scrolled to, kept so a new answer can be scrolled to.
+    tour_thread_scroll: ScrollHandle,
+    /// Where what the tour says at a stop is scrolled to.
+    tour_body_scroll: ScrollHandle,
     /// The box in the tour's card to ask about a stop in, made when there's a tour.
     tour_input: Option<TourInput>,
     /// How far each floating card has been dragged from where it would be beside its lines, so it can be moved out of
@@ -413,6 +418,8 @@ impl ChangesView {
             revealing_lines: None,
             layers: Layers::ALL,
             tour_thread: vec![],
+            tour_thread_scroll: ScrollHandle::new(),
+            tour_body_scroll: ScrollHandle::new(),
             tour_input: None,
             tour_offset: Point::default(),
             mark_offset: Point::default(),
@@ -461,10 +468,15 @@ impl ChangesView {
             }
             (_, None) => self.tour = None,
         }
-        self.tour_thread = match &self.tour {
+        let thread = match &self.tour {
             Some(tour) => queue.tour_thread(tour.tour.id, cx),
             None => vec![],
         };
+        // Something new said, a question or the agent's answer, is scrolled to, so it isn't left below the fold.
+        if thread.len() > self.tour_thread.len() {
+            self.tour_thread_scroll.scroll_to_bottom();
+        }
+        self.tour_thread = thread;
         self.read = changed;
         cx.notify();
     }
@@ -754,6 +766,8 @@ impl ChangesView {
                 .cloned()
                 .collect(),
             input: self.tour_input.as_ref().map(|input| input.state.clone()),
+            scroll: self.tour_thread_scroll.clone(),
+            body_scroll: self.tour_body_scroll.clone(),
         })
     }
 
@@ -838,8 +852,13 @@ impl ChangesView {
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .shadow_lg()
+            .relative()
             .child(grip)
-            .child(stop_content(card, &cx.entity().downgrade(), cx));
+            .child(stop_content(card, false, &cx.entity().downgrade(), cx))
+            .child(scroll_catcher(vec![
+                card.body_scroll.clone(),
+                card.scroll.clone(),
+            ]));
         Some(
             deferred(
                 anchored()
@@ -1284,7 +1303,12 @@ impl ChangesView {
                         return self.anchored_stop(&stop_card, &path, lines, cx);
                     }
                     // With no lines to follow, in the corner.
-                    _ => card.child(stop_content(&stop_card, &cx.entity().downgrade(), cx)),
+                    _ => card.child(stop_content(
+                        &stop_card,
+                        false,
+                        &cx.entity().downgrade(),
+                        cx,
+                    )),
                 }
             }
         };
@@ -2778,8 +2802,50 @@ fn note_body(words: TextView, ink: Hsla, card: bool, cx: &App) -> Div {
     note_words(div(), ink, !card, cx).child(words)
 }
 
+/// The tour's words, set as Settings says notes' are, and upright, as a card is. A step smaller than a note's, as the
+/// card's been, with Smaller and Larger a step either way.
+fn tour_words(cx: &App) -> Div {
+    let words = note_words(div(), cx.theme().primary, false, cx);
+    match crate::settings::current(cx).note_size {
+        NoteSize::Smaller => words.text_xs(),
+        NoteSize::Same => words.text_sm(),
+        NoteSize::Larger => words.text_base(),
+    }
+}
+
 /// The serif notes can be set in, which every Mac has.
 pub const SERIF: &str = "Georgia";
+
+/// Laid over a card floating above the diff, to take a scroll over it. GPUI hands a scroll to the diff's list under
+/// the card, not to the card, so this takes it first, in the capture phase: it scrolls whichever of `areas` is under
+/// the pointer, and stops it there so the diff stays put.
+fn scroll_catcher(areas: Vec<ScrollHandle>) -> impl IntoElement {
+    canvas(
+        |bounds, _, _| bounds,
+        move |_, bounds, window, _| {
+            let areas = areas.clone();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(px(20.));
+                if let Some(area) = areas
+                    .iter()
+                    .find(|area| area.bounds().contains(&event.position))
+                {
+                    let (offset, most) = (area.offset(), area.max_offset());
+                    area.set_offset(point(offset.x, (offset.y + delta.y).clamp(-most.y, px(0.))));
+                }
+                cx.stop_propagation();
+                window.refresh();
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
 
 /// What the tour's card says at a stop.
 struct StopCard {
@@ -2795,11 +2861,17 @@ struct StopCard {
     thread: Vec<tours::Said>,
     /// The box to ask in, if there's an agent to ask.
     input: Option<Entity<TextareaState>>,
+    /// Where the thread is scrolled to.
+    scroll: ScrollHandle,
+    /// Where what's said at the stop is scrolled to.
+    body_scroll: ScrollHandle,
 }
 
 /// The tour's card at a stop: which, its title and lines, what to notice, and the buttons. It goes pinned under the
 /// stop's lines, or floating over the diff if they can't be found.
-fn stop_content(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Div {
+/// What the tour says at a stop, and the thread under it. Floating over the diff, the two are kept short and scroll;
+/// a row in the diff (`in_diff`) is as tall as they are, since a scroll there is the diff's.
+fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, cx: &App) -> Div {
     let theme = cx.theme();
     let (first, last) = (card.number == 1, card.number == card.total);
     let act = |go: fn(&mut ChangesView, &mut Context<ChangesView>)| {
@@ -2860,24 +2932,38 @@ fn stop_content(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Di
         .child(
             div()
                 .id("tour-body")
-                .max_h(rems(12.))
-                .overflow_y_scroll()
-                .text_sm()
+                .relative()
+                .when(!in_diff, |body| {
+                    body.max_h(rems(12.))
+                        .track_scroll(&card.body_scroll)
+                        .overflow_y_scroll()
+                        .vertical_scrollbar(&card.body_scroll)
+                })
                 .child(
-                    TextView::markdown(
-                        SharedString::from(format!("tour {} stop {}", card.id, card.number)),
-                        card.stop.body.clone(),
-                    )
-                    .selectable(true),
+                    tour_words(cx).child(
+                        TextView::markdown(
+                            SharedString::from(format!("tour {} stop {}", card.id, card.number)),
+                            card.stop.body.clone(),
+                        )
+                        .selectable(true),
+                    ),
                 ),
         )
         .when(!card.thread.is_empty(), |column| {
             column.child(
+                // A scrollbar, so a long answer is seen to go on rather than looking cut off.
                 v_flex()
                     .id("tour-thread")
+                    .relative()
                     .gap_2()
-                    .max_h(rems(10.))
-                    .overflow_y_scroll()
+                    .when(!in_diff, |thread| {
+                        thread
+                            .pr_3()
+                            .max_h(rems(16.))
+                            .track_scroll(&card.scroll)
+                            .overflow_y_scroll()
+                            .vertical_scrollbar(&card.scroll)
+                    })
                     .children(card.thread.iter().map(|said| {
                         v_flex()
                             .pl_3()
@@ -2893,7 +2979,7 @@ fn stop_content(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Di
                                     .text_color(theme.muted_foreground)
                                     .child(said.by.clone()),
                             )
-                            .child(div().text_sm().child(
+                            .child(tour_words(cx).child(
                                 TextView::markdown(
                                     SharedString::from(format!("tour said {}", said.id)),
                                     said.body.clone(),
@@ -2966,7 +3052,7 @@ fn stop_content(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Di
 /// The tour's card under its stop's lines, ringed in the tour's colour so it's plain which is the tour's.
 fn pinned_stop(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    stop_content(card, view, cx)
+    stop_content(card, true, view, cx)
         .mx_3()
         .my_2()
         .p_4()

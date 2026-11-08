@@ -800,13 +800,14 @@ impl Queue {
                 self.data(cx, "tour not kept", |database| {
                     let id = database.set_tour(&pull.key(), &tour)?;
                     // A question asked at the second stop, and its answer, as they'd be kept.
-                    database.add_tour_said(id, 1, "you", "Does dropping the pool wait for its tasks?")?;
                     database.add_tour_said(
                         id,
                         1,
-                        "Claude Code",
-                        "No. Dropping a `JoinSet` aborts its tasks without waiting. To wait, call `join_next` until it's empty first.",
+                        "you",
+                        "Does dropping the pool wait for its tasks?",
                     )?;
+                    // Long enough to run past a floating card's thread, which then scrolls.
+                    database.add_tour_said(id, 1, "Claude Code", SAMPLE_ANSWER)?;
                     Ok(())
                 });
             }
@@ -1314,6 +1315,27 @@ mod sample {
         ]
     }
 }
+
+/// The agent's answer at the made-up tour's second stop: as long as a real one often is, so its thread has to scroll.
+const SAMPLE_ANSWER: &str = "**No.** Dropping a `JoinSet` aborts its tasks without waiting for them, so a job \
+that's half done when the pool goes away is cut off where it is.
+
+If the pool should finish what it started, give it a `shutdown` that waits:
+
+```rust
+pub async fn shutdown(mut self) {
+    drop(self.sender);
+    while self.workers.join_next().await.is_some() {}
+}
+```
+
+Dropping the sender first matters: each worker's `recv` then returns `None` once the queue is empty, so the loop \
+ends instead of waiting for jobs that will never come.
+
+Two things to check before relying on it:
+
+- A job that blocks the thread, rather than awaiting, holds a worker until it returns, so `shutdown` waits on it.
+- The leases taken by jobs that were aborted aren't given back until they run out, 30 seconds later.";
 
 #[cfg(test)]
 mod tests {
