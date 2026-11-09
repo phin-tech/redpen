@@ -328,7 +328,11 @@ impl MainView {
             cx.notify();
             return None;
         };
-        let panel = cx.new(|cx| AgentPanel::new(setup, window, cx));
+        let panel = cx.new(|cx| {
+            let mut panel = AgentPanel::new(setup, window, cx);
+            panel.offer_agents(true, cx);
+            panel
+        });
         let heard = cx.subscribe_in(
             &panel,
             window,
@@ -345,6 +349,8 @@ impl MainView {
                 AgentEvent::Resized(width) => restore::set_agent_width(*width, cx),
                 // It's docked, so it goes as it's hidden, and there's nothing to wait for.
                 AgentEvent::SlidOut => {}
+                // Chosen in the panel's header, kept as Settings keeps it.
+                AgentEvent::ChoseAgent(agent) => settings::set_agent(*agent, window, cx),
                 AgentEvent::Chose { agent, chosen } => {
                     settings::set_chosen(*agent, chosen.clone(), cx);
                 }
