@@ -6606,7 +6606,7 @@ dependencies = [
 
 [[package]]
 name = "redpen"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "futures",
@@ -6636,7 +6636,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-core"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "insta",
  "jiff",
@@ -6651,7 +6651,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "jiff",
@@ -6665,7 +6665,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-mcp"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "insta",
  "jiff",
@@ -8518,7 +8518,7 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "futures",
  "gpui-kit",
@@ -8530,7 +8530,7 @@ dependencies = [
 
 [[package]]
 name = "typecase-agent"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -8539,15 +8539,15 @@ dependencies = [
 
 [[package]]
 name = "typecase-dates"
-version = "0.19.0"
+version = "0.19.1"
 
 [[package]]
 name = "typecase-leader"
-version = "0.19.0"
+version = "0.19.1"
 
 [[package]]
 name = "typecase-query"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "typecase-dates",
 ]
