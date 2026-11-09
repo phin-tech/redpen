@@ -343,6 +343,8 @@ impl MainView {
                     },
                 },
                 AgentEvent::Resized(width) => restore::set_agent_width(*width, cx),
+                // It's docked, so it goes as it's hidden, and there's nothing to wait for.
+                AgentEvent::SlidOut => {}
                 AgentEvent::Chose { agent, chosen } => {
                     settings::set_chosen(*agent, chosen.clone(), cx);
                 }

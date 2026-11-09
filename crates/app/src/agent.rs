@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::App;
 use rust_i18n::t;
-use typecase::agent::{AgentSetup, Briefing, Server, Wording};
+use typecase::agent::{AgentSetup, Briefing, Place, Server, Wording};
 
 use crate::view::READING_LINE;
 use crate::{restore, settings};
@@ -56,5 +56,7 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
         },
         line_height: READING_LINE,
         width: restore::agent_width(cx),
+        // Docked on the right, as it's always been.
+        place: Place::default(),
     })
 }

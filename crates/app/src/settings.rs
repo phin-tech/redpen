@@ -450,6 +450,8 @@ pub struct SettingsView {
     repo: Entity<InputState>,
     follow_through: usize,
     hotkey: Entity<InputState>,
+    /// An ACP agent of your own, by its command line.
+    acp_command: Entity<InputState>,
     /// A repository to exclude for good, as typed.
     exclude: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
@@ -513,6 +515,14 @@ impl SettingsView {
         });
         let shortcut = current(cx).hotkey;
         let hotkey = cx.new(|cx| InputState::new(window, cx).default_value(shortcut));
+        let own = (current(cx).acp.as_ref())
+            .and_then(redpen_core::AcpChoice::own_command)
+            .unwrap_or_default();
+        let acp_command = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/bin/agent --acp")
+                .default_value(own)
+        });
         let mut inputs = vec![
             cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -543,6 +553,16 @@ impl SettingsView {
                         if !shortcut.is_empty() {
                             change(window, cx, |settings| settings.hotkey = shortcut);
                         }
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &acp_command,
+                window,
+                |this, state, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let line = state.read(cx).value().trim().to_string();
+                        this.own_acp(line, cx);
                     }
                 },
             ),
@@ -594,6 +614,7 @@ impl SettingsView {
             repo,
             follow_through: 0,
             hotkey,
+            acp_command,
             orgs: std::collections::HashMap::new(),
             exclude,
             acp_agents: None,
@@ -665,6 +686,26 @@ impl SettingsView {
         }));
     }
 
+    /// Keeps an ACP agent of your own, by the command line typed for it, or says why it can't.
+    fn own_acp(&mut self, line: String, cx: &mut Context<Self>) {
+        let own = current(cx)
+            .acp
+            .as_ref()
+            .and_then(redpen_core::AcpChoice::own_command);
+        if line.is_empty() || own.as_deref() == Some(line.as_str()) {
+            return;
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        match redpen_core::AcpChoice::command(&line, home.as_deref()) {
+            Ok(choice) => {
+                self.acp = Acp::Idle;
+                set_acp(choice, cx);
+            }
+            Err(why) => self.acp = Acp::Failed(why),
+        }
+        cx.notify();
+    }
+
     /// The ACP agent to choose, from the registry, and what's become of the one chosen.
     fn acp_choice(
         &mut self,
@@ -679,9 +720,9 @@ impl SettingsView {
             Some(Ok(agents)) => agents.clone(),
             _ => vec![],
         };
-        let label = settings
-            .acp
-            .as_ref()
+        // Your own command is named in its box, not here.
+        let label = (settings.acp.as_ref())
+            .filter(|choice| !choice.id.is_empty())
             .map(|choice| choice.agent.label.clone())
             .unwrap_or_else(|| t!("Choose an ACP agent…").into_owned());
         let about = match (&self.acp, &self.acp_agents) {
@@ -693,6 +734,9 @@ impl SettingsView {
                 agents.iter().find(|agent| agent.id == choice.id)
             }) {
                 Some(agent) => agent.description.clone(),
+                None if settings.acp.as_ref().is_some_and(|choice| choice.id.is_empty()) => {
+                    t!("Your own ACP agent, run by the command above.").into_owned()
+                }
                 None => t!(
                     "Any agent in the ACP registry, as editors such as Zed list them, installed the first time it's                      chosen."
                 )
@@ -725,6 +769,14 @@ impl SettingsView {
                         }
                         menu
                     }),
+            )
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().text_sm().text_color(muted).child(t!(
+                        "Or one of your own: a path, or a name on your PATH, then its arguments. Press Return to keep it."
+                    )))
+                    .child(div().w(rems(16.)).child(Input::new(&self.acp_command))),
             )
             .child(div().text_sm().text_color(muted).child(about))
     }

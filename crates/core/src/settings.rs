@@ -163,13 +163,99 @@ impl Cards {
     }
 }
 
-/// The ACP agent the Agent panel runs when the agent is one, from the ACP registry: its id there, and how to run it, as
-/// it was made ready.
+/// The ACP agent the Agent panel runs when the agent is one: from the ACP registry, with its id there, or a command of
+/// your own, with none. Either way, how to run it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpChoice {
-    /// As the registry has it: `codex-acp`, `opencode`.
+    /// As the registry has it: `codex-acp`, `opencode`. Empty for a command of your own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
     pub agent: AcpAgent,
+}
+
+impl AcpChoice {
+    /// An ACP agent run by a command line of your own, such as `~/bin/agent --acp` or `gemini --acp`: a path, or a
+    /// name found on the agent's `PATH`, then its arguments. Quotes keep a part with spaces whole.
+    pub fn command(line: &str, home: Option<&Path>) -> Result<AcpChoice, String> {
+        let mut words = split_words(line)?.into_iter();
+        let program = words.next().ok_or("No command was given.")?;
+        let program = match (program.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => std::path::PathBuf::from(&program),
+        };
+        if program.components().count() > 1 && !program.is_absolute() {
+            return Err("A path to an agent starts from / or ~.".to_string());
+        }
+        if program.is_absolute() && !program.is_file() {
+            return Err(format!("There's no file at {}.", program.display()));
+        }
+        let label = program
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        Ok(AcpChoice {
+            id: String::new(),
+            agent: AcpAgent {
+                label,
+                command: program.to_string_lossy().into_owned(),
+                args: words.collect(),
+                env: BTreeMap::new(),
+            },
+        })
+    }
+
+    /// The command line it runs, as [`AcpChoice::command`] reads one, if it's your own.
+    pub fn own_command(&self) -> Option<String> {
+        if !self.id.is_empty() {
+            return None;
+        }
+        let quoted = |word: &String| {
+            if word.is_empty() || word.contains(char::is_whitespace) {
+                format!("\"{word}\"")
+            } else {
+                word.clone()
+            }
+        };
+        let words: Vec<String> = std::iter::once(&self.agent.command)
+            .chain(&self.agent.args)
+            .map(quoted)
+            .collect();
+        Some(words.join(" "))
+    }
+}
+
+/// A command line's words, split at spaces outside quotes.
+fn split_words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            (None, c) => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("A quote isn't closed.".to_string());
+    }
+    if started {
+        words.push(word);
+    }
+    Ok(words)
 }
 
 /// A filter kept under a name, to jump back to: the name it's listed by, and the filter as the filter bar writes it,
@@ -412,6 +498,51 @@ mod tests {
                 env: BTreeMap::new(),
             },
         }
+    }
+
+    #[test]
+    fn an_acp_agent_can_be_a_command_of_your_own() {
+        let home = std::env::temp_dir().join(format!("redpen-acp-home-{}", std::process::id()));
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::write(home.join("bin/my agent"), "").unwrap();
+
+        let own = AcpChoice::command("~/bin/'my agent' --acp \"two words\"", Some(&home)).unwrap();
+        assert_eq!(
+            (own.id.as_str(), own.agent.label.as_str()),
+            ("", "my agent")
+        );
+        assert_eq!(
+            own.agent.command,
+            home.join("bin/my agent").to_string_lossy()
+        );
+        assert_eq!(own.agent.args, ["--acp", "two words"]);
+        let line = own.own_command().unwrap();
+        assert_eq!(
+            AcpChoice::command(&line, Some(&home)).unwrap(),
+            own,
+            "{line}"
+        );
+        assert_eq!(
+            AcpChoice::command("gemini --acp", None)
+                .unwrap()
+                .agent
+                .command,
+            "gemini"
+        );
+
+        assert!(AcpChoice::command("~/bin/gone", Some(&home)).is_err());
+        assert!(
+            AcpChoice::command("bin/agent", Some(&home)).is_err(),
+            "relative to what?"
+        );
+        assert!(AcpChoice::command("  ", Some(&home)).is_err());
+        assert!(AcpChoice::command("agent \"open", Some(&home)).is_err());
+
+        // Kept without an id, and read back as your own.
+        let text = toml::to_string(&own).unwrap();
+        assert!(!text.contains("id = "), "{text}");
+        assert_eq!(toml::from_str::<AcpChoice>(&text).unwrap(), own);
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
