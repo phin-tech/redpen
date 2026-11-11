@@ -357,6 +357,13 @@ impl MainView {
                 AgentEvent::Chose { agent, chosen } => {
                     settings::set_chosen(*agent, chosen.clone(), cx);
                 }
+                // One of the prompts, chosen from the panel's `/` menu, sent as the Ask menu sends it.
+                AgentEvent::Slash(name) => {
+                    let own = settings::current(cx).prompts;
+                    if let Some(prompt) = redpen_core::prompts::by_slash(name, &own) {
+                        this.ask_prompt(prompt.command, window, cx);
+                    }
+                }
             },
         );
         self.agent = Some((panel.clone(), heard));

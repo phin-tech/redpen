@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use gpui_kit::App;
 use rust_i18n::t;
-use typecase::agent::{AgentSetup, Briefing, Place, Server, Wording};
+use typecase::agent::{AgentSetup, Briefing, Place, Server, SlashCommand, Wording};
 
 use crate::view::READING_LINE;
 use crate::{restore, settings};
@@ -29,8 +29,8 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
         t!("Ask about this pull request…"),
         t!("All pull requests"),
         t!(
-            "Ask %{agent} about %{topic}, or send one of the prompts under Ask in the changes or Pull Request › Ask \
-             the Agent (Space q). Each pull request has a conversation of its own. Choose another agent in Settings."
+            "Ask %{agent} about %{topic}, or type / for one of the prompts, as /review. Each pull request has a \
+             conversation of its own. Choose another agent in Settings."
         ),
         t!("Ask %{agent} about any of your pull requests, or select one to talk about it alone."),
         t!("Answering… ⌘. stops"),
@@ -45,6 +45,20 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
     .command("redpen", binary)
     .acp(|cx| settings::current(cx).acp.map(|choice| choice.agent))
     .chosen(|cx, agent| settings::current(cx).chosen(agent))
+    // Red Pen's prompts and yours, as `/review` and the like, beside the panel's own and the agent's.
+    .commands(|cx| {
+        redpen_core::prompts::all(&settings::current(cx).prompts)
+            .iter()
+            .map(|prompt| {
+                let name = if prompt.command.starts_with("ask.own-") {
+                    prompt.name.clone()
+                } else {
+                    t!(prompt.name.as_str()).into_owned()
+                };
+                SlashCommand::new(redpen_core::prompts::slash(prompt), name)
+            })
+            .collect()
+    })
     .line_height(READING_LINE)
     .width(restore::agent_width(cx))
     // Docked on the right, as it's always been.

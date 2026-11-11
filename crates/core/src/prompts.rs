@@ -160,9 +160,34 @@ pub fn find(command: &str, own: &[OwnPrompt]) -> Option<Prompt> {
         .find(|prompt| prompt.command == command)
 }
 
+/// What a prompt is called in the Agent panel's `/` menu: Red Pen's by their Command (`review`), and yours by their
+/// name, in lowercase with a dash for each space (`check-the-migrations`).
+pub fn slash(prompt: &Prompt) -> String {
+    match prompt.command.strip_prefix("ask.") {
+        Some(name) if !name.starts_with("own-") => name.to_string(),
+        _ => prompt
+            .name
+            .split_whitespace()
+            .map(|word| {
+                word.chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '-')
+                    .collect::<String>()
+                    .to_lowercase()
+            })
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join("-"),
+    }
+}
+
+/// The prompt the `/` menu calls `name`.
+pub fn by_slash(name: &str, own: &[OwnPrompt]) -> Option<Prompt> {
+    all(own).into_iter().find(|prompt| slash(prompt) == name)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{About, OwnPrompt, all, find};
+    use super::{About, OwnPrompt, all, by_slash, find, slash};
 
     fn own(name: &str, about: About) -> OwnPrompt {
         OwnPrompt {
@@ -192,6 +217,22 @@ mod tests {
             .map(|prompt| (prompt.text, prompt.about)),
             Some(("Morning, please.".to_string(), About::Queue))
         );
+    }
+
+    #[test]
+    fn the_slash_menu_names_red_pens_prompts_by_their_command_and_yours_by_their_name() {
+        let mine = [own("Check the Migrations, please!", About::Pull)];
+        let names: Vec<String> = all(&mine).iter().map(slash).collect();
+        assert_eq!(names[0], "review");
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some("check-the-migrations-please")
+        );
+        assert_eq!(
+            by_slash("check-the-migrations-please", &mine).map(|prompt| prompt.command),
+            Some("ask.own-1")
+        );
+        assert_eq!(by_slash("nothing", &mine), None);
     }
 
     #[test]

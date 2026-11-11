@@ -45,7 +45,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - Prompts (`redpen_core::prompts`): messages to the agent kept under a name, Red Pen's own (`BUILT_IN`, written for its
   tools) and yours from `[[prompts]]` in the settings file (the first nine as `ask.own-1`…, ⌥⌘1…). Each is about the
   pull request you're looking at or the whole queue, and `view::ask_prompt` sends it at once in that conversation.
-  They're under Pull Request › Ask the Agent, Ask in the changes' heading, and `Space q`.
+  They're under Pull Request › Ask the Agent, Ask in the changes' heading, `Space q`, and the Agent panel's `/` menu
+  (`/review`, yours by name: `prompts::slash`).
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.
