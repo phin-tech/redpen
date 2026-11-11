@@ -19,7 +19,6 @@ use gpui_kit::component::{
     ActiveTheme, Disableable as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     switch::Switch,
     v_flex,
 };
@@ -30,9 +29,9 @@ use redpen_core::{
     TokenSource, repo_to_follow, step_text_scale,
 };
 use rust_i18n::t;
+use typecase::agent_settings::{AgentSettings, AgentSettingsEvent, AgentSettingsSetup};
 use typecase::font_picker::{self, FontPicker, FontPickerEvent, Preset};
 use typecase::settings::{Choice, SettingsFrame};
-use typecase_agent::registry::{self, Registry};
 
 use crate::cli::{self, Installed};
 use crate::login_item;
@@ -169,14 +168,21 @@ fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
 
 /// Changes the repositories excluded, saves them, and redraws every window: from the queue, with no window to hand.
 /// The caller makes the lists again.
-/// Where ACP agents from the registry are kept: Red Pen's caches, beside the folder the Agent panel works in.
-fn acp_folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/tech.phin.redpen/acp"))
-}
-
-/// The Agent panel's own `bin`, first on an agent's `PATH`, as the panel gives it.
-fn agent_bin() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/tech.phin.redpen/agent/bin"))
+/// The Agent settings, working where the Agent panel does and keeping the ACP registry and its agents in Red Pen's
+/// caches beside it.
+fn agent_settings_setup() -> AgentSettingsSetup {
+    let caches = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("Library/Caches/tech.phin.redpen");
+    AgentSettingsSetup::new(
+        caches.join("agent"),
+        caches.join("acp"),
+        |cx| current(cx).agent,
+        |cx| current(cx).acp,
+        |cx, agent| current(cx).chosen(agent),
+    )
+    .translated(|english| t!(english).into_owned())
 }
 
 /// Keeps the model and effort chosen for `agent` in the Agent panel.
@@ -450,8 +456,6 @@ pub struct SettingsView {
     repo: Entity<InputState>,
     follow_through: usize,
     hotkey: Entity<InputState>,
-    /// An ACP agent of your own, by its command line.
-    acp_command: Entity<InputState>,
     /// A repository to exclude for good, as typed.
     exclude: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
@@ -463,12 +467,10 @@ pub struct SettingsView {
     installed: (Installed, Installed),
     /// Installing one of them, which isn't done twice at once.
     installing: bool,
-    /// The ACP registry's agents that run here, once it's read, or why it couldn't be.
-    acp_agents: Option<Result<Vec<registry::Agent>, String>>,
-    /// Making an ACP agent ready, by its name, or why the last one couldn't be.
-    acp: Acp,
-    /// Reading the registry, or making an agent ready.
-    acp_task: Option<Task<()>>,
+    /// The Agent section's settings, which are Typecase's.
+    agent_settings: Entity<AgentSettings>,
+    /// The agent and ACP agent it was last drawn with, so it hears when the panel's header changes them.
+    agent_told: Option<(AgentKind, Option<AcpChoice>)>,
     _inputs: Vec<Subscription>,
 }
 
@@ -489,14 +491,6 @@ enum Tried {
     CommandLine,
 }
 
-/// Where making an ACP agent ready has got to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Acp {
-    Idle,
-    Preparing(String),
-    Failed(String),
-}
-
 impl SettingsView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -515,14 +509,6 @@ impl SettingsView {
         });
         let shortcut = current(cx).hotkey;
         let hotkey = cx.new(|cx| InputState::new(window, cx).default_value(shortcut));
-        let own = (current(cx).acp.as_ref())
-            .and_then(redpen_core::AcpChoice::own_command)
-            .unwrap_or_default();
-        let acp_command = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("~/bin/agent --acp")
-                .default_value(own)
-        });
         let mut inputs = vec![
             cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -556,16 +542,6 @@ impl SettingsView {
                     }
                 },
             ),
-            cx.subscribe_in(
-                &acp_command,
-                window,
-                |this, state, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let line = state.read(cx).value().trim().to_string();
-                        this.own_acp(line, cx);
-                    }
-                },
-            ),
         ];
         // Asked again when the window comes forward, as after allowing it in System Settings.
         inputs.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -596,7 +572,19 @@ impl SettingsView {
                 set_note_font(font, window, cx);
             },
         ));
-        let sections = sections(&cx.weak_entity(), cx);
+        let agent_settings = cx.new(|cx| AgentSettings::new(agent_settings_setup(), window, cx));
+        inputs.push(cx.subscribe_in(
+            &agent_settings,
+            window,
+            |_, _, event: &AgentSettingsEvent, window, cx| match event {
+                AgentSettingsEvent::ChoseAgent(agent) => set_agent(*agent, window, cx),
+                AgentSettingsEvent::ChoseAcp(choice) => set_acp(choice.clone(), cx),
+                AgentSettingsEvent::Chose { agent, chosen } => {
+                    set_chosen(*agent, chosen.clone(), cx);
+                }
+            },
+        ));
+        let sections = sections(&cx.weak_entity(), &agent_settings, cx);
         let frame = cx.new(|cx| SettingsFrame::new(sections, window, cx));
         Self {
             focus,
@@ -614,171 +602,12 @@ impl SettingsView {
             repo,
             follow_through: 0,
             hotkey,
-            acp_command,
             orgs: std::collections::HashMap::new(),
             exclude,
-            acp_agents: None,
-            acp: Acp::Idle,
-            acp_task: None,
+            agent_settings,
+            agent_told: None,
             _inputs: inputs,
         }
-    }
-
-    /// Reads the ACP registry off the main thread, kept an hour in Red Pen's caches, for the agents it offers.
-    fn read_registry(&mut self, cx: &mut Context<Self>) {
-        if self.acp_agents.is_some() || self.acp_task.is_some() {
-            return;
-        }
-        let Some(folder) = acp_folder() else {
-            self.acp_agents = Some(Err(t!("There's no home folder for it.").into_owned()));
-            return;
-        };
-        let read =
-            cx.background_spawn(async move { Registry::fetch(&folder.join("registry.json")) });
-        self.acp_task = Some(cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |this, cx| {
-                this.acp_task = None;
-                this.acp_agents = Some(
-                    read.map(|registry| registry.runnable().cloned().collect())
-                        .map_err(|error| error.to_string()),
-                );
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Makes `agent` ready off the main thread, installing it into Red Pen's caches if it must, then keeps it as the
-    /// ACP agent the Agent panel runs.
-    fn prepare_acp(&mut self, agent: registry::Agent, cx: &mut Context<Self>) {
-        let (Some(folder), Some(bin)) = (acp_folder(), agent_bin()) else {
-            return;
-        };
-        self.acp = Acp::Preparing(agent.name.clone());
-        let id = agent.id.clone();
-        let name = agent.name.clone();
-        let prepare = cx.background_spawn(async move {
-            let search = typecase_agent::path::search_path(&bin);
-            registry::prepare(&agent, &folder.join("agents"), &search)
-        });
-        self.acp_task = Some(cx.spawn(async move |this, cx| {
-            let prepared = prepare.await;
-            let _ = this.update(cx, |this, cx| {
-                this.acp_task = None;
-                match prepared {
-                    Ok(agent) => {
-                        this.acp = Acp::Idle;
-                        set_acp(AcpChoice { id, agent }, cx);
-                    }
-                    Err(error) => {
-                        this.acp = Acp::Failed(
-                            t!(
-                                "%{agent} couldn't be made ready: %{error}",
-                                agent = name,
-                                error = error.to_string()
-                            )
-                            .into_owned(),
-                        );
-                    }
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    /// Keeps an ACP agent of your own, by the command line typed for it, or says why it can't.
-    fn own_acp(&mut self, line: String, cx: &mut Context<Self>) {
-        let own = current(cx)
-            .acp
-            .as_ref()
-            .and_then(redpen_core::AcpChoice::own_command);
-        if line.is_empty() || own.as_deref() == Some(line.as_str()) {
-            return;
-        }
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        match redpen_core::AcpChoice::command(&line, home.as_deref()) {
-            Ok(choice) => {
-                self.acp = Acp::Idle;
-                set_acp(choice, cx);
-            }
-            Err(why) => self.acp = Acp::Failed(why),
-        }
-        cx.notify();
-    }
-
-    /// The ACP agent to choose, from the registry, and what's become of the one chosen.
-    fn acp_choice(
-        &mut self,
-        settings: &Settings,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        self.read_registry(cx);
-        let view = cx.entity();
-        let muted = cx.theme().muted_foreground;
-        let chosen = settings.acp.as_ref().map(|choice| choice.id.clone());
-        let agents = match &self.acp_agents {
-            Some(Ok(agents)) => agents.clone(),
-            _ => vec![],
-        };
-        // Your own command is named in its box, not here.
-        let label = (settings.acp.as_ref())
-            .filter(|choice| !choice.id.is_empty())
-            .map(|choice| choice.agent.label.clone())
-            .unwrap_or_else(|| t!("Choose an ACP agent…").into_owned());
-        let about = match (&self.acp, &self.acp_agents) {
-            (Acp::Preparing(name), _) => t!("Making %{agent} ready…", agent = name).into_owned(),
-            (Acp::Failed(why), _) => why.clone(),
-            (Acp::Idle, Some(Err(why))) => t!("The ACP registry couldn't be read: %{error}", error = why).into_owned(),
-            (Acp::Idle, None) => t!("Reading the ACP registry…").into_owned(),
-            (Acp::Idle, Some(Ok(_))) => match settings.acp.as_ref().and_then(|choice| {
-                agents.iter().find(|agent| agent.id == choice.id)
-            }) {
-                Some(agent) => agent.description.clone(),
-                None if settings.acp.as_ref().is_some_and(|choice| choice.id.is_empty()) => {
-                    t!("Your own ACP agent, run by the command above.").into_owned()
-                }
-                None => t!(
-                    "Any agent in the ACP registry, as editors such as Zed list them, installed the first time it's                      chosen."
-                )
-                .into_owned(),
-            },
-        };
-        let busy = matches!(self.acp, Acp::Preparing(_));
-        v_flex()
-            .gap_1()
-            // As wide as its label, not the section.
-            .items_start()
-            .child(
-                Button::new("acp-agent")
-                    .outline()
-                    .small()
-                    .label(label)
-                    .disabled(busy || agents.is_empty())
-                    .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                        menu = menu.scrollable(true).max_h(px(360.));
-                        for agent in &agents {
-                            let (view, agent) = (view.clone(), agent.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(agent.name.clone())
-                                    .checked(chosen.as_deref() == Some(agent.id.as_str()))
-                                    .on_click(move |_, _, cx| {
-                                        let agent = agent.clone();
-                                        view.update(cx, |this, cx| this.prepare_acp(agent, cx));
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(div().text_sm().text_color(muted).child(t!(
-                        "Or one of your own: a path, or a name on your PATH, then its arguments. Press Return to keep it."
-                    )))
-                    .child(div().w(rems(16.)).child(Input::new(&self.acp_command))),
-            )
-            .child(div().text_sm().text_color(muted).child(about))
     }
 
     /// Does `work`, installing the command or the skill, off the main thread, and says how it went.
@@ -1394,8 +1223,9 @@ fn prompts_section(
 ) -> AnyElement {
     let intro = div().text_sm().text_color(muted).child(
         t!(
-            "Red Pen's prompts are under Pull Request › Ask the Agent, under Ask in a pull request's changes, and \
-             behind Space q. Each is sent to the agent at once, in the pull request's conversation."
+            "Red Pen's prompts are under Pull Request › Ask the Agent, under Ask in a pull request's changes, \
+             behind Space q, and in the Agent panel's / menu. Each is sent to the agent at once, in the pull \
+             request's conversation."
         )
         .into_owned(),
     );
@@ -1572,17 +1402,26 @@ fn item(title: Cow<str>, field: SettingField<SharedString>) -> SettingItem {
 }
 
 /// Typecase's sections, one to each of Red Pen's, drawn from `view`.
-fn sections(view: &WeakEntity<SettingsView>, cx: &App) -> Vec<typecase::settings::Section> {
+fn sections(
+    view: &WeakEntity<SettingsView>,
+    agent: &Entity<AgentSettings>,
+    cx: &App,
+) -> Vec<typecase::settings::Section> {
     Section::ALL
         .into_iter()
         .map(|section| {
-            typecase::settings::Section::page(section.title(), page(section, view, cx))
+            typecase::settings::Section::page(section.title(), page(section, view, agent, cx))
                 .icon(section.icon())
         })
         .collect()
 }
 
-fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingPage {
+fn page(
+    section: Section,
+    view: &WeakEntity<SettingsView>,
+    agent: &Entity<AgentSettings>,
+    cx: &App,
+) -> SettingPage {
     let page = SettingPage::new(section.title());
     let s = section;
     match section {
@@ -1993,40 +1832,9 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
             ),
         Section::Agent => page
             .group(
-                SettingGroup::new().item(
-                    item(
-                        t!("Coding agent"),
-                        resets(
-                            SettingField::render(draw(view, s, |this, _, cx| {
-                                let settings = current(cx);
-                                let acp = (settings.agent == AgentKind::Acp)
-                                    .then(|| this.acp_choice(&settings, cx));
-                                v_flex()
-                                    .items_end()
-                                    .gap_2()
-                                    .child(
-                                        Choice::new(
-                                            "agent",
-                                            AgentKind::ALL.map(|kind| kind.label().to_string()),
-                                            AgentKind::ALL.iter().position(|kind| *kind == settings.agent),
-                                        )
-                                        .on_choose(|ix, window, cx| set_agent(AgentKind::ALL[ix], window, cx)),
-                                    )
-                                    .children(acp)
-                            })),
-                            |now, default| now.agent != default.agent,
-                            |window, cx| set_agent(Settings::default().agent, window, cx),
-                        ),
-                    )
-                    .description(
-                        t!(
-                            "The coding agent you already use, signed in as you are, talks about pull requests in \
-                             the Agent panel. It's kept to Red Pen's own tools."
-                        )
-                        .into_owned(),
-                    )
-                    .keywords(["agent", "acp", "claude", "codex", "pi", "registry"]),
-                ),
+                AgentSettings::items(agent, cx)
+                    .into_iter()
+                    .fold(SettingGroup::new(), SettingGroup::item),
             )
             .group(
                 SettingGroup::new().title(t!("Prompts").into_owned()).item(
@@ -2051,6 +1859,17 @@ fn page(section: Section, view: &WeakEntity<SettingsView>, cx: &App) -> SettingP
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Chosen elsewhere too, from the Agent panel's header, which the Agent settings hear of here.
+        let settings = current(cx);
+        let agent = Some((settings.agent, settings.acp));
+        if self.agent_told != agent {
+            let told = self.agent_told.is_some();
+            self.agent_told = agent;
+            if told {
+                self.agent_settings
+                    .update(cx, |agent_settings, cx| agent_settings.agent_changed(cx));
+            }
+        }
         let theme = cx.theme();
         v_flex()
             .size_full()

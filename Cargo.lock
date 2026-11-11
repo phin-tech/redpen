@@ -6630,7 +6630,6 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "typecase",
- "typecase-agent",
  "typecase-dates",
 ]
 
