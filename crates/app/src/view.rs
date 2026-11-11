@@ -2728,6 +2728,65 @@ mod tests {
         assert!(cx.debug_bounds("filter").is_some());
     }
 
+    /// A scroll of `dy` points with the pointer at the middle of the window, after a move there, as a trackpad sends.
+    fn scroll_in_the_middle(cx: &mut VisualTestContext, dy: f32) {
+        use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+        let at = point(px(450.), px(320.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_scroll_over_the_changes_or_the_sheet_leaves_the_lists_under_them_where_they_were(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            database::init(cx);
+            queue::init(cx);
+            let pulls = (1..=200)
+                .map(|number| Pull {
+                    number,
+                    title: format!("Pull {number}"),
+                    branch: format!("branch-{number}"),
+                    url: format!("https://github.com/phin-tech/redpen/pull/{number}"),
+                    ..asked(1)
+                })
+                .collect();
+            let queue = queue::get(cx).unwrap();
+            queue.update(cx, |queue, cx| queue.show(pulls, cx));
+        });
+        let (view, cx) = open(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(640.)),
+        );
+        let rows = |view: &Entity<MainView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.scroll.offset().y)
+        };
+        scroll_in_the_middle(cx, 200.);
+        assert!(
+            rows(&view, cx) < gpui_kit::px(-100.),
+            "the lists scroll by themselves"
+        );
+        cx.simulate_keystrokes("j");
+        for (open, close) in [("c", "escape"), ("f", "escape")] {
+            cx.simulate_keystrokes(open);
+            cx.run_until_parked();
+            let before = rows(&view, cx);
+            scroll_in_the_middle(cx, 200.);
+            assert_eq!(rows(&view, cx), before, "after {open}, the lists moved");
+            cx.simulate_keystrokes(close);
+            cx.run_until_parked();
+        }
+    }
+
     #[gpui_kit::test]
     fn what_changed_shows_until_you_read_it_and_move_on(cx: &mut TestAppContext) {
         cx.update(|cx| {
