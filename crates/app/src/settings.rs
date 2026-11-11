@@ -1526,11 +1526,7 @@ fn note_presets(cx: &App) -> Vec<Preset> {
                 NoteFont::Code => (t!("The code's font"), theme.mono_font_family.clone()),
                 _ => (t!("A serif"), crate::changes::SERIF.into()),
             };
-            Preset {
-                key: font.key().to_string().into(),
-                label: label.into_owned().into(),
-                face,
-            }
+            Preset::new(font.key().to_string(), label.into_owned(), face)
         })
         .collect()
 }

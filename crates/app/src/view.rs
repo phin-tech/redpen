@@ -139,6 +139,8 @@ pub struct MainView {
     queue: Option<Entity<Queue>>,
     /// The Agent panel, once it's been opened, and whether it shows.
     agent: Option<(Entity<AgentPanel>, Subscription)>,
+    /// The agent and ACP command the panel was last told of, so it hears when Settings or its header changes them.
+    agent_told: Option<(redpen_core::AgentKind, Option<redpen_core::AcpChoice>)>,
     pub show_agent: bool,
     /// The lists' share of the width beside the preview.
     lists_share: f32,
@@ -221,6 +223,7 @@ impl MainView {
             _queue: observed,
             queue,
             agent: None,
+            agent_told: None,
             show_agent: false,
             lists_share: restore::lists_share(cx).unwrap_or(LISTS_SHARE),
             changes: None,
@@ -2061,7 +2064,17 @@ impl Render for MainView {
             let looking_at = self
                 .selected_item(cx)
                 .map(|item| format!("{}#{}", item.pull.repo, item.pull.number));
-            panel.update(cx, |panel, _| panel.look_at(looking_at));
+            panel.update(cx, |panel, cx| panel.look_at(looking_at, cx));
+            // The panel no longer reads the agent as it draws, so it's told when the one in the settings changes.
+            let settings = settings::current(cx);
+            let agent = Some((settings.agent, settings.acp));
+            if self.agent_told != agent {
+                let told = self.agent_told.is_some();
+                self.agent_told = agent;
+                if told {
+                    panel.update(cx, |panel, cx| panel.agent_changed(cx));
+                }
+            }
         }
         let lists = self.lists(cx);
         let at = self.selected.as_ref().and(self.position(&lists));

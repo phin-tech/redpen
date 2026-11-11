@@ -49,15 +49,15 @@ fn typecase_settings(
     settings: &redpen_core::Settings,
     appearance: Appearance,
 ) -> typecase::theme::ThemeSettings {
-    typecase::theme::ThemeSettings {
-        appearance: match appearance {
+    typecase::theme::ThemeSettings::new(
+        match appearance {
             Appearance::System => typecase::theme::Appearance::System,
             Appearance::Light => typecase::theme::Appearance::Light,
             Appearance::Dark => typecase::theme::Appearance::Dark,
         },
-        light: settings.light_theme.clone().into(),
-        dark: settings.dark_theme.clone().into(),
-    }
+        settings.light_theme.clone(),
+        settings.dark_theme.clone(),
+    )
 }
 
 fn appearance_from(appearance: typecase::theme::Appearance) -> Appearance {

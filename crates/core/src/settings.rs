@@ -194,12 +194,7 @@ impl AcpChoice {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         Ok(AcpChoice {
             id: String::new(),
-            agent: AcpAgent {
-                label,
-                command: program.to_string_lossy().into_owned(),
-                args: words.collect(),
-                env: BTreeMap::new(),
-            },
+            agent: AcpAgent::new(label, program.to_string_lossy()).args(words),
         })
     }
 
@@ -491,12 +486,9 @@ mod tests {
     fn codex() -> AcpChoice {
         AcpChoice {
             id: "codex-acp".to_string(),
-            agent: AcpAgent {
-                label: "Codex".to_string(),
-                command: "node".to_string(),
-                args: vec!["/caches/acp/agents/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js".to_string()],
-                env: BTreeMap::new(),
-            },
+            agent: AcpAgent::new("Codex", "node").args([
+                "/caches/acp/agents/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js",
+            ]),
         }
     }
 
@@ -554,18 +546,9 @@ mod tests {
         };
         settings.set_chosen(
             AgentKind::Claude,
-            Chosen {
-                model: Some("opus".to_string()),
-                effort: None,
-            },
+            Chosen::new(Some("opus".to_string()), None),
         );
-        settings.set_chosen(
-            AgentKind::Pi,
-            Chosen {
-                model: None,
-                effort: Some("high".to_string()),
-            },
-        );
+        settings.set_chosen(AgentKind::Pi, Chosen::new(None, Some("high".to_string())));
         settings.set_chosen(AgentKind::Pig, Chosen::default());
         assert_eq!(
             settings.chosen(AgentKind::Claude).model.as_deref(),
@@ -617,10 +600,7 @@ mod tests {
             acp: Some(codex()),
             chosen: BTreeMap::from([(
                 "claude".to_string(),
-                Chosen {
-                    model: Some("opus".to_string()),
-                    effort: Some("high".to_string()),
-                },
+                Chosen::new(Some("opus".to_string()), Some("high".to_string())),
             )]),
             prompts: vec![],
             searches: vec![SavedSearch {
