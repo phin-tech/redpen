@@ -364,6 +364,16 @@ impl MainView {
                         this.ask_prompt(prompt.command, window, cx);
                     }
                 }
+                // Finished while another pull request was showing, so the window says which, until the next thing.
+                AgentEvent::Answered(topic) => {
+                    this.said = Some(match topic {
+                        Some(topic) => {
+                            t!("The agent answered about %{topic}.", topic = topic).into_owned()
+                        }
+                        None => t!("The agent answered about all your pull requests.").into_owned(),
+                    });
+                    cx.notify();
+                }
             },
         );
         self.agent = Some((panel.clone(), heard));
