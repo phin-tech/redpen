@@ -798,6 +798,16 @@ impl MainView {
     }
 
     /// Moves the selection to row `to`, kept within the rows.
+    /// A click on the `index`th row: it's selected, and shown as Return shows it. A click on the row already
+    /// selected puts the preview away again, as Return does; on another, the preview stays.
+    fn click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let again = self.position(&self.lists(cx)) == Some(index) && self.selected.is_some();
+        self.select(index as isize, cx);
+        if again || !self.preview {
+            self.run("queue.preview", window, cx);
+        }
+    }
+
     fn select(&mut self, to: isize, cx: &mut Context<Self>) {
         let lists = self.lists(cx);
         let count = lists.rows().count();
@@ -1785,10 +1795,18 @@ impl MainView {
     }
 
     /// One pull request in the lists, with `findings`, how many Findings on it are still open.
-    fn row(&self, item: &Item, selected: bool, findings: usize, cx: &App) -> AnyElement {
+    /// The row of `item`, the `index`th in the lists, which a click selects and opens as Return does.
+    fn row(
+        &self,
+        item: &Item,
+        index: usize,
+        selected: bool,
+        findings: usize,
+        view: WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
-        let url = pull.url.clone();
         // The checks on its head commit, as a line down the left: red failing, amber running, green passing.
         let checks = match pull.checks {
             Checks::Failing => theme.danger,
@@ -1817,7 +1835,9 @@ impl MainView {
                     .tour_target("selected")
             })
             .hover(|row| row.bg(theme.list_hover))
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.click_row(index, window, cx));
+            })
             .child(
                 div()
                     .debug_selector({
@@ -2147,7 +2167,14 @@ impl Render for MainView {
                     );
                 }
                 let findings = findings.get(&item.pull.key()).copied().unwrap_or(0);
-                children.push(self.row(item, at == Some(index), findings, cx));
+                children.push(self.row(
+                    item,
+                    index,
+                    at == Some(index),
+                    findings,
+                    cx.entity().downgrade(),
+                    cx,
+                ));
                 index += 1;
             }
         }
@@ -2342,7 +2369,6 @@ impl Render for MainView {
                                 .size_full()
                                 // Clicks stop here, so one on the diff doesn't open the row under it.
                                 .occlude()
-                                .p_4()
                                 .bg(cx.theme().background)
                                 .child(changes),
                         )
@@ -2771,6 +2797,43 @@ mod tests {
             ..ScrollEvent::default()
         });
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_pull_request_selects_and_previews_it_as_return_does(cx: &mut TestAppContext) {
+        let pulls: Vec<Pull> = (1..=3)
+            .map(|number| Pull {
+                number,
+                title: format!("Pull {number}"),
+                branch: format!("branch-{number}"),
+                url: format!("https://github.com/phin-tech/redpen/pull/{number}"),
+                ..asked(1)
+            })
+            .collect();
+        // Leaked, as the inspector's names are kept for good, which a test that ends at once can afford.
+        let second: &'static str = pulls[1].key().leak();
+        cx.update(|cx| {
+            database::init(cx);
+            queue::init(cx);
+            let queue = queue::get(cx).unwrap();
+            queue.update(cx, |queue, cx| queue.show(pulls, cx));
+        });
+        let (view, cx) = open(cx);
+        let click = |cx: &mut VisualTestContext| {
+            let row = cx.debug_bounds(second).expect("its row");
+            cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selected.as_deref(), Some(second));
+            assert!(view.preview, "shown, not opened in the browser");
+        });
+        click(cx);
+        assert!(
+            !view.read_with(cx, |view, _| view.preview),
+            "a click on it again puts it away, as Return does"
+        );
     }
 
     #[gpui_kit::test]
