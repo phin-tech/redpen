@@ -1,6 +1,7 @@
 //! Asks each Forge for the open pull requests that concern you, and turns its answer into `redpen_core::Pull`s. Every
 //! call blocks, so the app makes them off its main thread.
 
+mod checks;
 mod gitea;
 mod github;
 mod house;
@@ -12,6 +13,7 @@ use anyhow::Context as _;
 
 use redpen_core::{Account, Comment, Forge, Pull};
 
+pub use checks::{Check, checks, log as check_log, trimmed as trimmed_log};
 pub use github::viewer as github_viewer;
 pub use house::{house_notes, propose_house_note};
 
@@ -345,7 +347,7 @@ fn call_json(
 
 /// Asks `url` with `method`, and says its status and what it answered, whatever the status, since a refusal's own
 /// words say why and a missing file is an answer too.
-fn call(
+pub(crate) fn call(
     method: &str,
     url: &str,
     auth: &str,

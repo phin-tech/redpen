@@ -55,7 +55,9 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   request in its Repository Copy (`redpen_core::copies`: a shallow store per repository in
   `~/Library/Caches/tech.phin.redpen/repos`, fetched with the Account's token in git's environment, and a folder per
   pull request at its head, made under a lock and renamed into place, since the app and `redpen mcp` are separate
-  processes). Searching and walking are ripgrep's crates in the process (`redpen_core::tree`), not `rg`.
+  processes). Searching and walking are ripgrep's crates in the process (`redpen_core::tree`), not `rg`. `checks`
+  (`redpen checks`, `redpen_forges::checks`) asks the Forge for each check on the head and, for a GitHub Actions
+  job, its log, trimmed to the errors and the end; Forgejo and Gitea give statuses only.
 - Prompts (`redpen_core::prompts`): messages to the agent kept under a name, Red Pen's own (`BUILT_IN`, written for its
   tools) and yours from `[[prompts]]` in the settings file (the first nine as `ask.own-1`…, ⌥⌘1…). Each is about the
   pull request you're looking at or the whole queue, and `view::ask_prompt` sends it at once in that conversation.

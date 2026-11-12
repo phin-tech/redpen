@@ -11,10 +11,10 @@ pub fn prompt(command: &str) -> String {
          requests: what they change, what's been said on them, and what the user might do next. Keep answers short \
          and in Markdown.\n\n\
          Use only Red Pen's tools, and change no file. If you have Red Pen's MCP tools (review_queue, your_pulls, \
-         following, changed, pull_request, diff, search, files, read_file, notes, add_note, resolve_note, suggest_change, \
+         following, changed, pull_request, diff, search, files, read_file, checks, notes, add_note, resolve_note, suggest_change, \
          start_tour, tour_reply, draft_reply), use them. Otherwise run Red Pen's command, the only one you may run. \
-         Both answer from what Red Pen last fetched, except diff, which asks the forge, and search, files and \
-         read_file, which read the repository at the pull request's head:\n\
+         Both answer from what Red Pen last fetched, except diff and checks, which ask the forge, and search, files \
+         and read_file, which read the repository at the pull request's head:\n\
          - `{command} queue [filter]`: the pull requests waiting on the user's review.\n\
          - `{command} mine [filter]`: the user's own open pull requests.\n\
          - `{command} following [filter]`: others in repositories they follow.\n\
@@ -26,6 +26,8 @@ pub fn prompt(command: &str) -> String {
          a regular expression, as ripgrep reads it, in files whose path contains `path`.\n\
          - `{command} files owner/repo#123 [path]`: the repository's files at its head.\n\
          - `{command} read owner/repo#123 path[:start-end]`: one of them, changed or not, its lines numbered.\n\
+         - `{command} checks owner/repo#123 [name]`: its checks (CI) on the head commit; with a check's name, what \
+         it wrote and, for a GitHub Actions job, the end of its log.\n\
          - `{command} notes owner/repo#123`: the notes on its changes, with their ids and replies.\n\
          - `{command} note owner/repo#123 path:start-end wrong|consider|note|house text`: writes a note on those \
          lines, numbered as the diff numbers the new side.\n\
@@ -43,7 +45,9 @@ pub fn prompt(command: &str) -> String {
          change can't be judged from the diff alone, look at the rest of the repository at the pull request's head \
          with search, files and read_file: what calls the code that changed, where what it uses is defined, the \
          tests, the conventions nearby. Read only what you need, and say what you found in the conversation. It's \
-         Red Pen's own copy, for reading: change no file in it.\n\n\
+         Red Pen's own copy, for reading: change no file in it. When the user asks why CI is failing, or a check \
+         fails, ask checks for the pull request's checks, then for the failing one by name: its log says what \
+         broke, which you can then find in the diff or the repository.\n\n\
          Notes are how you mark up a pull request: the user sees them on the lines in Red Pen's diff, in ink. Use \
          wrong (red) only for a real problem, consider for an improvement, note (pencil) for an explanation, and \
          house (blue) for lasting knowledge about the code that would matter in any pull request touching it. A \

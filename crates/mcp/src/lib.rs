@@ -15,7 +15,7 @@ use redpen_core::house::HouseNote;
 use redpen_core::local::Checkout;
 use redpen_core::notes::{Ink, Lines, NewNote, Side, code_at, commented, lines_of};
 use redpen_core::{
-    Change, Comment, CommentKind, Item, Lists, Narrow, Pull, Section, Verdict, mark_said,
+    Account, Change, Comment, CommentKind, Item, Lists, Narrow, Pull, Section, Verdict, mark_said,
 };
 use serde_json::{Value, json};
 
@@ -352,6 +352,20 @@ fn tools() -> Value {
                 "required": ["pull", "path"],
             },
         },
+        {
+            "name": "checks",
+            "description": "A pull request's checks (CI) on its head commit, asked of the forge now, failing ones \
+                first. Use it when asked why CI is failing: with a check's name, it gives what that check wrote and, \
+                for a GitHub Actions job, its log, trimmed to the lines that look like errors and its end.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": "owner/name#number, or the pull request's address." },
+                    "name": { "type": "string", "description": "One check's name, or enough of it to tell it apart." },
+                },
+                "required": ["pull"],
+            },
+        },
     ])
 }
 
@@ -366,6 +380,7 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "search" => return search(database, arguments),
         "files" => return files(database, arguments),
         "read_file" => return read_file(database, arguments),
+        "checks" => return checks(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -520,11 +535,7 @@ fn tree(database: &Database, on: &On) -> Result<PathBuf, String> {
         On::Local(checkout) => Ok(checkout.root.clone()),
         On::Pull(item) => {
             let pull = &item.pull;
-            let accounts = database.accounts().map_err(|error| error.to_string())?;
-            let account = accounts
-                .iter()
-                .find(|account| account.id == pull.account)
-                .ok_or_else(|| format!("{}'s account is no longer signed in.", pull.repo))?;
+            let account = account_of(database, pull)?;
             let caches =
                 copies::folder().ok_or("There's no home folder to keep the repository in.")?;
             copies::at_head(
@@ -533,7 +544,7 @@ fn tree(database: &Database, on: &On) -> Result<PathBuf, String> {
                 &pull.repo,
                 pull.number,
                 &pull.head,
-                || redpen_forges::remote(account, &pull.repo),
+                || redpen_forges::remote(&account, &pull.repo),
             )
             .map(|head| head.folder)
             .map_err(|error| error.to_string())
@@ -639,6 +650,128 @@ fn numbered(text: &str, start: Option<u64>, end: Option<u64>) -> String {
         ));
     }
     said.trim_end().to_string()
+}
+
+/// The Account `pull` came through.
+fn account_of(database: &Database, pull: &Pull) -> Result<Account, String> {
+    database
+        .accounts()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|account| account.id == pull.account)
+        .ok_or_else(|| format!("{}'s account is no longer signed in.", pull.repo))
+}
+
+fn checks(database: &Database, arguments: &Value) -> Result<String, String> {
+    let item = find(database, arguments)?;
+    let account = account_of(database, &item.pull)?;
+    let checks =
+        redpen_forges::checks(&account, &item.pull).map_err(|error| format!("{error:#}"))?;
+    let Some(wanted) = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+    else {
+        return Ok(checks_said(&checks, &item.pull.head));
+    };
+    let check = check_named(&checks, wanted.trim())?;
+    let log = check.job.map(|_| {
+        if check.state == redpen_core::Checks::Pending {
+            return Err("it's still running, and its log is ready when it finishes".to_string());
+        }
+        redpen_forges::check_log(&account, &item.pull, check)
+            .map(|log| redpen_forges::trimmed_log(&log))
+            .map_err(|error| format!("{error:#}"))
+    });
+    Ok(check_said(check, log))
+}
+
+/// The check called `wanted`, or the only one whose name contains it, ignoring case.
+fn check_named<'a>(
+    checks: &'a [redpen_forges::Check],
+    wanted: &str,
+) -> Result<&'a redpen_forges::Check, String> {
+    let lower = wanted.to_lowercase();
+    if let Some(check) = checks
+        .iter()
+        .find(|check| check.name.to_lowercase() == lower)
+    {
+        return Ok(check);
+    }
+    let close: Vec<&redpen_forges::Check> = checks
+        .iter()
+        .filter(|check| check.name.to_lowercase().contains(&lower))
+        .collect();
+    match close.as_slice() {
+        [check] => Ok(check),
+        [] => Err(format!(
+            "No check is called {wanted}. Ask for the checks without a name to see them."
+        )),
+        several => Err(format!(
+            "Several checks match {wanted}: {}. Give the whole name.",
+            several
+                .iter()
+                .map(|check| check.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn state_word(state: redpen_core::Checks) -> &'static str {
+    match state {
+        redpen_core::Checks::Failing => "failing",
+        redpen_core::Checks::Pending => "pending",
+        redpen_core::Checks::Passing | redpen_core::Checks::None => "passing",
+    }
+}
+
+fn checks_said(checks: &[redpen_forges::Check], head: &str) -> String {
+    let head = redpen_forges::short(head);
+    if checks.is_empty() {
+        return format!("There are no checks on {head}.");
+    }
+    let mut text = format!("Checks on {head}:\n");
+    for check in checks {
+        text.push_str(&format!(
+            "- {} · {} ({})",
+            state_word(check.state),
+            check.name,
+            check.said
+        ));
+        if let Some(url) = &check.url {
+            text.push_str(&format!(" {url}"));
+        }
+        text.push('\n');
+    }
+    text.push_str(
+        "Ask for a check by name for what it wrote and, for a GitHub Actions job, the end of its log.",
+    );
+    text
+}
+
+/// One check: its state, what it wrote, and its log, or why there's none.
+fn check_said(check: &redpen_forges::Check, log: Option<Result<String, String>>) -> String {
+    let mut text = format!(
+        "{}: {} ({})",
+        check.name,
+        state_word(check.state),
+        check.said
+    );
+    if let Some(url) = &check.url {
+        text.push_str(&format!("\n{url}"));
+    }
+    if !check.output.is_empty() {
+        text.push_str(&format!("\n\n{}", check.output));
+    }
+    match log {
+        Some(Ok(log)) => text.push_str(&format!("\n\nLog:\n{log}")),
+        Some(Err(why)) => text.push_str(&format!("\n\nIts log couldn't be had: {why}")),
+        None => text.push_str(
+            "\n\nIt has no log the forge gives; what it wrote is above, and the rest is at its address.",
+        ),
+    }
+    text
 }
 
 /// The tools as commands, for an agent that can run a program but not reach an MCP server: `queue`, `mine`,
@@ -791,7 +924,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 21] = [
+pub const COMMANDS: [&str; 22] = [
     "queue",
     "mine",
     "following",
@@ -801,6 +934,7 @@ pub const COMMANDS: [&str; 21] = [
     "search",
     "files",
     "read",
+    "checks",
     "notes",
     "note",
     "suggest",
@@ -829,6 +963,9 @@ pub const USAGE: &str = "Usage: redpen <command>
   files owner/repo#123 [path]  the repository's files at its head, or those whose path contains path
   read owner/repo#123 path[:start[-end]]
                            a file of the repository at its head, its lines numbered
+  checks owner/repo#123 [name]
+                           its checks on the head commit, from the forge now; with a check's name, what it
+                           wrote and, for a GitHub Actions job, the end of its log
   notes owner/repo#123     the notes on its changes, and the repository's House notes
                            (here and in search, files, read, note and reply, a folder such as . names its
                            clone's Local Changes)
@@ -1771,8 +1908,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Polled, USAGE, answer, command, diff_said, numbered, poll, poll_command, serve, skill,
-        skill_command,
+        Polled, USAGE, answer, check_named, check_said, checks_said, command, diff_said, numbered,
+        poll, poll_command, serve, skill, skill_command,
     };
     use redpen_core::Verdict;
     use redpen_core::local::Checkout;
@@ -1926,7 +2063,8 @@ mod tests {
                 "diff",
                 "search",
                 "files",
-                "read_file"
+                "read_file",
+                "checks"
             ]
         );
     }
@@ -2391,6 +2529,59 @@ diff --git a/README.md b/README.md
             ),
             "../elsewhere is outside the repository"
         );
+    }
+
+    fn check(name: &str, state: Checks, said: &str, job: Option<u64>) -> redpen_forges::Check {
+        redpen_forges::Check {
+            name: name.to_string(),
+            state,
+            said: said.to_string(),
+            url: Some(format!("https://ci.example/{name}")),
+            output: String::new(),
+            job,
+        }
+    }
+
+    #[test]
+    fn checks_are_listed_with_their_state_and_one_is_given_with_its_log() {
+        let checks = [
+            check("test (ubuntu)", Checks::Failing, "failure", Some(11)),
+            check("test (macos)", Checks::Pending, "in_progress", Some(12)),
+            check("coverage", Checks::Passing, "neutral", None),
+        ];
+        insta::assert_snapshot!(checks_said(&checks, "0123456789abcdef"), @"
+        Checks on 0123456:
+        - failing · test (ubuntu) (failure) https://ci.example/test (ubuntu)
+        - pending · test (macos) (in_progress) https://ci.example/test (macos)
+        - passing · coverage (neutral) https://ci.example/coverage
+        Ask for a check by name for what it wrote and, for a GitHub Actions job, the end of its log.
+        ");
+        let failing = check_named(&checks, "UBUNTU").unwrap();
+        insta::assert_snapshot!(check_said(failing, Some(Ok("error: lease not found".to_string()))), @"
+        test (ubuntu): failing (failure)
+        https://ci.example/test (ubuntu)
+
+        Log:
+        error: lease not found
+        ");
+        assert_eq!(
+            check_named(&checks, "test").unwrap_err(),
+            "Several checks match test: test (ubuntu), test (macos). Give the whole name."
+        );
+        assert!(
+            check_named(&checks, "lint")
+                .unwrap_err()
+                .starts_with("No check is called lint.")
+        );
+        let refused = check_said(
+            failing,
+            Some(Err(
+                "the Account's token may not be allowed to read Actions".to_string(),
+            )),
+        );
+        assert!(refused.ends_with(
+            "Its log couldn't be had: the Account's token may not be allowed to read Actions"
+        ));
     }
 
     #[test]
