@@ -6,6 +6,7 @@ mod apps;
 mod changes;
 mod cli;
 mod commands;
+mod copies;
 mod crash;
 mod database;
 mod guides;

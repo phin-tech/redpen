@@ -866,6 +866,10 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             "files",
             json!({ "pull": words.get(1), "path": words.get(2) }),
         ),
+        Some("checks") => (
+            "checks",
+            json!({ "pull": words.get(1), "name": words.get(2) }),
+        ),
         Some("definitions") => (
             "definitions",
             json!({ "pull": words.get(1), "name": words.get(2), "path": words.get(3) }),
@@ -2481,6 +2485,12 @@ diff --git a/README.md b/README.md
         assert_eq!(
             command(&database, &words("unknown")),
             Err(USAGE.to_string())
+        );
+        // Asked of a pull request Red Pen doesn't track, so it's refused as the tool refuses, without asking a forge,
+        // and not with the usage, as a command that isn't one would be.
+        assert_eq!(
+            command(&database, &words("checks nobody/nothing#9")),
+            Err("Red Pen isn't tracking nobody/nothing#9.".to_string())
         );
     }
 

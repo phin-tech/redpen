@@ -2225,9 +2225,16 @@ impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The Agent panel shows the selected pull request's conversation, told as the window draws.
         if let Some((panel, _)) = &self.agent {
-            let looking_at = self
-                .selected_item(cx)
-                .map(|item| format!("{}#{}", item.pull.repo, item.pull.number));
+            let selected = self.selected_item(cx).map(|item| item.pull.clone());
+            // Its copy of the repository is made as it's looked at, for the agent to read by the time it's asked. Not
+            // for the made-up examples, nor in a frame capture, which fetch nothing.
+            if let Some(pull) = selected
+                .as_ref()
+                .filter(|_| !cfg!(feature = "screenshot") && !self.examples(cx))
+            {
+                crate::copies::prepare(pull, cx);
+            }
+            let looking_at = selected.map(|pull| format!("{}#{}", pull.repo, pull.number));
             panel.update(cx, |panel, cx| panel.look_at(looking_at, cx));
             // The panel no longer reads the agent as it draws, so it's told when the one in the settings changes.
             let settings = settings::current(cx);

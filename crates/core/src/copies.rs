@@ -75,6 +75,22 @@ pub fn folder() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Library/Caches/tech.phin.redpen/repos"))
 }
 
+/// Pull request `number`'s files at `head`, if they've been made already: found without fetching or waiting for the
+/// lock, so it can be asked as the app draws.
+pub fn made(caches: &Path, host: &str, repo: &str, number: u64, head: &str) -> Option<Head> {
+    let commit = commit_name(head)?;
+    let folder = caches
+        .join(safe(host).ok()?)
+        .join(repo_folder(repo).ok()?)
+        .join("heads")
+        .join(number.to_string())
+        .join(commit);
+    folder.is_dir().then(|| Head {
+        folder,
+        commit: commit.to_string(),
+    })
+}
+
 /// Pull request `number` of `repo` (`owner/name`) on `host`, as files at `head`, its head commit as Red Pen last saw
 /// it, in a copy under `caches`. Fetched from `remote` only if that commit isn't there yet. If the pull request has
 /// moved on since, the copy is at the commit the forge has now, as the diff the agent reads is.

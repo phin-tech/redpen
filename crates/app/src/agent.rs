@@ -50,6 +50,8 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
     .servers(crate::apps::servers)
     // Your other apps found on this Mac you haven't answered about, asked about at the top.
     .found(crate::apps::undecided)
+    // The pull request's Repository Copy, read with the agent's own tools beside Red Pen's, once it's made.
+    .reads(crate::copies::reads)
     // Red Pen's prompts and yours, as `/review` and the like, beside the panel's own and the agent's.
     .commands(|cx| {
         redpen_core::prompts::all(&settings::current(cx).prompts)
