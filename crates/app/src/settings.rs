@@ -183,6 +183,7 @@ fn agent_settings_setup() -> AgentSettingsSetup {
         |cx, agent| current(cx).chosen(agent),
     )
     .servers(|cx| current(cx).mcp.iter().map(McpServer::to_server).collect())
+    .apps(crate::apps::found, |cx| current(cx).apps)
     .translated(|english| t!(english).into_owned())
 }
 
@@ -195,6 +196,13 @@ pub fn set_chosen(agent: redpen_core::AgentKind, chosen: redpen_core::Chosen, cx
 /// hears of them.
 pub fn set_servers(servers: Vec<McpServer>, cx: &mut App) {
     edit_quietly(cx, |settings| settings.mcp = servers);
+    cx.refresh_windows();
+}
+
+/// Keeps which of your other apps the agent may use the tools of, and redraws every window, so the Agent panel hears
+/// of it.
+pub fn set_apps(apps: typecase_agent::discovery::Decisions, cx: &mut App) {
+    edit_quietly(cx, |settings| settings.apps = apps);
     cx.refresh_windows();
 }
 
@@ -593,6 +601,7 @@ impl SettingsView {
                 AgentSettingsEvent::ChoseServers(servers) => {
                     set_servers(servers.iter().map(McpServer::from_server).collect(), cx);
                 }
+                AgentSettingsEvent::ChoseApps(decisions) => set_apps(decisions.clone(), cx),
             },
         ));
         let sections = sections(&cx.weak_entity(), &agent_settings, cx);

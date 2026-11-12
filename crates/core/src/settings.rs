@@ -227,6 +227,13 @@ pub struct Settings {
     /// or a service's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<McpServer>,
+    /// Which of your other apps on this Mac, such as Corkboard, the agent may use the tools of, and which never to
+    /// ask about, as `[apps]`.
+    #[serde(
+        default,
+        skip_serializing_if = "typecase_agent::discovery::Decisions::is_empty"
+    )]
+    pub apps: typecase_agent::discovery::Decisions,
 }
 
 /// An MCP server of your own, as the settings file keeps it:
@@ -291,6 +298,7 @@ impl Default for Settings {
             chosen: BTreeMap::new(),
             prompts: vec![],
             mcp: vec![],
+            apps: Default::default(),
             searches: vec![],
         }
     }
@@ -453,6 +461,29 @@ mod tests {
     }
 
     #[test]
+    fn what_you_said_about_your_other_apps_is_kept_as_an_apps_table() {
+        use typecase_agent::discovery::{Answer, Decisions};
+        let text = "[apps]\nallowed = [\"corkboard\"]\ndeclined = [\"microfiche\"]\n";
+        let settings: Settings = toml::from_str(text).unwrap();
+        assert_eq!(
+            settings.apps,
+            Decisions::default()
+                .answered("corkboard", Answer::Allow)
+                .answered("microfiche", Answer::Never)
+        );
+        let written = toml::to_string(&settings).unwrap();
+        assert_eq!(
+            toml::from_str::<Settings>(&written).unwrap().apps,
+            settings.apps
+        );
+        assert!(
+            !toml::to_string(&Settings::default())
+                .unwrap()
+                .contains("[apps]")
+        );
+    }
+
+    #[test]
     fn your_own_mcp_servers_are_kept_as_mcp_tables() {
         let text = "[[mcp]]\nname = \"corkboard\"\ncommand = \"corkboard\"\nargs = [\"mcp\"]\n\n\
                     [[mcp]]\nname = \"linear\"\ncommand = \"npx\"\n\n[mcp.env]\nLINEAR_API_KEY = \"k\"\n";
@@ -545,6 +576,7 @@ mod tests {
             )]),
             prompts: vec![],
             mcp: vec![],
+            apps: Default::default(),
             searches: vec![SavedSearch {
                 name: "Failing".to_string(),
                 query: "is:failing -label:\"good first issue\"".to_string(),
@@ -577,6 +609,7 @@ mod tests {
             chosen: BTreeMap::new(),
             prompts: vec![],
             mcp: vec![],
+            apps: Default::default(),
             searches: vec![SavedSearch {
                 name: "Platform".to_string(),
                 query: "repo:acme/api repo:acme/web".to_string(),

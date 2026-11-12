@@ -178,7 +178,10 @@ pub struct MainView {
     /// The agent and ACP command the panel was last told of, so it hears when Settings or its header changes them.
     agent_told: Option<(redpen_core::AgentKind, Option<redpen_core::AcpChoice>)>,
     /// Your own MCP servers the panel was last told of, so its agents are started again with them when they change.
-    servers_told: Option<Vec<redpen_core::McpServer>>,
+    servers_told: Option<(
+        Vec<redpen_core::McpServer>,
+        typecase_agent::discovery::Decisions,
+    )>,
     pub show_agent: bool,
     /// The lists' share of the width beside the preview.
     lists_share: f32,
@@ -403,6 +406,7 @@ impl MainView {
                         this.ask_prompt(prompt.command, window, cx);
                     }
                 }
+                AgentEvent::Found { id, answer } => crate::apps::answer(id, *answer, cx),
                 // Finished while another pull request was showing, so the window says which, until the next thing.
                 AgentEvent::Answered(topic) => {
                     this.said = Some(match topic {
@@ -2235,7 +2239,8 @@ impl Render for MainView {
                     panel.update(cx, |panel, cx| panel.agent_changed(cx));
                 }
             }
-            let servers = Some(settings::current(cx).mcp);
+            let settings = settings::current(cx);
+            let servers = Some((settings.mcp, settings.apps));
             if self.servers_told != servers {
                 let told = self.servers_told.is_some();
                 self.servers_told = servers;

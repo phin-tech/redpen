@@ -2,6 +2,7 @@
 
 mod about;
 mod agent;
+mod apps;
 mod changes;
 mod cli;
 mod commands;
@@ -74,6 +75,7 @@ fn main() {
         restore::init(cx);
         database::init(cx);
         queue::init(cx);
+        apps::init(cx);
         cx.bind_keys(shortcuts::bindings());
         // The element inspector (⌥⌘I), in `just inspect` builds only.
         #[cfg(feature = "devtools")]
@@ -97,6 +99,10 @@ fn main() {
         opened::keep_opening(asked, cx);
         // Over the main window, at a first launch.
         welcome::open_if_new(cx);
+        // Or, after that, the other apps found, if there are any you haven't answered about.
+        if let Some(first) = first {
+            apps::ask_at_launch(first, cx);
+        }
         // Closing the window leaves Red Pen in the menu bar, counting.
         #[cfg(not(feature = "screenshot"))]
         cx.activate(true);

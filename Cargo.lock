@@ -6630,6 +6630,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "typecase",
+ "typecase-agent",
  "typecase-dates",
 ]
 
@@ -8517,8 +8518,8 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.25.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.25.0#ebd0552416dee798ae42203883b9873132504ff3"
+version = "0.26.0"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.26.0#6f913d2d96ad76524d6f83215b16740de926d926"
 dependencies = [
  "futures",
  "gpui-kit",
@@ -8530,8 +8531,8 @@ dependencies = [
 
 [[package]]
 name = "typecase-agent"
-version = "0.25.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.25.0#ebd0552416dee798ae42203883b9873132504ff3"
+version = "0.26.0"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.26.0#6f913d2d96ad76524d6f83215b16740de926d926"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -8540,18 +8541,18 @@ dependencies = [
 
 [[package]]
 name = "typecase-dates"
-version = "0.25.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.25.0#ebd0552416dee798ae42203883b9873132504ff3"
+version = "0.26.0"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.26.0#6f913d2d96ad76524d6f83215b16740de926d926"
 
 [[package]]
 name = "typecase-leader"
-version = "0.25.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.25.0#ebd0552416dee798ae42203883b9873132504ff3"
+version = "0.26.0"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.26.0#6f913d2d96ad76524d6f83215b16740de926d926"
 
 [[package]]
 name = "typecase-query"
-version = "0.25.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.25.0#ebd0552416dee798ae42203883b9873132504ff3"
+version = "0.26.0"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.26.0#6f913d2d96ad76524d6f83215b16740de926d926"
 dependencies = [
  "typecase-dates",
 ]

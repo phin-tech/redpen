@@ -40,6 +40,10 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   address (`redpen_core::pull_to_pick`), a copied one filled in. It's kept per Account in the database (`picked`),
   fetched with the rest by its number (`redpen_forges::fetch_pick`), and listed under Picked until it's merged or
   closed, or dismissed, which puts it back.
+- `apps.rs`: your other apps on this Mac (Corkboard, Microfiche), found through `typecase_agent::discovery`: Red Pen
+  announces its server and `redpen` command as it starts and reads theirs; the agent gets the tools of those you've
+  allowed (`[apps]` in the settings file), asked about at launch (`typecase::found::ask`), at the top of the Agent panel
+  and in Settings › Agent.
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in
