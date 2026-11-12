@@ -46,5 +46,7 @@ into it. You get each round with the `redpen` command, run in the clone.
   `redpen read <owner/repo#123> <path>[:<start>-<end>]`: search, list and read a pull request's whole repository at
   its head, from Red Pen's own copy, when a note points at code beyond the diff. In your own clone, read it as you
   always do.
+- `redpen definitions <owner/repo#123> <name> [path]`: where a function, method, type or module is defined in a pull
+  request's repository at its head. Prefer it to `search` for "where is this defined".
 - `redpen checks <owner/repo#123> [name]`: a pull request's checks (CI) on its head; with a failing check's name, what
   it wrote and the end of its log. Use it when asked why CI is failing.

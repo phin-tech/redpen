@@ -25,6 +25,15 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
+# Where a name is defined, from the grammars' own tags queries: the grammars the app already highlights with, at the
+# same versions, for the languages that ship a tags query.
+tree-sitter-tags = "0.26"
+tree-sitter-rust = "0.24"
+tree-sitter-go = "0.23"
+tree-sitter-python = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-swift = "0.7"
 
 [dev-dependencies]
 insta.workspace = true

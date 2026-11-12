@@ -5,6 +5,7 @@ pub mod cli;
 pub mod copies;
 pub mod crash;
 pub mod database;
+pub mod definitions;
 mod files;
 pub mod hooks;
 pub mod house;

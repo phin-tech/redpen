@@ -353,6 +353,22 @@ fn tools() -> Value {
             },
         },
         {
+            "name": "definitions",
+            "description": format!("Where a name is defined in the whole repository: each function, method, type \
+                or module of that name, not its every use, for a pull request at its head commit, for Local Changes \
+                as they are now. Prefer it to search for \"where is this defined\"; search for the rest. Reads \
+                {} files. Answers path:line, the kind and the line.", redpen_core::definitions::LANGUAGES),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "name": { "type": "string", "description": "The name, such as lease, or with its owner, such as Pool::lease." },
+                    "path": { "type": "string", "description": "Only files whose path contains this." },
+                },
+                "required": ["pull", "name"],
+            },
+        },
+        {
             "name": "checks",
             "description": "A pull request's checks (CI) on its head commit, asked of the forge now, failing ones \
                 first. Use it when asked why CI is failing: with a check's name, it gives what that check wrote and, \
@@ -381,6 +397,7 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "files" => return files(database, arguments),
         "read_file" => return read_file(database, arguments),
         "checks" => return checks(database, arguments),
+        "definitions" => return definitions(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -575,6 +592,49 @@ fn searched(found: &redpen_core::tree::Found, pattern: &str) -> String {
         text.push_str(&format!(
             "\n… and {} more lines. Narrow the search with path or a closer pattern.",
             found.more
+        ));
+    }
+    text
+}
+
+/// The most definitions `definitions` gives.
+const DEFINITIONS_MOST: usize = 50;
+
+fn definitions(database: &Database, arguments: &Value) -> Result<String, String> {
+    let name = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .ok_or("Which name? Give it.")?;
+    let within = arguments.get("path").and_then(Value::as_str);
+    let root = tree(database, &on(database, arguments)?)?;
+    let defined = redpen_core::definitions::definitions(&root, name, within, DEFINITIONS_MOST)
+        .map_err(|error| error.to_string())?;
+    Ok(defined_said(&defined, name))
+}
+
+fn defined_said(defined: &redpen_core::definitions::Defined, name: &str) -> String {
+    if defined.found.is_empty() {
+        return format!(
+            "No definition of {name} is in the repository's {} files. Search for it instead.",
+            redpen_core::definitions::LANGUAGES
+        );
+    }
+    let mut text = defined
+        .found
+        .iter()
+        .map(|found| {
+            format!(
+                "{}:{} · {} · {}",
+                found.path, found.line, found.kind, found.text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if defined.more > 0 {
+        text.push_str(&format!(
+            "\n… and {} more. Narrow them with path.",
+            defined.more
         ));
     }
     text
@@ -806,6 +866,10 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             "files",
             json!({ "pull": words.get(1), "path": words.get(2) }),
         ),
+        Some("definitions") => (
+            "definitions",
+            json!({ "pull": words.get(1), "name": words.get(2), "path": words.get(3) }),
+        ),
         // `read owner/repo#1 src/pool.rs:10-40`, or the path alone for the start of the file.
         Some("read") => {
             let (path, lines) = words
@@ -924,7 +988,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 23] = [
     "queue",
     "mine",
     "following",
@@ -934,6 +998,7 @@ pub const COMMANDS: [&str; 22] = [
     "search",
     "files",
     "read",
+    "definitions",
     "checks",
     "notes",
     "note",
@@ -963,6 +1028,9 @@ pub const USAGE: &str = "Usage: redpen <command>
   files owner/repo#123 [path]  the repository's files at its head, or those whose path contains path
   read owner/repo#123 path[:start[-end]]
                            a file of the repository at its head, its lines numbered
+  definitions owner/repo#123 name [path]
+                           where name is defined in the repository at its head: functions, methods, types
+                           and modules, in Rust, Go, Python, JavaScript, TypeScript and Swift files
   checks owner/repo#123 [name]
                            its checks on the head commit, from the forge now; with a check's name, what it
                            wrote and, for a GitHub Actions job, the end of its log
@@ -2064,6 +2132,7 @@ mod tests {
                 "search",
                 "files",
                 "read_file",
+                "definitions",
                 "checks"
             ]
         );
@@ -2521,6 +2590,11 @@ diff --git a/README.md b/README.md
         3	    work();
         (lines 2-3 of 4; ask for others with start and end)
         ");
+        insta::assert_snapshot!(command(&database, &words(&format!("definitions {folder} lease"))).unwrap(), @"lease.rs:1 · function · pub fn lease() {}");
+        assert_eq!(
+            command(&database, &words(&format!("definitions {folder} release"))).unwrap(),
+            "No definition of release is in the repository's Rust, Go, Python, JavaScript, TypeScript and Swift files. Search for it instead."
+        );
         assert_eq!(
             call(
                 &database,
