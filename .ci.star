@@ -26,4 +26,12 @@ def ci(ctx):
         "if command -v cargo-deny >/dev/null; then cargo deny check; else echo no cargo-deny here; fi",
         "if command -v typos >/dev/null; then typos; else echo no typos here; fi",
     ]), needs = [fmt])
-    return [fmt, clippy, shots, test, lint]
+    # The browser extension: its tests, and Mozilla's linter, which catches what addons.mozilla.org would refuse. It
+    # needs Node on the Mac's PATH; without, it says so and passes. Publishing it is .forgejo/workflows/extension.yml,
+    # since starci can't hand a step the stores' keys.
+    extension = step("extension", run = " && ".join([
+        "if ! command -v node >/dev/null; then echo no node here; exit 0; fi",
+        "node --test extensions/browser/test/pull.test.js",
+        "npx --yes web-ext@8.3.0 lint --source-dir extensions/browser --ignore-files test README.md amo-metadata.json --self-hosted=false",
+    ]), on = MAC)
+    return [fmt, clippy, shots, test, lint, extension]

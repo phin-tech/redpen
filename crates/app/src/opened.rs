@@ -52,6 +52,9 @@ pub fn open(url: &str, cx: &mut App) {
                 view::open(false, cx);
             }
             "settings" => settings::open(cx),
+            // From the browser extension's button (`extensions/browser`): `pull/` and the pull request's address. At
+            // worst a page picks a pull request into your lists, which dismissing puts back.
+            pull if pull.starts_with("pull/") => view::open_pull(&pull["pull/".len()..], cx),
             _ => tracing::warn!("no such link: {url}"),
         }
         cx.activate(true);

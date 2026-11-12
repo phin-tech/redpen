@@ -87,6 +87,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `hooks.rs`: runs the Hooks in `hooks.toml` (`docs/hooks.md`); `redpen_core::hooks` tells what's new at each
   refresh (`Watch`) and what a hook is given.
 - `update.rs`: Sparkle, which only the released app carries; Check for Updates… and Settings ask it.
+- `extensions/browser`: Open in Red Pen, a browser extension (Chrome, Brave, Firefox) putting a button on GitHub pull
+  requests that opens `redpen:pull/<its address, escaped>`. `just extension` tests and zips it.
 - `DEVELOPMENT.md`: building, checking, CI, releasing.
 
 ## Done

@@ -34,6 +34,41 @@ pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
     open_with(remembered, cx, MainView::new)
 }
 
+/// Shows the pull request `text` names in a main window on your own pull requests, opening one if there's none, and
+/// brings it to the front.
+pub fn open_pull(text: &str, cx: &mut App) {
+    let main = |handle: AnyWindowHandle, cx: &mut App| {
+        handle
+            .update(cx, |root, _, cx| {
+                let main = root
+                    .downcast::<gpui_kit::base::Root>()
+                    .ok()?
+                    .read(cx)
+                    .view()
+                    .clone();
+                let main = main.downcast::<MainView>().ok()?;
+                (!main.read(cx).examples(cx)).then_some(main)
+            })
+            .ok()
+            .flatten()
+    };
+    let front = cx.active_window().into_iter().chain(cx.windows());
+    let found = front
+        .filter_map(|handle| Some((handle, main(handle, cx)?)))
+        .next()
+        .or_else(|| {
+            let handle = open(true, cx)?;
+            Some((handle, main(handle, cx)?))
+        });
+    let Some((handle, view)) = found else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| view.show_pull(text, window, cx));
+        window.activate_window();
+    });
+}
+
 /// Opens a window on made-up pull requests, to try the keys on without touching yours.
 pub fn open_examples(cx: &mut App) -> Option<AnyWindowHandle> {
     let queue = queue::examples(cx)?;
@@ -586,7 +621,6 @@ impl MainView {
         }
     }
 
-    /// Asks which clone to review the Local Changes of, and opens them over the lists.
     /// Review a Pull Request…: asks for one that asks nothing of you, picks it, and selects it once it's listed.
     fn pick_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.examples(cx) {
@@ -596,35 +630,61 @@ impl MainView {
             );
             return;
         }
-        let Some(queue) = self.queue.clone() else {
-            return;
-        };
         let view = cx.entity().downgrade();
         crate::picks::ask(window, cx, move |text, window, cx| {
-            let picking = queue.update(cx, |queue, cx| queue.pick(&text, cx));
-            let view = view.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let picked = picking.await;
-                    let _ = view.update_in(cx, |this, window, cx| match picked {
-                        Ok(key) => {
-                            if this.changes.is_some() {
-                                this.close_changes(window, cx);
-                            }
-                            let rows: Vec<String> =
-                                this.lists(cx).rows().map(|item| item.pull.key()).collect();
-                            if let Some(at) = rows.iter().position(|row| *row == key) {
-                                this.select(at as isize, cx);
-                            }
-                            this.say(t!("Picked to review: it's under Picked.").into_owned(), cx);
-                        }
-                        Err(error) => this.say(format!("{error:#}"), cx),
-                    });
-                })
-                .detach();
+            let _ = view.update(cx, |this, cx| this.pick(&text, window, cx));
         });
     }
 
+    /// Picks the pull request `text` names, and selects it once it's listed.
+    fn pick(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.clone() else {
+            return;
+        };
+        let picking = queue.update(cx, |queue, cx| queue.pick(text, cx));
+        cx.spawn_in(window, async move |view, cx| {
+            let picked = picking.await;
+            let _ = view.update_in(cx, |this, window, cx| match picked {
+                Ok(key) => {
+                    this.select_key(&key, window, cx);
+                    this.say(t!("Picked to review: it's under Picked.").into_owned(), cx);
+                }
+                Err(error) => this.say(format!("{error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the pull request a `redpen:pull/…` link names, as the browser extension's button sends: selected if
+    /// it's in your lists already, and otherwise picked, as Review a Pull Request… would.
+    pub fn show_pull(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, repo, number)) = redpen_core::pull_to_pick(text) else {
+            self.say(t!("That link isn't to a pull request.").into_owned(), cx);
+            return;
+        };
+        let listed = self
+            .lists(cx)
+            .rows()
+            .find(|item| item.pull.number == number && item.pull.repo.eq_ignore_ascii_case(&repo))
+            .map(|item| item.pull.key());
+        match listed {
+            Some(key) => self.select_key(&key, window, cx),
+            None => self.pick(text, window, cx),
+        }
+    }
+
+    /// Selects the pull request listed under `key`, over the changes if they're open.
+    fn select_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.is_some() {
+            self.close_changes(window, cx);
+        }
+        let rows: Vec<String> = self.lists(cx).rows().map(|item| item.pull.key()).collect();
+        if let Some(at) = rows.iter().position(|row| row == key) {
+            self.select(at as isize, cx);
+        }
+    }
+
+    /// Asks which clone to review the Local Changes of, and opens them over the lists.
     fn pick_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The examples keep what's done to them in memory, and notes on your own code would be lost with them.
         if self.examples(cx) {

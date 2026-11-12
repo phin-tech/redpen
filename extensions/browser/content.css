@@ -1,0 +1,22 @@
+.redpen-open {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 6px;
+  margin-right: 8px;
+  text-decoration: none !important;
+  white-space: nowrap;
+}
+
+.redpen-open img {
+  border-radius: 3px;
+}
+
+/* With no header to sit in. */
+.redpen-floating {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100;
+  margin: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+}

@@ -69,6 +69,13 @@ check:
     cargo clippy -p redpen --all-targets --features screenshot -- -D warnings
     cargo test --workspace
 
+# Test the browser extension (extensions/browser), and zip it to target/extension for the browsers' stores
+extension:
+    node --test extensions/browser/test/pull.test.js
+    @mkdir -p "${CARGO_TARGET_DIR:-target}/extension"
+    out="$(cd "${CARGO_TARGET_DIR:-target}/extension" && pwd)/open-in-redpen.zip"; rm -f "$out"; \
+        cd extensions/browser && zip -qr "$out" manifest.json pull.js content.js content.css icons && echo "$out"
+
 # Run the CI in .ci.star on this machine, against what's committed (needs starci)
 ci:
     starci run . --bare

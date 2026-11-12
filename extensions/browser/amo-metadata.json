@@ -1,0 +1,5 @@
+{
+  "summary": { "en-US": "Adds an Open in Red Pen button to pull requests on GitHub, for the Red Pen Mac app." },
+  "categories": { "firefox": ["other"] },
+  "version": { "license": "Apache-2.0" }
+}

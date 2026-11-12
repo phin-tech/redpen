@@ -70,6 +70,32 @@ starts `starci run .` on the Mac registered with the `macos` label, which needs 
 run bare, because GPUI needs macOS and Metal. Cargo's caches are kept on that Mac between runs. CI doesn't run
 `just release-check`, since app-release is private and bare steps have no credentials.
 
+## The browser extension
+
+`extensions/browser` is Open in Red Pen, for Chrome, Brave and Firefox (its README says what it does). CI tests and
+lints it in `.ci.star`. `.forgejo/workflows/extension.yml` publishes it to both stores when a tag
+`extension-v<version>` is pushed, the version being `manifest.json`'s, which has to go up each time:
+
+```sh
+# bump "version" in extensions/browser/manifest.json, commit, then
+git tag extension-v0.1.1 && git push origin extension-v0.1.1
+```
+
+It's a Forgejo workflow and not a starci step because starci can't hand a step a secret. These are repository secrets
+on Forgejo (Settings › Actions › Secrets). A store whose secrets aren't set is skipped.
+
+| Secret | Where it comes from |
+|---|---|
+| `CWS_EXTENSION_ID` | The item's ID on the Chrome Web Store dashboard, after uploading the first zip by hand |
+| `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET` | An OAuth client (Desktop app) in a Google Cloud project with the Chrome Web Store API turned on |
+| `CWS_REFRESH_TOKEN` | That client's refresh token, with the `https://www.googleapis.com/auth/chromewebstore` scope |
+| `AMO_JWT_ISSUER`, `AMO_JWT_SECRET` | addons.mozilla.org › Tools › Manage API Keys |
+
+The Chrome Web Store needs a developer account ($5, once), and its first version, listing and privacy answers made on
+the dashboard by hand. After that the workflow uploads and publishes each new version. addons.mozilla.org takes the
+first version from the workflow too, with `extensions/browser/amo-metadata.json`; it's listed, and reviewed before
+anyone can install it.
+
 ## Releasing
 
 [app-release](https://git.phin.tech/sam/app-release) does it, from what's in `release.toml`:
