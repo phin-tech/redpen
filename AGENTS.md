@@ -44,7 +44,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in
   `~/Library/Caches/tech.phin.redpen/agent` with a `redpen` link on its `PATH`, and conversations kept in
-  `conversations/` beside the settings. Its part of Settings is Typecase's too (`typecase::agent_settings`). Its tools are `redpen_mcp`'s, as an MCP server or as commands (`redpen queue`,
+  `conversations/` beside the settings. Its part of Settings is Typecase's too (`typecase::agent_settings`). Its tools are `redpen_mcp`'s, and any MCP servers of yours (`[[mcp]]` in the settings file, pasted in as JSON in
+  Settings › Agent), as an MCP server or as commands (`redpen queue`,
   `redpen diff owner/repo#1`); what it's told is `redpen_core::agent::prompt`.
 - Prompts (`redpen_core::prompts`): messages to the agent kept under a name, Red Pen's own (`BUILT_IN`, written for its
   tools) and yours from `[[prompts]]` in the settings file (the first nine as `ask.own-1`…, ⌥⌘1…). Each is about the

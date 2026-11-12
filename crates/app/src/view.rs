@@ -177,6 +177,8 @@ pub struct MainView {
     agent: Option<(Entity<AgentPanel>, Subscription)>,
     /// The agent and ACP command the panel was last told of, so it hears when Settings or its header changes them.
     agent_told: Option<(redpen_core::AgentKind, Option<redpen_core::AcpChoice>)>,
+    /// Your own MCP servers the panel was last told of, so its agents are started again with them when they change.
+    servers_told: Option<Vec<redpen_core::McpServer>>,
     pub show_agent: bool,
     /// The lists' share of the width beside the preview.
     lists_share: f32,
@@ -260,6 +262,7 @@ impl MainView {
             queue,
             agent: None,
             agent_told: None,
+            servers_told: None,
             show_agent: false,
             lists_share: restore::lists_share(cx).unwrap_or(LISTS_SHARE),
             changes: None,
@@ -2230,6 +2233,14 @@ impl Render for MainView {
                 self.agent_told = agent;
                 if told {
                     panel.update(cx, |panel, cx| panel.agent_changed(cx));
+                }
+            }
+            let servers = Some(settings::current(cx).mcp);
+            if self.servers_told != servers {
+                let told = self.servers_told.is_some();
+                self.servers_told = servers;
+                if told {
+                    panel.update(cx, |panel, cx| panel.servers_changed(cx));
                 }
             }
         }

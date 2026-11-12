@@ -45,6 +45,14 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
     .command("redpen", binary)
     .acp(|cx| settings::current(cx).acp.map(|choice| choice.agent))
     .chosen(|cx, agent| settings::current(cx).chosen(agent))
+    // Your own MCP servers beside Red Pen's, such as Corkboard's, from Settings › Agent.
+    .servers(|cx| {
+        settings::current(cx)
+            .mcp
+            .iter()
+            .map(redpen_core::McpServer::to_server)
+            .collect()
+    })
     // Red Pen's prompts and yours, as `/review` and the like, beside the panel's own and the agent's.
     .commands(|cx| {
         redpen_core::prompts::all(&settings::current(cx).prompts)

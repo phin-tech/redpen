@@ -223,6 +223,49 @@ pub struct Settings {
     /// Prompts of your own, to send the agent from the menus as Red Pen's own are. The first nine have Commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<OwnPrompt>,
+    /// MCP servers of your own the agent is given beside Red Pen's, as `[[mcp]]`: another app's, such as Corkboard's,
+    /// or a service's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<McpServer>,
+}
+
+/// An MCP server of your own, as the settings file keeps it:
+///
+/// ```toml
+/// [[mcp]]
+/// name = "corkboard"
+/// command = "corkboard"
+/// args = ["mcp"]
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// What it's run with in its environment, as an API key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl McpServer {
+    /// As Typecase gives it to the agent.
+    pub fn to_server(&self) -> typecase_agent::Server {
+        self.env.iter().fold(
+            typecase_agent::Server::new(&self.name, &self.command).args(self.args.clone()),
+            |server, (name, value)| server.env(name, value),
+        )
+    }
+
+    /// As Typecase's Agent settings chose it.
+    pub fn from_server(server: &typecase_agent::Server) -> McpServer {
+        McpServer {
+            name: server.name.clone(),
+            command: server.command.clone(),
+            args: server.args.clone(),
+            env: server.env.clone(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -247,6 +290,7 @@ impl Default for Settings {
             acp: None,
             chosen: BTreeMap::new(),
             prompts: vec![],
+            mcp: vec![],
             searches: vec![],
         }
     }
@@ -409,6 +453,32 @@ mod tests {
     }
 
     #[test]
+    fn your_own_mcp_servers_are_kept_as_mcp_tables() {
+        let text = "[[mcp]]\nname = \"corkboard\"\ncommand = \"corkboard\"\nargs = [\"mcp\"]\n\n\
+                    [[mcp]]\nname = \"linear\"\ncommand = \"npx\"\n\n[mcp.env]\nLINEAR_API_KEY = \"k\"\n";
+        let settings: Settings = toml::from_str(text).unwrap();
+        assert_eq!(settings.mcp.len(), 2);
+        let corkboard = settings.mcp[0].to_server();
+        assert_eq!(
+            corkboard,
+            typecase_agent::Server::new("corkboard", "corkboard").args(["mcp"])
+        );
+        assert_eq!(settings.mcp[1].to_server().env["LINEAR_API_KEY"], "k");
+        assert_eq!(super::McpServer::from_server(&corkboard), settings.mcp[0]);
+        let written = toml::to_string(&settings).unwrap();
+        assert_eq!(
+            toml::from_str::<Settings>(&written).unwrap().mcp,
+            settings.mcp
+        );
+        assert!(
+            !toml::to_string(&Settings::default())
+                .unwrap()
+                .contains("mcp"),
+            "none, no table"
+        );
+    }
+
+    #[test]
     fn each_agents_model_and_effort_and_the_acp_agent_read_plainly() {
         let mut settings = Settings {
             agent: AgentKind::Acp,
@@ -474,6 +544,7 @@ mod tests {
                 Chosen::new(Some("opus".to_string()), Some("high".to_string())),
             )]),
             prompts: vec![],
+            mcp: vec![],
             searches: vec![SavedSearch {
                 name: "Failing".to_string(),
                 query: "is:failing -label:\"good first issue\"".to_string(),
@@ -505,6 +576,7 @@ mod tests {
             acp: None,
             chosen: BTreeMap::new(),
             prompts: vec![],
+            mcp: vec![],
             searches: vec![SavedSearch {
                 name: "Platform".to_string(),
                 query: "repo:acme/api repo:acme/web".to_string(),

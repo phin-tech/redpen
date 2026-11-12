@@ -25,8 +25,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use redpen_core::{
-    AcpChoice, AgentKind, Appearance, Cards, Forge, NoteFont, NoteSize, Settings, TEXT_SCALES,
-    TokenSource, repo_to_follow, step_text_scale,
+    AcpChoice, AgentKind, Appearance, Cards, Forge, McpServer, NoteFont, NoteSize, Settings,
+    TEXT_SCALES, TokenSource, repo_to_follow, step_text_scale,
 };
 use rust_i18n::t;
 use typecase::agent_settings::{AgentSettings, AgentSettingsEvent, AgentSettingsSetup};
@@ -182,12 +182,20 @@ fn agent_settings_setup() -> AgentSettingsSetup {
         |cx| current(cx).acp,
         |cx, agent| current(cx).chosen(agent),
     )
+    .servers(|cx| current(cx).mcp.iter().map(McpServer::to_server).collect())
     .translated(|english| t!(english).into_owned())
 }
 
 /// Keeps the model and effort chosen for `agent` in the Agent panel.
 pub fn set_chosen(agent: redpen_core::AgentKind, chosen: redpen_core::Chosen, cx: &mut App) {
     edit_quietly(cx, |settings| settings.set_chosen(agent, chosen));
+}
+
+/// Keeps the MCP servers of your own the agent is given beside Red Pen's, and redraws every window, so the Agent panel
+/// hears of them.
+pub fn set_servers(servers: Vec<McpServer>, cx: &mut App) {
+    edit_quietly(cx, |settings| settings.mcp = servers);
+    cx.refresh_windows();
 }
 
 /// Keeps the ACP agent made ready from the registry, for the Agent panel to run.
@@ -581,6 +589,9 @@ impl SettingsView {
                 AgentSettingsEvent::ChoseAcp(choice) => set_acp(choice.clone(), cx),
                 AgentSettingsEvent::Chose { agent, chosen } => {
                     set_chosen(*agent, chosen.clone(), cx);
+                }
+                AgentSettingsEvent::ChoseServers(servers) => {
+                    set_servers(servers.iter().map(McpServer::from_server).collect(), cx);
                 }
             },
         ));
