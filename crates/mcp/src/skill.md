@@ -42,3 +42,7 @@ into it. You get each round with the `redpen` command, run in the clone.
 - `redpen resolve <id>`: mark a note fixed.
 - `redpen note . <path>[:<start>[-<end>]] wrong|consider|note|house <text>`: write a note of your own, on lines as
   the file has them now, for the user to see in Red Pen.
+- `redpen search <owner/repo#123> <pattern> [path] [-i]`, `redpen files <owner/repo#123> [path]` and
+  `redpen read <owner/repo#123> <path>[:<start>-<end>]`: search, list and read a pull request's whole repository at
+  its head, from Red Pen's own copy, when a note points at code beyond the diff. In your own clone, read it as you
+  always do.

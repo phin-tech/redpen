@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod cli;
+pub mod copies;
 pub mod crash;
 pub mod database;
 mod files;
@@ -19,6 +20,7 @@ pub mod seen;
 mod settings;
 mod state;
 pub mod tours;
+pub mod tree;
 
 pub use agent::{AcpAgent, AgentKind, Chosen};
 pub use files::{move_files, write_atomically};

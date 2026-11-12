@@ -123,6 +123,12 @@ lists to talk about pull requests: what they change and what's been said on them
 signed in as you are, kept to Red Pen's own tools.
 _Avoid_: assistant, AI, chat, bot (the Forge's word for an account that isn't a person)
 
+**Repository Copy**:
+Red Pen's own copy of a pull request's repository, kept in its caches at the pull request's head, so an Agent can
+search and read the whole repository and not only what changed. Fetched when an Agent first asks, and again when the
+head moves; nothing in it is ever changed or pushed. Local Changes need none: their clone is read as it is.
+_Avoid_: clone (the user's own), mirror, checkout
+
 **Settings**:
 What you've chosen in the Settings window, kept between runs.
 _Avoid_: preferences, config

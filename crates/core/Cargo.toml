@@ -21,6 +21,10 @@ typecase-query.workspace = true
 typecase-agent.workspace = true
 # SQLite compiled in, so the app needs nothing from the system's.
 rusqlite = { version = "0.41", features = ["bundled"] }
+# ripgrep's own searching and walking, in the process, for an agent searching a repository: a Mac needn't have `rg`.
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
 
 [dev-dependencies]
 insta.workspace = true

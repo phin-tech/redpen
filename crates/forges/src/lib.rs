@@ -130,6 +130,53 @@ pub fn diff(account: &Account, pull: &Pull) -> anyhow::Result<String> {
     }
 }
 
+/// Where git fetches `repo` (`owner/name`) from on the Account's Forge, signed in as the Account if its token can be
+/// had; a public repository needs none. Every Forge serves a repository over HTTPS at the same address as its page.
+pub fn remote(account: &Account, repo: &str) -> redpen_core::copies::Remote {
+    let authorization = match token::get(account) {
+        Ok(token) => {
+            // GitHub takes any user name beside a token, and this one works for every kind; Forgejo and Gitea want
+            // the token's own user.
+            let user = match account.forge {
+                Forge::GitHub => "x-access-token",
+                Forge::Forgejo | Forge::Gitea => account.login.as_str(),
+            };
+            Some(format!(
+                "Basic {}",
+                base64(format!("{user}:{token}").as_bytes())
+            ))
+        }
+        Err(error) => {
+            tracing::info!("fetching {repo} without signing in: {error:#}");
+            None
+        }
+    };
+    redpen_core::copies::Remote {
+        url: format!("https://{}/{repo}.git", account.host),
+        authorization,
+    }
+}
+
+/// Standard Base64, padded, as a Basic `Authorization` header wants it.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, byte)| n | u32::from(*byte) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                text.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
 /// What changed in `pull`'s repository from commit `base` to `head`, as a unified diff: what's new in a pull request
 /// since it was last looked at. A force-push can leave `base` gone, and then there's nothing to compare with.
 pub fn compare(account: &Account, pull: &Pull, base: &str, head: &str) -> anyhow::Result<String> {
@@ -350,4 +397,18 @@ fn agent() -> ureq::Agent {
 /// The later of two times, either of which may be missing.
 fn latest(times: impl IntoIterator<Item = jiff::Timestamp>) -> Option<jiff::Timestamp> {
     times.into_iter().max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base64;
+
+    #[test]
+    fn a_sign_in_is_written_in_base64_as_a_basic_header_wants_it() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"me:gho_x?"), "bWU6Z2hvX3g/");
+    }
 }

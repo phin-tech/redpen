@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
+use redpen_core::copies;
 use redpen_core::database::Database;
 use redpen_core::house::HouseNote;
 use redpen_core::local::Checkout;
@@ -305,6 +306,52 @@ fn tools() -> Value {
                 "required": ["pull"],
             },
         },
+        {
+            "name": "search",
+            "description": "Searches the whole repository, not only the diff, for lines matching a regular expression, \
+                as ripgrep does: for a pull request at its head commit, for Local Changes in the clone as it is now. \
+                Use it to find what calls the code that changed, where something is used, and its tests. Answers \
+                path:line:text, the first 100 lines and how many more.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "pattern": { "type": "string", "description": "A regular expression, as ripgrep reads it." },
+                    "path": { "type": "string", "description": "Only files whose path contains this." },
+                    "ignore_case": { "type": "boolean", "description": "Match letters in either case." },
+                },
+                "required": ["pull", "pattern"],
+            },
+        },
+        {
+            "name": "files",
+            "description": "The repository's files, for a pull request at its head commit, for Local Changes as they \
+                are now, leaving out what .gitignore does. The first 1000, and how many more.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "path": { "type": "string", "description": "Only files whose path contains this, such as src/." },
+                },
+                "required": ["pull"],
+            },
+        },
+        {
+            "name": "read_file",
+            "description": "A file of the repository, changed or not, with its lines numbered: for a pull request at \
+                its head commit, for Local Changes as it is now. A long one is given 500 lines at a time; ask for \
+                more with start and end.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "path": { "type": "string", "description": "The file's path in the repository." },
+                    "start": { "type": "integer", "description": "The first line wanted; 1 if left out." },
+                    "end": { "type": "integer", "description": "The last line wanted." },
+                },
+                "required": ["pull", "path"],
+            },
+        },
     ])
 }
 
@@ -316,6 +363,9 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "draft_reply" => return draft_reply(database, arguments),
         "start_tour" => return start_tour(database, arguments),
         "tour_reply" => return tour_reply(database, arguments),
+        "search" => return search(database, arguments),
+        "files" => return files(database, arguments),
+        "read_file" => return read_file(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -457,6 +507,140 @@ fn header(file: &str) -> &str {
     first.rsplit_once(" b/").map_or(first, |(_, path)| path)
 }
 
+/// The most lines `search` gives, the most files `files` lists, and the most lines of a file `read_file` gives
+/// without a range: enough to go on, and little enough to leave an agent's context for talking.
+const SEARCH_MOST: usize = 100;
+const FILES_MOST: usize = 1000;
+const READ_MOST: usize = 500;
+
+/// The folder holding the whole repository `on` is in: a pull request's Repository Copy at its head, fetched now if
+/// it isn't kept yet, or the clone of Local Changes.
+fn tree(database: &Database, on: &On) -> Result<PathBuf, String> {
+    match on {
+        On::Local(checkout) => Ok(checkout.root.clone()),
+        On::Pull(item) => {
+            let pull = &item.pull;
+            let accounts = database.accounts().map_err(|error| error.to_string())?;
+            let account = accounts
+                .iter()
+                .find(|account| account.id == pull.account)
+                .ok_or_else(|| format!("{}'s account is no longer signed in.", pull.repo))?;
+            let caches =
+                copies::folder().ok_or("There's no home folder to keep the repository in.")?;
+            copies::at_head(
+                &caches,
+                &account.host,
+                &pull.repo,
+                pull.number,
+                &pull.head,
+                || redpen_forges::remote(account, &pull.repo),
+            )
+            .map(|head| head.folder)
+            .map_err(|error| error.to_string())
+        }
+    }
+}
+
+fn search(database: &Database, arguments: &Value) -> Result<String, String> {
+    let pattern = arguments
+        .get("pattern")
+        .and_then(Value::as_str)
+        .filter(|pattern| !pattern.is_empty())
+        .ok_or("What should be searched for? Give a pattern.")?;
+    let within = arguments.get("path").and_then(Value::as_str);
+    let ignore_case = arguments.get("ignore_case").and_then(Value::as_bool) == Some(true);
+    let root = tree(database, &on(database, arguments)?)?;
+    let found = redpen_core::tree::search(&root, pattern, within, ignore_case, SEARCH_MOST)
+        .map_err(|error| error.to_string())?;
+    Ok(searched(&found, pattern))
+}
+
+fn searched(found: &redpen_core::tree::Found, pattern: &str) -> String {
+    if found.lines.is_empty() {
+        return format!("Nothing in the repository matches {pattern}.");
+    }
+    let mut text = found.lines.join("\n");
+    if found.more > 0 {
+        text.push_str(&format!(
+            "\n… and {} more lines. Narrow the search with path or a closer pattern.",
+            found.more
+        ));
+    }
+    text
+}
+
+fn files(database: &Database, arguments: &Value) -> Result<String, String> {
+    let within = arguments.get("path").and_then(Value::as_str);
+    let root = tree(database, &on(database, arguments)?)?;
+    Ok(listed(&redpen_core::tree::files(&root, within), within))
+}
+
+fn listed(files: &[String], within: Option<&str>) -> String {
+    if files.is_empty() {
+        return match within {
+            Some(within) => format!("No file's path contains {within}."),
+            None => "The repository has no files.".to_string(),
+        };
+    }
+    let mut text = files
+        .iter()
+        .take(FILES_MOST)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if files.len() > FILES_MOST {
+        text.push_str(&format!(
+            "\n… and {} more. Ask for those whose path contains a folder's name.",
+            files.len() - FILES_MOST
+        ));
+    }
+    text
+}
+
+fn read_file(database: &Database, arguments: &Value) -> Result<String, String> {
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or("Which file? Give its path.")?;
+    let start = arguments.get("start").and_then(Value::as_u64);
+    let end = arguments.get("end").and_then(Value::as_u64);
+    let root = tree(database, &on(database, arguments)?)?;
+    let text = redpen_core::tree::read(&root, path).map_err(|error| error.to_string())?;
+    Ok(numbered(&text, start, end))
+}
+
+/// `text`'s lines from `start` to `end`, numbered from 1, or no more than [`READ_MOST`] of them without an end, saying
+/// what's left out.
+fn numbered(text: &str, start: Option<u64>, end: Option<u64>) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return "The file is empty.".to_string();
+    }
+    let total = lines.len();
+    let first = usize::try_from(start.unwrap_or(1).max(1)).unwrap_or(usize::MAX);
+    if first > total {
+        return format!("The file has {total} lines.");
+    }
+    let last = match end {
+        Some(end) => usize::try_from(end)
+            .unwrap_or(usize::MAX)
+            .clamp(first, total),
+        None => total.min(first + READ_MOST - 1),
+    };
+    let mut said: String = lines[first - 1..last]
+        .iter()
+        .zip(first..)
+        .map(|(line, number)| format!("{number}\t{line}\n"))
+        .collect();
+    if first > 1 || last < total {
+        said.push_str(&format!(
+            "(lines {first}-{last} of {total}; ask for others with start and end)"
+        ));
+    }
+    said.trim_end().to_string()
+}
+
 /// The tools as commands, for an agent that can run a program but not reach an MCP server: `queue`, `mine`,
 /// `following` and `changed`, each with a filter of the words that follow, `show` and `diff` with a pull request,
 /// and `diff` with a path after it. The answer is what the tool says, or why it couldn't, for stderr.
@@ -473,6 +657,42 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             json!({ "pull": words.get(1), "path": words.get(2) }),
         ),
         Some("notes") => ("notes", json!({ "pull": words.get(1) })),
+        // `search owner/repo#1 pattern [path]`, `-i` anywhere to match either case.
+        Some("search") => {
+            let ignore_case = words.iter().any(|word| word == "-i");
+            let words: Vec<&String> = words.iter().filter(|word| *word != "-i").collect();
+            (
+                "search",
+                json!({
+                    "pull": words.get(1), "pattern": words.get(2), "path": words.get(3),
+                    "ignore_case": ignore_case,
+                }),
+            )
+        }
+        Some("files") => (
+            "files",
+            json!({ "pull": words.get(1), "path": words.get(2) }),
+        ),
+        // `read owner/repo#1 src/pool.rs:10-40`, or the path alone for the start of the file.
+        Some("read") => {
+            let (path, lines) = words
+                .get(2)
+                .map(|at| {
+                    at.split_once(':')
+                        .map_or((at.as_str(), None), |(path, lines)| (path, Some(lines)))
+                })
+                .unwrap_or_default();
+            let (start, end) = lines
+                .map(|lines| match lines.split_once('-') {
+                    Some((start, end)) => (start.parse::<u64>().ok(), end.parse::<u64>().ok()),
+                    None => (lines.parse::<u64>().ok(), None),
+                })
+                .unwrap_or_default();
+            (
+                "read_file",
+                json!({ "pull": words.get(1), "path": path, "start": start, "end": end }),
+            )
+        }
         // `note owner/repo#1 path:12-14 wrong The words`, or `path` alone for the whole file.
         Some("note") => {
             let (path, lines) = words
@@ -571,13 +791,16 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 21] = [
     "queue",
     "mine",
     "following",
     "changed",
     "show",
     "diff",
+    "search",
+    "files",
+    "read",
     "notes",
     "note",
     "suggest",
@@ -600,8 +823,15 @@ pub const USAGE: &str = "Usage: redpen <command>
   changed [filter]         everything new since you last looked
   show owner/repo#123      one pull request in full, with its conversation
   diff owner/repo#123 [path]  what it changes, or only the files whose path contains path
+  search owner/repo#123 pattern [path] [-i]
+                           lines of the whole repository at its head matching a regular expression, as
+                           ripgrep reads it, in files whose path contains path; -i for either case
+  files owner/repo#123 [path]  the repository's files at its head, or those whose path contains path
+  read owner/repo#123 path[:start[-end]]
+                           a file of the repository at its head, its lines numbered
   notes owner/repo#123     the notes on its changes, and the repository's House notes
-                           (here and in note and reply, a folder such as . names its clone's Local Changes)
+                           (here and in search, files, read, note and reply, a folder such as . names its
+                           clone's Local Changes)
   note owner/repo#123 path[:start[-end]] wrong|consider|note|house text
                            writes a note on those lines of the diff, as it numbers them
   suggest owner/repo#123 path:start[-end] code [why]
@@ -1541,7 +1771,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Polled, USAGE, answer, command, diff_said, poll, poll_command, serve, skill, skill_command,
+        Polled, USAGE, answer, command, diff_said, numbered, poll, poll_command, serve, skill,
+        skill_command,
     };
     use redpen_core::Verdict;
     use redpen_core::local::Checkout;
@@ -1692,7 +1923,10 @@ mod tests {
                 "tour_reply",
                 "draft_reply",
                 "resolve_note",
-                "diff"
+                "diff",
+                "search",
+                "files",
+                "read_file"
             ]
         );
     }
@@ -2120,6 +2354,64 @@ diff --git a/README.md b/README.md
         let key = Checkout::open(&root).unwrap().key();
         let notes = database.notes(&key, "anything").unwrap();
         assert_eq!(notes.len(), 2);
+    }
+
+    #[test]
+    fn an_agent_searches_lists_and_reads_the_whole_clone_of_local_changes_untracked_files_too() {
+        let database = database();
+        let root = clone("whole");
+        std::fs::write(root.join("lease.rs"), "pub fn lease() {}\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(root.join("target/lease.rs"), "pub fn lease() {}\n").unwrap();
+        let folder = root.display().to_string();
+        insta::assert_snapshot!(command(&database, &words(&format!("search {folder} lease\\( -i"))).unwrap(), @"
+        lease.rs:1:pub fn lease() {}
+        pool.rs:2:    lease();
+        ");
+        assert_eq!(
+            command(&database, &words(&format!("search {folder} release"))).unwrap(),
+            "Nothing in the repository matches release."
+        );
+        insta::assert_snapshot!(command(&database, &words(&format!("files {folder}"))).unwrap(), @"
+        .gitignore
+        lease.rs
+        pool.rs
+        ");
+        insta::assert_snapshot!(command(&database, &words(&format!("read {folder} pool.rs:2-3"))).unwrap(), @"
+        2	    lease();
+        3	    work();
+        (lines 2-3 of 4; ask for others with start and end)
+        ");
+        assert_eq!(
+            call(
+                &database,
+                "read_file",
+                json!({ "pull": folder, "path": "../elsewhere" })
+            ),
+            "../elsewhere is outside the repository"
+        );
+    }
+
+    #[test]
+    fn a_long_file_is_read_a_part_at_a_time() {
+        let text: String = (1..=1200).map(|line| format!("line {line}\n")).collect();
+        let said = numbered(&text, None, None);
+        assert!(said.starts_with("1\tline 1\n"));
+        assert!(
+            said.ends_with(
+                "500\tline 500\n(lines 1-500 of 1200; ask for others with start and end)"
+            )
+        );
+        assert_eq!(
+            numbered(&text, Some(1200), None),
+            "1200\tline 1200\n(lines 1200-1200 of 1200; ask for others with start and end)"
+        );
+        assert_eq!(
+            numbered(&text, Some(1300), None),
+            "The file has 1200 lines."
+        );
+        assert_eq!(numbered("a\nb\n", None, None), "1\ta\n2\tb");
     }
 
     #[test]

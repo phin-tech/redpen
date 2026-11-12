@@ -50,7 +50,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   `~/Library/Caches/tech.phin.redpen/agent` with a `redpen` link on its `PATH`, and conversations kept in
   `conversations/` beside the settings. Its part of Settings is Typecase's too (`typecase::agent_settings`). Its tools are `redpen_mcp`'s, and any MCP servers of yours (`[[mcp]]` in the settings file, pasted in as JSON in
   Settings › Agent), as an MCP server or as commands (`redpen queue`,
-  `redpen diff owner/repo#1`); what it's told is `redpen_core::agent::prompt`.
+  `redpen diff owner/repo#1`); what it's told is `redpen_core::agent::prompt`. Past the diff, `search`, `files` and
+  `read_file` (`redpen search`, `files`, `read`) read the whole repository: Local Changes in their clone, a pull
+  request in its Repository Copy (`redpen_core::copies`: a shallow store per repository in
+  `~/Library/Caches/tech.phin.redpen/repos`, fetched with the Account's token in git's environment, and a folder per
+  pull request at its head, made under a lock and renamed into place, since the app and `redpen mcp` are separate
+  processes). Searching and walking are ripgrep's crates in the process (`redpen_core::tree`), not `rg`.
 - Prompts (`redpen_core::prompts`): messages to the agent kept under a name, Red Pen's own (`BUILT_IN`, written for its
   tools) and yours from `[[prompts]]` in the settings file (the first nine as `ask.own-1`…, ⌥⌘1…). Each is about the
   pull request you're looking at or the whole queue, and `view::ask_prompt` sends it at once in that conversation.
