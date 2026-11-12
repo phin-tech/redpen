@@ -58,6 +58,8 @@ enum Undo {
     Hold(String),
     /// A repository excluded, and how it was excluded before, if it was.
     Exclude(String, Option<Excluded>),
+    /// A picked pull request put back, by its Account, `owner/name` and number.
+    Unpick(i64, String, u64),
 }
 
 /// What a pull request changes, as a unified diff, as far as it's been fetched.
@@ -561,6 +563,17 @@ impl Queue {
         for (account, result) in results {
             match result {
                 Ok(pulls) => {
+                    // A picked pull request that didn't come back is merged, closed or gone, so it's put back.
+                    for (repo, number) in &account.picks {
+                        let open = pulls.iter().any(|pull| {
+                            pull.repo.eq_ignore_ascii_case(repo) && pull.number == *number
+                        });
+                        if !open {
+                            self.data(cx, "not put back", |database| {
+                                database.unpick(account.id, repo, *number)
+                            });
+                        }
+                    }
                     let excluded = self.excluded_repos(cx);
                     for (event, pull) in self.watch.news(account.id, &pulls, Timestamp::now()) {
                         // An excluded repository's news is none of yours for now, hooks included.
@@ -589,6 +602,78 @@ impl Queue {
         }
         self.refreshed = Some(Timestamp::now());
         self.rebuild(cx);
+    }
+
+    /// Picks the pull request `text` names (`owner/name#12`, or its address) to review, though it asks nothing of you,
+    /// through the Account on its host: it's fetched to see it's there and open, then kept, and listed under Picked.
+    /// Says its `Pull::key`, to show it, or why it couldn't be picked.
+    pub fn pick(&mut self, text: &str, cx: &mut Context<Self>) -> Task<anyhow::Result<String>> {
+        let Some((host, repo, number)) = redpen_core::pull_to_pick(text) else {
+            return Task::ready(Err(anyhow::anyhow!(
+                t!("That isn't a pull request. Write owner/name#12, or paste its address.")
+                    .into_owned()
+            )));
+        };
+        let accounts = database::accounts(cx);
+        // Without a host it's on GitHub, unless there's only one Account to look through.
+        let account = match &host {
+            Some(host) => accounts
+                .iter()
+                .find(|account| account.host.eq_ignore_ascii_case(host)),
+            None if accounts.len() == 1 => accounts.first(),
+            None => accounts.iter().find(|account| account.host == "github.com"),
+        };
+        let Some(account) = account.cloned() else {
+            let host = host.unwrap_or_else(|| "github.com".to_string());
+            return Task::ready(Err(anyhow::anyhow!(
+                t!(
+                    "There's no Account on %{host}. Add one in Settings › Accounts.",
+                    host = host
+                )
+                .into_owned()
+            )));
+        };
+        let name = format!("{repo}#{number}");
+        let fetch = cx.background_spawn({
+            let (account, repo) = (account.clone(), repo.clone());
+            async move { redpen_forges::fetch_pick(&account, &repo, number) }
+        });
+        cx.spawn(async move |this, cx| {
+            let pull = match fetch.await {
+                Ok(Some(pull)) => pull,
+                Ok(None) => {
+                    anyhow::bail!(t!("%{pull} is merged or closed.", pull = name).into_owned())
+                }
+                Err(error) => return Err(error),
+            };
+            let key = pull.key();
+            this.update(cx, |queue, cx| {
+                queue.data(cx, "not picked", |database| {
+                    database.pick(account.id, &pull.repo, pull.number)
+                });
+                queue.pulls.retain(|had| {
+                    !(had.account == pull.account
+                        && had.repo == pull.repo
+                        && had.number == pull.number)
+                });
+                queue.pulls.push(pull);
+                queue.accounts = database::accounts(cx);
+                queue.rebuild(cx);
+            })?;
+            Ok(key)
+        })
+    }
+
+    /// Puts back pull request `number` of `repo`, picked through `account`, so it's listed only if it concerns you.
+    fn unpick(&mut self, account: i64, repo: &str, number: u64, cx: &mut Context<Self>) {
+        self.data(cx, "not put back", |database| {
+            database.unpick(account, repo, number)
+        });
+        for pull in &mut self.pulls {
+            if pull.account == account && pull.repo == repo && pull.number == number {
+                pull.picked = false;
+            }
+        }
     }
 
     /// Shows `pulls` as though an Account had just given them, for tests and captures.
@@ -675,6 +760,14 @@ impl Queue {
 
     /// Snoozes `item` until `until`, or with none, Dismisses it.
     pub fn hold(&mut self, item: &Item, until: Option<Timestamp>, cx: &mut Context<Self>) {
+        // Dismissing a picked pull request is being done with it: it's put back, not held.
+        if item.place == redpen_core::pull::Place::Picked && until.is_none() {
+            let pull = &item.pull;
+            self.unpick(pull.account, &pull.repo, pull.number, cx);
+            self.undo
+                .push(Undo::Unpick(pull.account, pull.repo.clone(), pull.number));
+            return self.rebuild(cx);
+        }
         let key = item.pull.key();
         let hold = Hold {
             until,
@@ -896,6 +989,16 @@ impl Queue {
             None => return false,
             Some(Undo::Hold(key)) => {
                 self.data(cx, "not released", |database| database.release(&key));
+            }
+            Some(Undo::Unpick(account, repo, number)) => {
+                self.data(cx, "not picked", |database| {
+                    database.pick(account, &repo, number)
+                });
+                for pull in &mut self.pulls {
+                    if pull.account == account && pull.repo == repo && pull.number == number {
+                        pull.picked = true;
+                    }
+                }
             }
             Some(Undo::Exclude(repo, before)) => {
                 self.change_excluded(cx, |excluded| {
@@ -1182,6 +1285,7 @@ mod sample {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            picked: false,
             labels: vec![],
             topics: vec![],
             comments: 0,
@@ -1279,6 +1383,7 @@ mod sample {
             },
             Pull {
                 followed: true,
+                picked: false,
                 labels: vec![Label::new("design", "c5def5")],
                 ..pull(
                     1203,
@@ -1290,6 +1395,7 @@ mod sample {
             },
             Pull {
                 followed: true,
+                picked: false,
                 bot: true,
                 labels: vec![Label::new("dependencies", "0366d6")],
                 ..pull(

@@ -23,7 +23,7 @@ pub mod tours;
 pub use agent::{AcpAgent, AgentKind, Chosen};
 pub use files::{move_files, write_atomically};
 pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
-pub use links::{link_target, path_from_file_url, repo_to_follow};
+pub use links::{link_target, path_from_file_url, pull_to_pick, repo_to_follow};
 pub use lists::{
     Hold, IS, Item, Lists, MARKS, Narrow, Section, SnoozeFor, Stack, filter_kinds, mark_said,
     mark_word, stacks,

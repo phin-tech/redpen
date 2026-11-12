@@ -257,7 +257,7 @@ impl Item {
                 }
             }
             Place::Yours(Yours::Draft) => "draft".to_string(),
-            Place::Following => format!("from {}", self.pull.author),
+            Place::Picked | Place::Following => format!("from {}", self.pull.author),
         }
     }
 }
@@ -265,6 +265,8 @@ impl Item {
 /// Every list, in the order they're shown.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Lists {
+    /// Picked to review, though they ask nothing of you.
+    pub picked: Vec<Item>,
     /// Direct Requests and Returns: the main part of the Review Queue.
     pub review: Vec<Item>,
     pub team: Vec<Item>,
@@ -280,6 +282,7 @@ pub struct Lists {
 /// A section of [`Lists`], for showing them in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    Picked,
     Review,
     Team,
     YourMove,
@@ -289,7 +292,8 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
+        Section::Picked,
         Section::Review,
         Section::Team,
         Section::YourMove,
@@ -300,6 +304,7 @@ impl Section {
 
     pub fn title(self) -> &'static str {
         match self {
+            Section::Picked => "Picked",
             Section::Review => "Review Queue",
             Section::Team => "Team Requests",
             Section::YourMove => "Your Move",
@@ -347,6 +352,7 @@ impl Lists {
                 Place::Yours(Yours::YourMove(_)) => &mut lists.your_move,
                 Place::Yours(Yours::WaitingOnOthers) => &mut lists.waiting,
                 Place::Yours(Yours::Draft) => &mut lists.drafts,
+                Place::Picked => &mut lists.picked,
                 Place::Following => &mut lists.following,
             };
             let changes = changes(&pull, seen.get(&pull.key()));
@@ -365,6 +371,7 @@ impl Lists {
             list.sort_by_key(|item| item.pull.opened);
         }
         for list in [
+            &mut lists.picked,
             &mut lists.your_move,
             &mut lists.waiting,
             &mut lists.drafts,
@@ -379,6 +386,7 @@ impl Lists {
     /// one's pull requests in the order the list had them.
     pub fn grouped_by_repo(mut self) -> Lists {
         for list in [
+            &mut self.picked,
             &mut self.review,
             &mut self.team,
             &mut self.your_move,
@@ -393,6 +401,7 @@ impl Lists {
 
     pub fn section(&self, section: Section) -> &[Item] {
         match section {
+            Section::Picked => &self.picked,
             Section::Review => &self.review,
             Section::Team => &self.team,
             Section::YourMove => &self.your_move,
@@ -444,7 +453,7 @@ pub fn filter_kinds() -> Vec<Kind> {
 }
 
 /// What `is:` can say of a pull request, and what each means.
-pub const IS: [(&str, &str); 15] = [
+pub const IS: [(&str, &str); 16] = [
     ("direct", "Asked of you by name"),
     ("return", "New since your review"),
     ("team", "Asked of a team you're on"),
@@ -453,6 +462,7 @@ pub const IS: [(&str, &str); 15] = [
     ("waiting", "Waiting on others"),
     ("draft", "A draft"),
     ("following", "In a repository you follow"),
+    ("picked", "Picked to review"),
     ("changed", "Changed since you looked"),
     ("bot", "Opened by a bot"),
     ("stacked", "In a stack of pull requests"),
@@ -520,6 +530,7 @@ impl Narrow {
                 "waiting" => item.place == Place::Yours(Yours::WaitingOnOthers),
                 "draft" => pull.draft,
                 "following" => item.place == Place::Following,
+                "picked" => item.place == Place::Picked,
                 "changed" => !item.changes.is_empty(),
                 "bot" => pull.bot,
                 "stacked" => item.stack.is_some(),
@@ -579,6 +590,7 @@ impl Lists {
                 .collect()
         };
         Lists {
+            picked: keep(&self.picked),
             review: keep(&self.review),
             team: keep(&self.team),
             your_move: keep(&self.your_move),

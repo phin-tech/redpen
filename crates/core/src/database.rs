@@ -138,6 +138,14 @@ const MIGRATIONS: &[&str] = &[
         at TEXT NOT NULL
     );
     CREATE INDEX tour_thread_by_tour ON tour_thread (tour);",
+    // 17: pull requests you picked to review through an Account, though they ask nothing of you, as `owner/name` and
+    // their number.
+    "CREATE TABLE picked (
+        account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        PRIMARY KEY (account, repo, number)
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -206,6 +214,7 @@ impl Database {
                 },
                 follows: vec![],
                 orgs: vec![],
+                picks: vec![],
             })
         })?;
         let mut accounts: Vec<Account> = rows.collect::<Result<_, _>>()?;
@@ -215,7 +224,16 @@ impl Database {
         let mut orgs = self
             .connection
             .prepare("SELECT org FROM orgs WHERE account = ?1 ORDER BY rowid")?;
+        let mut picks = self
+            .connection
+            .prepare("SELECT repo, number FROM picked WHERE account = ?1 ORDER BY repo, number")?;
         for account in &mut accounts {
+            account.picks = picks
+                // SQLite keeps whole numbers signed; a pull request's number is never past them.
+                .query_map(params![account.id], |row| {
+                    Ok((row.get(0)?, row.get::<_, i64>(1)?.unsigned_abs()))
+                })?
+                .collect::<Result<_, _>>()?;
             account.follows = follows
                 .query_map(params![account.id], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
@@ -252,6 +270,25 @@ impl Database {
         self.connection.execute(
             "INSERT OR IGNORE INTO follows (account, repo) VALUES (?1, ?2)",
             params![account, repo],
+        )?;
+        Ok(())
+    }
+
+    /// Picks pull request `number` of `repo` (`owner/name`) to review through an Account, though it asks nothing of
+    /// you, so it's fetched with the rest and listed under Picked until it closes or is put back.
+    pub fn pick(&self, account: i64, repo: &str, number: u64) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO picked (account, repo, number) VALUES (?1, ?2, ?3)",
+            params![account, repo, number as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Puts back a pull request picked to review, as when it's closed or you're done with it.
+    pub fn unpick(&self, account: i64, repo: &str, number: u64) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "DELETE FROM picked WHERE account = ?1 AND repo = ?2 AND number = ?3",
+            params![account, repo, number as i64],
         )?;
         Ok(())
     }
@@ -1086,6 +1123,28 @@ mod tests {
             .query_row("SELECT count(*) FROM follows", [], |row| row.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn an_account_keeps_the_pull_requests_picked_through_it_until_they_are_put_back() {
+        let database = Database::in_memory().unwrap();
+        let id = database
+            .add_account(Forge::GitHub, "github.com", "sam", TokenSource::Gh)
+            .unwrap();
+        database.pick(id, "phin-tech/redpen", 12).unwrap();
+        database.pick(id, "phin-tech/redpen", 12).unwrap();
+        database.pick(id, "phin-tech/typecase", 3).unwrap();
+        database.unpick(id, "phin-tech/typecase", 3).unwrap();
+        assert_eq!(
+            database.accounts().unwrap()[0].picks,
+            [("phin-tech/redpen".to_string(), 12)]
+        );
+        database.remove_account(id).unwrap();
+        let left: i64 = database
+            .connection
+            .query_row("SELECT count(*) FROM picked", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "gone with its Account");
     }
 
     #[test]

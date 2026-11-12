@@ -60,11 +60,56 @@ pub fn repo_to_follow(text: &str) -> Option<(Option<String>, String)> {
     Some((host, format!("{owner}/{name}")))
 }
 
+/// The pull request `text` names, to pick to review: `owner/name#12`, or its address on a Forge, which says the host
+/// too: `https://github.com/owner/name/pull/12`, or Forgejo's and Gitea's `…/owner/name/pulls/12`. Anything after the
+/// number, such as `/files` or `#discussion…`, is left out.
+pub fn pull_to_pick(text: &str) -> Option<(Option<String>, String, u64)> {
+    let text = text.trim();
+    if !text.contains("://") {
+        let (repo, number) = text.split_once('#')?;
+        let (host, repo) = repo_to_follow(repo)?;
+        return Some((host, repo, number.trim().parse().ok().filter(|n| *n > 0)?));
+    }
+    let (_, rest) = text.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let path = path.split(['#', '?']).next().unwrap_or_default();
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if !matches!(parts.next()?, "pull" | "pulls") {
+        return None;
+    }
+    let number: u64 = parts.next()?.parse().ok().filter(|n| *n > 0)?;
+    let (_, repo) = repo_to_follow(&format!("{owner}/{name}"))?;
+    Some((Some(host.to_lowercase()), repo, number))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::repo_to_follow;
     use super::{link_target, path_from_file_url};
+    use super::{pull_to_pick, repo_to_follow};
     use std::path::PathBuf;
+
+    #[test]
+    fn a_pull_request_to_pick_is_named_by_its_number_or_its_address() {
+        assert_eq!(
+            pull_to_pick("phin-tech/redpen#12"),
+            Some((None, "phin-tech/redpen".into(), 12))
+        );
+        assert_eq!(
+            pull_to_pick("https://github.com/phin-tech/redpen/pull/12/files#diff-1"),
+            Some((Some("github.com".into()), "phin-tech/redpen".into(), 12))
+        );
+        assert_eq!(
+            pull_to_pick("https://git.phin.tech/sam/typecase/pulls/3"),
+            Some((Some("git.phin.tech".into()), "sam/typecase".into(), 3))
+        );
+        assert_eq!(pull_to_pick("phin-tech/redpen"), None, "no number");
+        assert_eq!(pull_to_pick("phin-tech/redpen#0"), None);
+        assert_eq!(
+            pull_to_pick("https://github.com/phin-tech/redpen/issues/12"),
+            None
+        );
+    }
 
     #[test]
     fn a_file_url_becomes_its_path() {

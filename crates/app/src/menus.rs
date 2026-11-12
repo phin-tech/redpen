@@ -86,6 +86,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
             vec![
                 run(t!("New Window"), "file.new"),
                 run(t!("Review Local Changes…"), "local.open"),
+                run(t!("Review a Pull Request…"), "queue.pick"),
                 MenuItem::separator(),
                 run(t!("Close Window"), "file.close"),
             ],

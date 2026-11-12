@@ -587,6 +587,44 @@ impl MainView {
     }
 
     /// Asks which clone to review the Local Changes of, and opens them over the lists.
+    /// Review a Pull Request…: asks for one that asks nothing of you, picks it, and selects it once it's listed.
+    fn pick_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            self.say(
+                t!("Pull requests are picked in your own window, not the examples'.").into_owned(),
+                cx,
+            );
+            return;
+        }
+        let Some(queue) = self.queue.clone() else {
+            return;
+        };
+        let view = cx.entity().downgrade();
+        crate::picks::ask(window, cx, move |text, window, cx| {
+            let picking = queue.update(cx, |queue, cx| queue.pick(&text, cx));
+            let view = view.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let picked = picking.await;
+                    let _ = view.update_in(cx, |this, window, cx| match picked {
+                        Ok(key) => {
+                            if this.changes.is_some() {
+                                this.close_changes(window, cx);
+                            }
+                            let rows: Vec<String> =
+                                this.lists(cx).rows().map(|item| item.pull.key()).collect();
+                            if let Some(at) = rows.iter().position(|row| *row == key) {
+                                this.select(at as isize, cx);
+                            }
+                            this.say(t!("Picked to review: it's under Picked.").into_owned(), cx);
+                        }
+                        Err(error) => this.say(format!("{error:#}"), cx),
+                    });
+                })
+                .detach();
+        });
+    }
+
     fn pick_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The examples keep what's done to them in memory, and notes on your own code would be lost with them.
         if self.examples(cx) {
@@ -995,6 +1033,7 @@ impl MainView {
             "ask.own-9" => self.ask_prompt(name, window, cx),
             "queue.changes" => self.open_changes(window, cx),
             "local.open" => self.pick_local(window, cx),
+            "queue.pick" => self.pick_pull(window, cx),
             // Notes are written on the changes, so without them open these do nothing.
             "changes.note"
             | "changes.ink"
@@ -2496,6 +2535,7 @@ mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            picked: false,
             labels: vec![],
             topics: vec![],
             comments: 0,

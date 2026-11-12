@@ -310,8 +310,43 @@ fn checks(status: &Status) -> Checks {
 
 fn pull(api: &Api, account: i64, viewer: &str, issue: &Issue) -> anyhow::Result<Pull> {
     let repo = &issue.repository.full_name;
-    let number = issue.number;
-    let detail: Detail = api.get(&format!("/repos/{repo}/pulls/{number}"))?;
+    let detail: Detail = api.get(&format!("/repos/{repo}/pulls/{}", issue.number))?;
+    pull_of(api, account, viewer, repo, detail)
+}
+
+/// Pull request `number` of `repo` (`owner/name`), as the searches would bring it, if it's still open; none once it's
+/// merged or closed. A repository or number that isn't there, or can't be seen, is an error.
+pub fn fetch_one(
+    account: &Account,
+    token: &str,
+    repo: &str,
+    number: u64,
+) -> anyhow::Result<Option<Pull>> {
+    let api = api(account, token);
+    let viewer: User = api.get("/user")?;
+    let detail: Detail = api
+        .get(&format!("/repos/{repo}/pulls/{number}"))
+        .with_context(|| format!("{repo}#{number}"))?;
+    if detail.state != "open" {
+        return Ok(None);
+    }
+    let mut pull = pull_of(&api, account.id, &viewer.login, repo, detail)?;
+    pull.topics = api
+        .get::<Topics>(&format!("/repos/{repo}/topics"))
+        .map(|found| found.topics)
+        .unwrap_or_default();
+    Ok(Some(pull))
+}
+
+/// `detail`, of `repo`, with its reviews, checks and the reply after yours, as a pull request.
+fn pull_of(
+    api: &Api,
+    account: i64,
+    viewer: &str,
+    repo: &str,
+    detail: Detail,
+) -> anyhow::Result<Pull> {
+    let number = detail.number;
     let all: Vec<ReviewItem> = api.get(&format!("/repos/{repo}/pulls/{number}/reviews"))?;
     let status: Status = api.get(&format!("/repos/{repo}/commits/{}/status", detail.head.sha))?;
     let reviews = latest_reviews(all);
@@ -433,6 +468,7 @@ fn into_pull(
         checks,
         conflicts: detail.mergeable == Some(false),
         followed: false,
+        picked: false,
         labels: detail
             .labels
             .unwrap_or_default()
@@ -482,6 +518,9 @@ struct Detail {
     comments: u32,
     #[serde(default)]
     review_comments: u32,
+    /// `open` or `closed`, a merged one being closed.
+    #[serde(default)]
+    state: String,
 }
 
 #[derive(Deserialize)]
@@ -646,6 +685,7 @@ mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            picked: false,
             labels: vec![],
             topics: vec![],
             comments: 0,

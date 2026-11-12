@@ -56,16 +56,59 @@ pub fn fetch(account: &Account, known: &[Pull], say: &dyn Fn(Step)) -> anyhow::R
         Forge::GitHub => github::fetch(account, &token, say)?,
         Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token, known, say)?,
     };
+    // Picked pull requests the searches didn't find, one at a time: they ask nothing of you, so only their number
+    // finds them. One that's closed, gone or can't be seen is left out, and the app puts it back.
+    for (repo, number) in &account.picks {
+        let found = pulls
+            .iter()
+            .any(|pull| pull.repo.eq_ignore_ascii_case(repo) && pull.number == *number);
+        if found {
+            continue;
+        }
+        match fetch_one(account, &token, repo, *number) {
+            Ok(Some(pull)) => pulls.push(pull),
+            Ok(None) => {}
+            Err(error) => tracing::warn!("{repo}#{number}: {error:#}"),
+        }
+    }
     // However a pull request was found, it's in a followed repository if its repository is followed.
     for pull in &mut pulls {
+        pull.picked = account
+            .picks
+            .iter()
+            .any(|(repo, number)| repo.eq_ignore_ascii_case(&pull.repo) && *number == pull.number);
         pull.followed = account
             .follows
             .iter()
             .any(|repo| repo.eq_ignore_ascii_case(&pull.repo));
     }
-    // Only the organizations named, for a Forge whose searches can't be narrowed to them, but whatever's followed.
-    pulls.retain(|pull| pull.followed || account.brings(&pull.repo));
+    // Only the organizations named, for a Forge whose searches can't be narrowed to them, but whatever's followed or
+    // picked.
+    pulls.retain(|pull| pull.followed || pull.picked || account.brings(&pull.repo));
     Ok(pulls)
+}
+
+/// Pull request `number` of `repo` (`owner/name`) on `account`, picked to review, if it's open: none once it's merged
+/// or closed. An address that names nothing you can see is an error saying so, for when it's picked.
+pub fn fetch_pick(account: &Account, repo: &str, number: u64) -> anyhow::Result<Option<Pull>> {
+    let token = token::get(account)?;
+    let mut pull = fetch_one(account, &token, repo, number)?;
+    if let Some(pull) = &mut pull {
+        pull.picked = true;
+    }
+    Ok(pull)
+}
+
+fn fetch_one(
+    account: &Account,
+    token: &str,
+    repo: &str,
+    number: u64,
+) -> anyhow::Result<Option<Pull>> {
+    match account.forge {
+        Forge::GitHub => github::fetch_one(account, token, repo, number),
+        Forge::Forgejo | Forge::Gitea => gitea::fetch_one(account, token, repo, number),
+    }
 }
 
 /// Everything said on `pull`, oldest first: replies, reviews and comments on lines.

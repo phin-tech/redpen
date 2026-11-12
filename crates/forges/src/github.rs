@@ -51,6 +51,14 @@ fragment pull on PullRequest {
 
 const OPEN: &str = "is:open is:pr archived:false";
 
+/// One pull request by its number, for one picked to review: a search can't ask for a number.
+const ONE: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { state ...pull } }
+}
+"#;
+
 fn endpoint(host: &str) -> String {
     if host == "github.com" {
         "https://api.github.com/graphql".to_string()
@@ -150,6 +158,47 @@ pub fn fetch(account: &Account, token: &str, say: &dyn Fn(Step)) -> anyhow::Resu
     say(Step::Stacks);
     attach_stacks(&account.host, token, &mut pulls);
     Ok(pulls)
+}
+
+/// Pull request `number` of `repo` (`owner/name`), as the searches would bring it, if it's still open; none once it's
+/// merged or closed. A repository or number that isn't there, or can't be seen, is an error.
+pub fn fetch_one(
+    account: &Account,
+    token: &str,
+    repo: &str,
+    number: u64,
+) -> anyhow::Result<Option<Pull>> {
+    #[derive(Deserialize)]
+    struct One {
+        viewer: Login,
+        repository: Option<OneRepository>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct OneRepository {
+        pull_request: Option<OnePull>,
+    }
+    #[derive(Deserialize)]
+    struct OnePull {
+        state: String,
+        #[serde(flatten)]
+        node: Node,
+    }
+    let (owner, name) = repo
+        .split_once('/')
+        .with_context(|| format!("{repo} isn't owner/name"))?;
+    let one: One = ask(
+        &account.host,
+        token,
+        &format!("{ONE}{FRAGMENT}"),
+        json!({ "owner": owner, "name": name, "number": number }),
+    )
+    .with_context(|| format!("{repo}#{number}"))?;
+    let pull = one
+        .repository
+        .and_then(|repository| repository.pull_request)
+        .with_context(|| format!("there's no pull request {repo}#{number} that you can see"))?;
+    Ok((pull.state == "OPEN").then(|| pull.node.into_pull(account.id, &one.viewer.login)))
 }
 
 /// Whether GitHub gave up on a query for taking too long, as it does with a 502, or with an error that says so.
@@ -838,6 +887,7 @@ impl Node {
             checks,
             conflicts: self.mergeable == "CONFLICTING",
             followed: false,
+            picked: false,
             labels: self
                 .labels
                 .nodes
@@ -888,6 +938,7 @@ mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            picked: false,
             labels: vec![],
             topics: vec![],
             comments: 0,

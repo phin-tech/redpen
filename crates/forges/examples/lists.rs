@@ -21,6 +21,7 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or_default(),
         // `REDPEN_ORGS="acme acme-labs"` brings only theirs.
         orgs: redpen_core::orgs_from(&std::env::var("REDPEN_ORGS").unwrap_or_default()),
+        picks: vec![],
     };
     let lists = Lists::make(
         redpen_forges::fetch(&account, &[], &|step| eprintln!("{step:?}"))?,

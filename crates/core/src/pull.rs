@@ -61,6 +61,8 @@ pub struct Account {
     /// The organizations (or users) whose repositories it brings pull requests from, as on a work machine that
     /// should see only work; none for every one. Repositories it follows are brought whatever their owner.
     pub orgs: Vec<String>,
+    /// Pull requests picked to review through it, though they ask nothing of you, as `owner/name` and number.
+    pub picks: Vec<(String, u64)>,
 }
 
 impl Account {
@@ -154,6 +156,9 @@ pub struct Pull {
     pub conflicts: bool,
     /// In a repository you follow.
     pub followed: bool,
+    /// Picked to review, though it asks nothing of you.
+    #[serde(default)]
+    pub picked: bool,
     #[serde(default)]
     pub labels: Vec<Label>,
     /// The repository's topics.
@@ -246,6 +251,7 @@ impl Pull {
     /// Which list it belongs in, if any.
     pub fn place(&self) -> Option<Place> {
         self.concerns_you()
+            .or_else(|| self.picked.then_some(Place::Picked))
             .or_else(|| self.followed.then_some(Place::Following))
     }
 
@@ -326,6 +332,8 @@ impl Pull {
 pub enum Place {
     Review(Waiting),
     Yours(Yours),
+    /// Picked to review, asking nothing of you.
+    Picked,
     /// In a repository you follow, asking nothing of you.
     Following,
 }
@@ -340,6 +348,7 @@ impl Place {
             Place::Yours(Yours::YourMove(_)) => "your-move",
             Place::Yours(Yours::WaitingOnOthers) => "waiting",
             Place::Yours(Yours::Draft) => "draft",
+            Place::Picked => "picked",
             Place::Following => "following",
         }
     }
@@ -462,6 +471,7 @@ pub(crate) mod tests {
             checks: Checks::Passing,
             conflicts: false,
             followed: false,
+            picked: false,
             labels: vec![],
             topics: vec![],
             comments: 0,
@@ -547,6 +557,7 @@ pub(crate) mod tests {
             token: TokenSource::Gh,
             follows: vec![],
             orgs: vec![],
+            picks: vec![],
         };
         assert!(account.brings("me/dotfiles"), "every one, with none named");
         account.orgs = orgs_from("@PrefectHQ, org:prefect-labs  prefecthq");
@@ -578,6 +589,16 @@ pub(crate) mod tests {
         assert_eq!(followed.place(), Some(Place::Following));
         followed.requested = vec![Reviewer::User("me".to_string())];
         assert_eq!(followed.place(), Some(Place::Review(Waiting::Direct)));
+    }
+
+    #[test]
+    fn a_pull_you_picked_is_picked_unless_it_concerns_you_and_comes_before_following() {
+        let mut picked = pull(1);
+        picked.picked = true;
+        picked.followed = true;
+        assert_eq!(picked.place(), Some(Place::Picked), "picked comes first");
+        picked.requested = vec![Reviewer::User("me".to_string())];
+        assert_eq!(picked.place(), Some(Place::Review(Waiting::Direct)));
     }
 
     fn yours(number: u64) -> Pull {

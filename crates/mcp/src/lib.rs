@@ -1614,6 +1614,7 @@ mod tests {
             },
             conflicts: false,
             followed: false,
+            picked: false,
             labels: vec![],
             topics: vec![],
             comments: 0,

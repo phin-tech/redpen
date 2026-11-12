@@ -18,6 +18,7 @@ mod menu_bar;
 mod menus;
 mod opened;
 mod palette;
+mod picks;
 mod queue;
 mod restore;
 #[cfg(feature = "screenshot")]

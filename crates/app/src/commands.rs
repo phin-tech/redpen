@@ -101,6 +101,7 @@ pub const COMMANDS: &[&str] = &[
     "queue.mark-waiting",
     "queue.next",
     "queue.open",
+    "queue.pick",
     "queue.preview",
     "queue.preview-down",
     "queue.preview-up",
