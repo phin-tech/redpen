@@ -16,11 +16,12 @@ license = "Apache-2.0"
 redpen-core = { path = "crates/core" }
 redpen-forges = { path = "crates/forges" }
 redpen-mcp = { path = "crates/mcp" }
-# Parts shared with the other apps, from a checkout beside this one (sam/typecase on Forgejo).
-typecase = { path = "../typecase" }
-typecase-dates = { path = "../typecase/crates/dates" }
-typecase-query = { path = "../typecase/crates/query" }
-typecase-agent = { path = "../typecase/crates/agent" }
+# Parts shared with the other apps, from a tag of sam/typecase on Forgejo, as the other apps take them. To try a change
+# to Typecase here before it's tagged, point these at a checkout beside this one (`path = "../typecase"`).
+typecase = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.24.0" }
+typecase-dates = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.24.0" }
+typecase-query = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.24.0" }
+typecase-agent = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.24.0" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 tracing = "0.1"

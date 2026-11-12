@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notes_font_is_kept_as_a_word_or_a_familys_name() {
+    fn a_notes_font_is_kept_as_a_word_or_the_name_of_a_family() {
         let path = scratch("note-font");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         for (written, font) in [

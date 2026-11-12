@@ -46,3 +46,5 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Typecase, the parts shared with the other apps, taken from its tags.
+allow-git = ["https://git.phin.tech/sam/typecase.git"]
