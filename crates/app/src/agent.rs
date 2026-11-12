@@ -45,7 +45,8 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
     .command("redpen", binary)
     .acp(|cx| settings::current(cx).acp.map(|choice| choice.agent))
     .chosen(|cx, agent| settings::current(cx).chosen(agent))
-    // Your own MCP servers beside Red Pen's, from Settings › Agent, and those of your other apps you've allowed.
+    // Your own MCP servers beside Red Pen's, from Settings › Agent, and those of your other apps you've allowed in
+    // Settings › Apps.
     .servers(crate::apps::servers)
     // Your other apps found on this Mac you haven't answered about, asked about at the top.
     .found(crate::apps::undecided)

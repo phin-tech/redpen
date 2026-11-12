@@ -43,7 +43,7 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `apps.rs`: your other apps on this Mac (Corkboard, Microfiche), found through `typecase_agent::discovery`: Red Pen
   announces its server and `redpen` command as it starts and reads theirs; the agent gets the tools of those you've
   allowed (`[apps]` in the settings file), asked about at launch (`typecase::found::ask`), at the top of the Agent panel
-  and in Settings › Agent.
+  and in Settings › Apps, a section of its own (`Section::Apps`, Typecase's `apps_settings`).
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in

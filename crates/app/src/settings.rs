@@ -30,6 +30,7 @@ use redpen_core::{
 };
 use rust_i18n::t;
 use typecase::agent_settings::{AgentSettings, AgentSettingsEvent, AgentSettingsSetup};
+use typecase::apps_settings::AppsSettings;
 use typecase::font_picker::{self, FontPicker, FontPickerEvent, Preset};
 use typecase::settings::{Choice, SettingsFrame};
 
@@ -183,7 +184,6 @@ fn agent_settings_setup() -> AgentSettingsSetup {
         |cx, agent| current(cx).chosen(agent),
     )
     .servers(|cx| current(cx).mcp.iter().map(McpServer::to_server).collect())
-    .apps(crate::apps::found, |cx| current(cx).apps)
     .translated(|english| t!(english).into_owned())
 }
 
@@ -332,17 +332,19 @@ pub enum Section {
     Reviewing,
     Appearance,
     Agent,
+    Apps,
 }
 
 impl Section {
     /// In the sidebar's order.
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::General,
         Section::Accounts,
         Section::PullRequests,
         Section::Reviewing,
         Section::Appearance,
         Section::Agent,
+        Section::Apps,
     ];
 
     /// What `state.toml` remembers it by, which doesn't change with the language.
@@ -354,6 +356,7 @@ impl Section {
             Section::Reviewing => "reviewing",
             Section::Appearance => "appearance",
             Section::Agent => "agent",
+            Section::Apps => "apps",
         }
     }
 
@@ -371,6 +374,7 @@ impl Section {
             Section::Reviewing => t!("Reviewing"),
             Section::Appearance => t!("Appearance"),
             Section::Agent => t!("Agent"),
+            Section::Apps => t!("Apps"),
         }
         .into_owned()
     }
@@ -383,6 +387,7 @@ impl Section {
             Section::Reviewing => IconName::Eye,
             Section::Appearance => IconName::Palette,
             Section::Agent => IconName::Bot,
+            Section::Apps => IconName::LayoutDashboard,
         }
     }
 }
@@ -601,6 +606,8 @@ impl SettingsView {
                 AgentSettingsEvent::ChoseServers(servers) => {
                     set_servers(servers.iter().map(McpServer::from_server).collect(), cx);
                 }
+                // Apps have a section of their own now, so the Agent section no longer lists them; kept for the
+                // match to be whole.
                 AgentSettingsEvent::ChoseApps(decisions) => set_apps(decisions.clone(), cx),
             },
         ));
@@ -1874,6 +1881,23 @@ fn page(
                         .keywords(["command", "terminal", "cli", "skill", "install", "redpen"]),
                 ),
             ),
+        // Your other apps on this Mac, found as Red Pen started, each with a switch for whether the agent may use its
+        // tools. A change is kept as the launch dialog's and the Agent panel's are, redrawing the panel.
+        Section::Apps => page.group(
+            AppsSettings::new(crate::apps::found, |cx| current(cx).apps, set_apps)
+                .translated(|english| t!(english).into_owned())
+                .group(cx)
+                // Drawn by the view, as every page has something, so the section is remembered to open on.
+                .item(
+                    SettingItem::render(draw(view, s, |_, _, cx| {
+                        div().text_sm().text_color(cx.theme().muted_foreground).child(
+                            t!("Red Pen asks about each new one it finds as it starts, and at the top of the Agent panel.")
+                                .into_owned(),
+                        )
+                    }))
+                    .keywords(["apps", "ask", "launch", "agent"]),
+                ),
+        ),
     }
 }
 
@@ -1967,6 +1991,19 @@ mod tests {
                 "a button sending you to a section wins"
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn your_other_apps_have_a_section_of_their_own_after_the_agent(cx: &mut TestAppContext) {
+        let (_, cx) = window(cx, Section::Apps);
+        cx.update(|_, cx| {
+            assert_eq!(restore::settings_section(cx).as_deref(), Some("apps"));
+        });
+        let after = Section::ALL
+            .into_iter()
+            .skip_while(|section| *section != Section::Agent)
+            .nth(1);
+        assert_eq!(after, Some(Section::Apps));
     }
 
     #[gpui_kit::test]

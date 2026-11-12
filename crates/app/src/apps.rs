@@ -1,7 +1,7 @@
 //! Red Pen's other apps on this Mac, such as Corkboard and Microfiche, and theirs it: each announces its MCP server and
 //! command line as it starts (`typecase_agent::discovery`), and the agent may use the tools of those you've allowed,
 //! kept as `[apps]` in the settings file. You're asked about each one found at launch, and in the Agent panel, until
-//! you've answered, and can change your mind in Settings › Agent.
+//! you've answered, and can change your mind in Settings › Apps.
 
 use gpui_kit::*;
 use redpen_core::AgentKind;
