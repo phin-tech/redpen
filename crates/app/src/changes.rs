@@ -3658,6 +3658,31 @@ impl Render for ChangesView {
             detail: t!("Shows or hides what the pull request says it does.").into_owned(),
             key: Some("i"),
         });
+        // The Agent panel beside the changes, and back to the lists, as their keys do.
+        let run = |name: &'static str| {
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                window.dispatch_action(Box::new(crate::shortcuts::RunAction { name }), cx);
+            }
+        };
+        let agent_button = Hinted {
+            button: Button::new("agent").small().label(t!("Agent").into_owned()),
+            id: ElementId::from("agent-hint"),
+            title: t!("Agent").into_owned(),
+            detail: t!("Shows or hides the Agent panel beside the changes.").into_owned(),
+            key: Some("cmd-shift-a"),
+        }
+        .on_click(run("agent.toggle"));
+        let close_button = Hinted {
+            button: Button::new("close-changes")
+                .small()
+                .ghost()
+                .icon(gpui_kit::component::IconName::Close),
+            id: ElementId::from("close-changes-hint"),
+            title: t!("Close").into_owned(),
+            detail: t!("Puts the changes away, back to the lists.").into_owned(),
+            key: Some("escape"),
+        }
+        .on_click(run("queue.changes"));
         let gist = (!self.describing)
             .then(|| self.description_gist())
             .flatten();
@@ -3736,7 +3761,9 @@ impl Render for ChangesView {
                                     cx.listener(|this, _, window, cx| this.review(window, cx)),
                                 ),
                         ),
-                    ),
+                    )
+                    .child(agent_button)
+                    .child(close_button),
             )
             // While the description's hidden, its first line, which says what it's meant to do. Where it is goes in
             // the title bar. The keys are in Keys (⌘/) and the menus, so they needn't take room here.

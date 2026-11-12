@@ -21,6 +21,7 @@ use crate::palette::{self, Palette, Target};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::{leader, marks, queue, restore, searches, settings, theme, when};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use redpen_core::local::{self, Checkout};
 use typecase::agent::{AgentEvent, AgentPanel};
@@ -1678,6 +1679,26 @@ impl MainView {
                         )),
                 )
             })
+            // What's done with it next, as its keys do: the changes, the agent, and the Forge's own page.
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        command_button("preview-changes", t!("Review Changes"), "queue.changes")
+                            .primary(),
+                    )
+                    .child(command_button(
+                        "preview-agent",
+                        t!("Ask the Agent"),
+                        "agent.toggle",
+                    ))
+                    .child(command_button(
+                        "preview-browser",
+                        t!("Open in Browser"),
+                        "queue.open",
+                    )),
+            )
             .child(
                 v_flex()
                     .gap_1()
@@ -2406,6 +2427,20 @@ impl Render for MainView {
     }
 }
 
+/// A button that runs the Command `name`, as its key and its menu item do, so the mouse reaches the same things.
+fn command_button(
+    id: &'static str,
+    label: std::borrow::Cow<'_, str>,
+    name: &'static str,
+) -> gpui_kit::component::button::Button {
+    use gpui_kit::component::Sizable as _;
+    gpui_kit::component::button::Button::new(id)
+        .small()
+        .label(label.into_owned())
+        .on_click(move |_, window, cx| {
+            window.dispatch_action(Box::new(RunAction { name }), cx);
+        })
+}
 #[cfg(test)]
 mod tests {
     // Not a glob: the kit's `test` macro would shadow the `#[test]` it expands to.
