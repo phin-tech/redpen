@@ -651,6 +651,8 @@ impl Queue {
                 queue.data(cx, "not picked", |database| {
                     database.pick(account.id, &pull.repo, pull.number)
                 });
+                // Kept at once, not at the next refresh, so the agent's tools know it as soon as it's listed.
+                queue.data(cx, "not kept", |database| database.cache_pull(&pull));
                 queue.pulls.retain(|had| {
                     !(had.account == pull.account
                         && had.repo == pull.repo
@@ -669,9 +671,18 @@ impl Queue {
         self.data(cx, "not put back", |database| {
             database.unpick(account, repo, number)
         });
+        self.set_picked(account, repo, number, false, cx);
+    }
+
+    /// Notes whether pull request `number` of `repo` is picked, here and where the agent's tools read it.
+    fn set_picked(&mut self, account: i64, repo: &str, number: u64, picked: bool, cx: &App) {
         for pull in &mut self.pulls {
             if pull.account == account && pull.repo == repo && pull.number == number {
-                pull.picked = false;
+                pull.picked = picked;
+                let pull = pull.clone();
+                database::with_in(self.examples.as_ref(), cx, "not kept", |database| {
+                    database.cache_pull(&pull)
+                });
             }
         }
     }
@@ -994,11 +1005,7 @@ impl Queue {
                 self.data(cx, "not picked", |database| {
                     database.pick(account, &repo, number)
                 });
-                for pull in &mut self.pulls {
-                    if pull.account == account && pull.repo == repo && pull.number == number {
-                        pull.picked = true;
-                    }
-                }
+                self.set_picked(account, &repo, number, true, cx);
             }
             Some(Undo::Exclude(repo, before)) => {
                 self.change_excluded(cx, |excluded| {

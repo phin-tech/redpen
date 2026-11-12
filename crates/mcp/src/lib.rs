@@ -110,8 +110,8 @@ fn tools() -> Value {
     json!([
         list(
             "review_queue",
-            "The pull requests waiting on the user's review: asked of them by name, new since their review, and \
-             asked of a team they're on. Oldest first.",
+            "The pull requests waiting on the user's review: ones they picked to review though nobody asked them, \
+             then those asked of them by name, new since their review, and asked of a team they're on. Oldest first.",
         ),
         list(
             "your_pulls",
@@ -352,7 +352,10 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
     );
     let lists = lists.narrowed(&narrow);
     match name {
-        "review_queue" => Ok(sections(&lists, &[Section::Review, Section::Team])),
+        "review_queue" => Ok(sections(
+            &lists,
+            &[Section::Picked, Section::Review, Section::Team],
+        )),
         "your_pulls" => Ok(sections(
             &lists,
             &[Section::YourMove, Section::Waiting, Section::Drafts],
@@ -2053,6 +2056,22 @@ diff --git a/README.md b/README.md
         );
         let none = call(&database, "your_pulls", json!({ "filter": "-is:failing" }));
         assert!(none.contains("## Your Move (0)"), "{none}");
+    }
+
+    #[test]
+    fn a_pull_request_picked_between_refreshes_is_known_and_in_the_review_queue() {
+        let database = database();
+        let mut picked = pull(3, "bo");
+        picked.requested = vec![];
+        picked.reviews = vec![];
+        picked.picked = true;
+        // As Red Pen keeps it the moment it's picked, without the refresh that keeps the rest.
+        database.cache_pull(&picked).unwrap();
+        let found = call(&database, "pull_request", json!({ "pull": "acme/api#3" }));
+        assert!(!found.contains("isn't tracking"), "{found}");
+        let queue = call(&database, "review_queue", json!({}));
+        assert!(queue.contains("## Picked (1)"), "{queue}");
+        assert!(queue.contains("acme/api#3"), "{queue}");
     }
 
     #[test]

@@ -383,6 +383,17 @@ impl Database {
         Ok(())
     }
 
+    /// Keeps `pull` with the rest of its Account's, as when it's picked between refreshes, so the agent's tools, which
+    /// read what's kept, know it at once. When the Account was fetched is left as it was.
+    pub fn cache_pull(&self, pull: &Pull) -> Result<(), DatabaseError> {
+        let json = serde_json::to_string(pull).unwrap_or_default();
+        self.connection.execute(
+            "INSERT OR REPLACE INTO pulls (key, account, pull) VALUES (?1, ?2, ?3)",
+            params![pull.key(), pull.account, json],
+        )?;
+        Ok(())
+    }
+
     /// What was said on the pull request `key` names, if it was kept as of `activity`.
     pub fn conversation(
         &self,
