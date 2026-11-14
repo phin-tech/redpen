@@ -102,13 +102,15 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 edit(t!("Copy"), Copy, OsAction::Copy),
                 edit(t!("Paste"), Paste, OsAction::Paste),
                 edit(t!("Select All"), SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                // The Mac's Find, which here narrows the queue.
+                run(t!("Find…"), "queue.filter"),
             ],
         ),
         menu(
             t!("View"),
             vec![
                 run(t!("Refresh"), "queue.refresh"),
-                run(t!("Filter…"), "queue.filter"),
                 MenuItem::submenu(menu(t!("Saved Searches"), saved)),
                 MenuItem::separator(),
                 run(t!("Command Palette…"), "app.palette"),

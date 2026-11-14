@@ -41,6 +41,8 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-shift-d", "view.dark", None),
     ("primary-k", "app.palette", None),
     ("primary-/", "app.keys", None),
+    // The Mac's Help key, which opens Help; here that is the list of keys.
+    ("primary-shift-/", "app.keys", None),
     ("primary-shift-p", "app.palette", None),
     ("primary-=", "view.bigger-text", None),
     ("primary-+", "view.bigger-text", None),
@@ -77,7 +79,12 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("down", "queue.down", Some(LIST)),
     ("k", "queue.up", Some(LIST)),
     ("up", "queue.up", Some(LIST)),
+    // The Mac's keys for the top and bottom of a list come first, so the menu shows them; Vim's still work.
+    ("primary-up", "queue.top", Some(LIST)),
+    ("home", "queue.top", Some(LIST)),
     ("g g", "queue.top", Some(LIST)),
+    ("primary-down", "queue.bottom", Some(LIST)),
+    ("end", "queue.bottom", Some(LIST)),
     ("shift-g", "queue.bottom", Some(LIST)),
     ("o", "queue.open", Some(LIST)),
     ("enter", "queue.preview", Some(LIST)),
@@ -113,8 +120,8 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("ctrl-u", "queue.preview-up", Some(LIST)),
     ("u", "queue.undo", Some(LIST)),
     ("r", "queue.refresh", Some(LIST)),
-    ("/", "queue.filter", Some(LIST)),
     ("primary-f", "queue.filter", None),
+    ("/", "queue.filter", Some(LIST)),
     // Away until the shortcut or the menu bar brings it back.
     ("a", "agent.toggle", Some(LIST)),
     ("c", "queue.changes", Some(LIST)),
@@ -132,6 +139,8 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("a", "changes.ask", Some(CHANGES)),
     ("shift-s", "changes.since", Some(CHANGES)),
     ("i", "changes.description", Some(CHANGES)),
+    // ⌃⌘S is the Mac's key for a sidebar, which the changed files are, and works with a note being written too.
+    ("ctrl-primary-s", "changes.files", Some("Changes")),
     ("shift-f", "changes.files", Some(CHANGES)),
     // The tour an agent made: start it or go on, and back. Escape ends it, as it closes the changes.
     ("t", "changes.tour", Some(CHANGES)),
