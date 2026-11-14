@@ -16,7 +16,7 @@ use gpui_kit::component::setting::{
     RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Sizable as _, TitleBar,
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     switch::Switch,
@@ -35,10 +35,10 @@ use typecase::font_picker::{self, FontPicker, FontPickerEvent, Preset};
 use typecase::settings::{Choice, SettingsFrame};
 
 use crate::cli::{self, Installed};
-use crate::login_item;
 use crate::shortcuts::RunAction;
 use crate::update;
 use crate::{commands, database, queue, restore, theme};
+use crate::{login_item, menu_bar};
 
 /// The Forges an Account can be on, in the order Settings offers them.
 const FORGES: [Forge; 3] = [Forge::GitHub, Forge::Forgejo, Forge::Gitea];
@@ -476,7 +476,10 @@ pub struct SettingsView {
     /// Following a repository, and through which Account.
     repo: Entity<InputState>,
     follow_through: usize,
-    hotkey: Entity<InputState>,
+    /// Recording the shortcut that brings Red Pen forward: what hears the keys, until a shortcut or Escape.
+    recording: Option<Subscription>,
+    /// Why the last keys typed while recording weren't kept.
+    hotkey_said: Option<String>,
     /// A repository to exclude for good, as typed.
     exclude: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
@@ -528,8 +531,6 @@ impl SettingsView {
         let exclude = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
         });
-        let shortcut = current(cx).hotkey;
-        let hotkey = cx.new(|cx| InputState::new(window, cx).default_value(shortcut));
         let mut inputs = vec![
             cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -550,25 +551,15 @@ impl SettingsView {
                     }
                 },
             ),
-            cx.subscribe_in(
-                &hotkey,
-                window,
-                // What it says under it tells when the new one starts working.
-                |_, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let shortcut = state.read(cx).value().trim().to_string();
-                        if !shortcut.is_empty() {
-                            change(window, cx, |settings| settings.hotkey = shortcut);
-                        }
-                    }
-                },
-            ),
         ];
         // Asked again when the window comes forward, as after allowing it in System Settings.
         inputs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.login = (login_item::is_on(), login_item::needs_approval());
                 this.installed = (cli::command_status(), cli::skill_status());
+                cx.notify();
+            } else if this.recording.take().is_some() {
+                // Keys typed in another window aren't meant for the shortcut.
                 cx.notify();
             }
         }));
@@ -628,7 +619,8 @@ impl SettingsView {
             checking: false,
             repo,
             follow_through: 0,
-            hotkey,
+            recording: None,
+            hotkey_said: None,
             orgs: std::collections::HashMap::new(),
             exclude,
             agent_settings,
@@ -717,6 +709,96 @@ impl SettingsView {
     }
 
     /// Open at login, and when macOS wants it allowed first, what to do about it.
+    /// The shortcut that brings Red Pen forward, as the Mac draws it, and a click away from recording another.
+    fn hotkey_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let recording = self.recording.is_some();
+        let shortcut = current(cx).hotkey;
+        let label = if recording {
+            t!("Type the shortcut…").into_owned()
+        } else {
+            crate::welcome::hotkey_said(&shortcut)
+        };
+        // A width of its own in rems, as the field it replaced had, so a message under it wraps there rather than
+        // pushing past the window's edge.
+        v_flex()
+            .w(rems(16.))
+            .gap_1()
+            .items_end()
+            .child(
+                Button::new("hotkey")
+                    .outline()
+                    .small()
+                    .selected(recording)
+                    .label(label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.recording.take().is_none() {
+                            this.record_hotkey(window, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when_some(self.hotkey_said.clone(), |this, said| {
+                this.child(
+                    div()
+                        .w_full()
+                        .text_right()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(said),
+                )
+            })
+    }
+
+    /// Hears the next keys typed in this window as the shortcut, before any Command has them, so ⌘, is recorded
+    /// rather than opening Settings again.
+    fn record_hotkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let here = window.window_handle();
+        self.hotkey_said = None;
+        self.recording = Some(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != here {
+                return;
+            }
+            cx.stop_propagation();
+            let keystroke = event.keystroke.clone();
+            let _ = view.update(cx, |this, cx| this.typed_hotkey(&keystroke, window, cx));
+        }));
+        cx.notify();
+    }
+
+    /// Keeps `keystroke` as the shortcut if it's one, says why not if it isn't, and stops recording at Escape.
+    fn typed_hotkey(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        // Modifiers are held on the way to the key itself.
+        if keystroke.is_modifier_key() {
+            return;
+        }
+        if keystroke.key == "escape" && keystroke.modifiers == Modifiers::default() {
+            self.recording = None;
+            self.hotkey_said = None;
+            return cx.notify();
+        }
+        match menu_bar::hotkey_from(keystroke) {
+            Some(shortcut) => {
+                change(window, cx, |settings| settings.hotkey = shortcut);
+                self.recording = None;
+                self.hotkey_said = None;
+            }
+            None => {
+                let held = &keystroke.modifiers;
+                self.hotkey_said = Some(
+                    if held.control || held.alt || held.platform {
+                        t!("That key can’t end a shortcut. Try a letter, a number or Space.")
+                    } else {
+                        t!("Hold Control, Option or Command with a key.")
+                    }
+                    .into_owned(),
+                );
+            }
+        }
+        cx.notify();
+    }
+
     fn login_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let muted = cx.theme().muted_foreground;
         v_flex()
@@ -1465,7 +1547,6 @@ fn page(
                     None => path.display().to_string(),
                 }
             });
-            let hotkey_view = view.clone();
             page.group(
                 SettingGroup::new()
                     .title(t!("Startup").into_owned())
@@ -1480,23 +1561,17 @@ fn page(
                         item(
                             t!("Shortcut to bring %{app} forward", app = "Red Pen"),
                             resets(
-                                SettingField::render(draw(view, s, |this, _, _| {
-                                    div().w(rems(16.)).child(Input::new(&this.hotkey))
-                                })),
+                                SettingField::render(draw(view, s, |this, _, cx| this.hotkey_field(cx))),
                                 |now, default| now.hotkey != default.hotkey,
-                                move |window, cx| {
+                                |window, cx| {
                                     let hotkey = Settings::default().hotkey;
-                                    change(window, cx, |settings| settings.hotkey = hotkey.clone());
-                                    let _ = hotkey_view.update(cx, |this, cx| {
-                                        this.hotkey
-                                            .update(cx, |input, cx| input.set_value(hotkey, window, cx));
-                                    });
+                                    change(window, cx, |settings| settings.hotkey = hotkey);
                                 },
                             ),
                         )
                         .description(
                             t!(
-                                "From any app, like ctrl+alt+super+Space. Press Return to keep it; it works from the \
+                                "From any app. Click it and type the keys, or Escape to leave it; it works from the \
                                  next time %{app} opens.",
                                 app = "Red Pen"
                             )
@@ -1932,10 +2007,11 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::{Prefs, Section, SettingsView, current, opening_on, set_appearance};
+    gpui_kit::actions!(settings_test, [Probe]);
     use crate::{database, queue, restore, theme};
     use gpui_kit::base::Root;
     use gpui_kit::component::ActiveTheme as _;
-    use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, px, size};
+    use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, KeyBinding, px, size};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use redpen_core::{Appearance, Settings};
 
@@ -1974,6 +2050,66 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let settings = made.borrow_mut().take().unwrap();
         (settings, cx)
+    }
+
+    #[gpui_kit::test]
+    fn recording_the_shortcut_keeps_keys_that_would_otherwise_run_a_command(
+        cx: &mut TestAppContext,
+    ) {
+        let (settings, cx) = window(cx, Section::General);
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|window, cx| {
+            cx.bind_keys([KeyBinding::new("cmd-,", Probe, None)]);
+            let ran = ran.clone();
+            cx.on_action(move |_: &Probe, _| ran.set(ran.get() + 1));
+            // Keys reach bindings through what has focus, as the search box has in a real window.
+            window.focus_next(cx);
+        });
+        cx.simulate_keystrokes("cmd-,");
+        assert_eq!(ran.get(), 1, "⌘, runs its Command while not recording");
+
+        cx.update(|window, cx| settings.update(cx, |view, cx| view.record_hotkey(window, cx)));
+        cx.simulate_keystrokes("a");
+        cx.update(|_, cx| {
+            assert!(
+                settings.read(cx).recording.is_some(),
+                "a key with no modifier isn't kept"
+            );
+            let said = settings.read(cx).hotkey_said.clone().unwrap_or_default();
+            assert!(
+                said.starts_with("Hold"),
+                "and it says to hold a modifier: {said}"
+            );
+        });
+        cx.simulate_keystrokes("cmd-escape");
+        cx.update(|_, cx| {
+            let said = settings.read(cx).hotkey_said.clone().unwrap_or_default();
+            assert!(
+                said.starts_with("That key"),
+                "a key that can't end one says so: {said}"
+            );
+        });
+        cx.simulate_keystrokes("cmd-,");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(current(cx).hotkey, "super+,");
+            assert!(
+                settings.read(cx).recording.is_none(),
+                "one shortcut, then it stops"
+            );
+        });
+        assert_eq!(ran.get(), 1, "recording kept ⌘, from its Command");
+    }
+
+    #[gpui_kit::test]
+    fn escape_stops_recording_the_shortcut_and_leaves_it_as_it_was(cx: &mut TestAppContext) {
+        let (settings, cx) = window(cx, Section::General);
+        cx.update(|window, cx| settings.update(cx, |view, cx| view.record_hotkey(window, cx)));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| {
+            assert!(settings.read(cx).recording.is_none());
+            assert_eq!(current(cx).hotkey, Settings::default().hotkey);
+        });
     }
 
     #[gpui_kit::test]

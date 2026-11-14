@@ -327,6 +327,8 @@ pub struct ChangesView {
     posting: bool,
     /// The pull request's description shown under the heading, to read what it says it does beside what it does.
     describing: bool,
+    /// Whether the Agent panel is beside the changes, which the main view says, for the Agent button's state.
+    agent_shown: bool,
     /// The head commit when the changes were last looked at, if there have been new commits since.
     since: Option<String>,
     /// Showing only what's changed since then.
@@ -437,6 +439,7 @@ impl ChangesView {
             }),
             posting: false,
             describing: false,
+            agent_shown: false,
             since,
             only_since: false,
             whole: None,
@@ -499,6 +502,14 @@ impl ChangesView {
         let hidden = crate::restore::files_hidden(cx);
         crate::restore::set_files_hidden(!hidden, cx);
         cx.notify();
+    }
+
+    /// Says whether the Agent panel is beside the changes, which the main view keeps.
+    pub fn agent_changed(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.agent_shown != shown {
+            self.agent_shown = shown;
+            cx.notify();
+        }
     }
 
     /// Shows or hides the pull request's description. Local Changes have none.
@@ -779,6 +790,7 @@ impl ChangesView {
                 .collect();
         Button::new("ask")
             .small()
+            .dropdown_caret(true)
             .label(t!("Ask").into_owned())
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 prompts.iter().fold(menu, |menu, prompt| {
@@ -802,6 +814,7 @@ impl ChangesView {
         let hidden = layers.hidden();
         Button::new("show")
             .small()
+            .dropdown_caret(true)
             .when(hidden > 0, |button| button.primary())
             .label(if hidden == 0 {
                 t!("On the Diff").into_owned()
@@ -1267,12 +1280,12 @@ impl ChangesView {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .text_color(theme.popover_foreground)
+                // One kind of emphasis: weight, not capitals and colour as well.
                 .child(
                     div()
                         .flex_none()
                         .font_semibold()
-                        .text_color(theme.primary)
-                        .child(t!("TOUR").into_owned()),
+                        .child(t!("Tour").into_owned()),
                 )
                 .child(
                     div().flex_1().min_w_0().truncate().child(
@@ -2915,12 +2928,7 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
             h_flex()
                 .gap_2()
                 .text_sm()
-                .child(
-                    div()
-                        .font_semibold()
-                        .text_color(theme.primary)
-                        .child(t!("TOUR").into_owned()),
-                )
+                .child(div().font_semibold().child(t!("Tour").into_owned()))
                 .child(
                     div()
                         .flex_1()
@@ -3649,6 +3657,7 @@ impl Render for ChangesView {
                 .small()
                 // Selected while open, so the one filled button is still Review.
                 .selected(self.describing)
+                .toggled(self.describing)
                 .label(t!("Description").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_description(cx))),
             id: ElementId::from("description-hint"),
@@ -3663,7 +3672,12 @@ impl Render for ChangesView {
             }
         };
         let agent_button = Hinted {
-            button: Button::new("agent").small().label(t!("Agent").into_owned()),
+            // Selected while the panel shows, as Description is while it's open.
+            button: Button::new("agent")
+                .small()
+                .selected(self.agent_shown)
+                .toggled(self.agent_shown)
+                .label(t!("Agent").into_owned()),
             id: ElementId::from("agent-hint"),
             title: t!("Agent").into_owned(),
             detail: t!("Shows or hides the Agent panel beside the changes.").into_owned(),
@@ -3831,8 +3845,17 @@ impl Render for ChangesView {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(t!("%{count} files", count = files.len()).into_owned())
-                            .child(div().text_color(theme.success).child(format!("+{added}")))
-                            .child(div().text_color(theme.danger).child(format!("−{taken}"))),
+                            // A count of nothing is left out, as it is on each file.
+                            .when(added > 0, |line| {
+                                line.child(
+                                    div().text_color(theme.success).child(format!("+{added}")),
+                                )
+                            })
+                            .when(taken > 0, |line| {
+                                line.child(
+                                    div().text_color(theme.danger).child(format!("−{taken}")),
+                                )
+                            }),
                     )
                     .children(files.iter().enumerate().map(|(index, file)| {
                         let (letter, color) = match file.status {
@@ -3885,16 +3908,20 @@ impl Render for ChangesView {
                                     .flex_none()
                                     .gap_1()
                                     .text_xs()
-                                    .child(
-                                        div()
-                                            .text_color(theme.success)
-                                            .child(format!("+{}", file.added)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(theme.danger)
-                                            .child(format!("−{}", file.taken)),
-                                    ),
+                                    .when(file.added > 0, |counts| {
+                                        counts.child(
+                                            div()
+                                                .text_color(theme.success)
+                                                .child(format!("+{}", file.added)),
+                                        )
+                                    })
+                                    .when(file.taken > 0, |counts| {
+                                        counts.child(
+                                            div()
+                                                .text_color(theme.danger)
+                                                .child(format!("−{}", file.taken)),
+                                        )
+                                    }),
                             )
                     }));
                 h_flex()

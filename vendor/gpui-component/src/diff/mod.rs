@@ -1241,11 +1241,16 @@ fn render_file_header(
                     }),
             )
             .when(statistics, |this| {
-                this.child(div().text_xs().text_color(foreground).child(format!(
-                    "+{} −{}",
-                    document.additions(),
-                    document.deletions()
-                )))
+                // REDPEN: a count of nothing is left out, so "+5" rather than "+5 −0".
+                let counts = [("+", document.additions()), ("−", document.deletions())]
+                    .into_iter()
+                    .filter(|(_, count)| *count > 0)
+                    .map(|(sign, count)| format!("{sign}{count}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                this.when(!counts.is_empty(), |this| {
+                    this.child(div().text_xs().text_color(foreground).child(counts))
+                })
             })
             .when_some(status, |this, status| {
                 this.child(

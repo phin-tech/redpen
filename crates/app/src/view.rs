@@ -11,6 +11,7 @@ use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -190,7 +191,7 @@ pub struct MainView {
         Vec<redpen_core::McpServer>,
         typecase_agent::discovery::Decisions,
     )>,
-    pub show_agent: bool,
+    show_agent: bool,
     /// The lists' share of the width beside the preview.
     lists_share: f32,
     /// The selected pull request's changes, over the lists, while they're open.
@@ -344,6 +345,14 @@ impl MainView {
         }
     }
 
+    /// Shows or hides the Agent panel, and tells the changes, whose Agent button says which.
+    fn set_show_agent(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.show_agent = shown;
+        if let Some(changes) = &self.changes {
+            changes.update(cx, |changes, cx| changes.agent_changed(shown, cx));
+        }
+    }
+
     /// Shows the Agent panel, with its input focused, or hides it and goes back to the lists.
     fn toggle_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The examples are made up, and the agent would read your real pull requests, so they don't mix.
@@ -354,7 +363,7 @@ impl MainView {
             return;
         }
         if self.show_agent {
-            self.show_agent = false;
+            self.set_show_agent(false, cx);
             self.focus.focus(window, cx);
             cx.notify();
             return;
@@ -362,7 +371,7 @@ impl MainView {
         let Some(panel) = self.agent_panel(window, cx) else {
             return;
         };
-        self.show_agent = true;
+        self.set_show_agent(true, cx);
         panel.read(cx).input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -440,7 +449,7 @@ impl MainView {
         let Some(panel) = self.agent_panel(window, cx) else {
             return;
         };
-        self.show_agent = true;
+        self.set_show_agent(true, cx);
         match asking {
             Some(text) => panel.update(cx, |panel, cx| panel.draft(&text, window, cx)),
             None => panel.read(cx).input.focus_handle(cx).focus(window, cx),
@@ -483,7 +492,7 @@ impl MainView {
             return;
         };
         panel.update(cx, |panel, cx| panel.send_in(topic, prompt.text, cx));
-        self.show_agent = true;
+        self.set_show_agent(true, cx);
         cx.notify();
     }
 
@@ -499,7 +508,7 @@ impl MainView {
         };
         let (pull, message) = (replied.pull.clone(), replied.message.clone());
         panel.update(cx, |panel, cx| panel.send_in(Some(pull), message, cx));
-        self.show_agent = true;
+        self.set_show_agent(true, cx);
         cx.notify();
     }
 
@@ -531,6 +540,8 @@ impl MainView {
                 this.reply_to_agent(replied, window, cx)
             },
         ));
+        let shown = self.show_agent;
+        changes.update(cx, |changes, cx| changes.agent_changed(shown, cx));
         self.changes = Some(changes);
         // Filled from the queue when the diff arrives, or at once if it's been fetched since the last commit.
         // With what's been said on it, for the review comments on its lines.
@@ -759,6 +770,8 @@ impl MainView {
         let changes = cx.new(|cx| ChangesView::local(checkout, split, queue, window, cx));
         changes.read(cx).state.focus_handle(cx).focus(window, cx);
         self._replies = None;
+        let shown = self.show_agent;
+        changes.update(cx, |changes, cx| changes.agent_changed(shown, cx));
         self.changes = Some(changes);
         cx.notify();
     }
@@ -1938,12 +1951,12 @@ impl MainView {
     ) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
-        // The checks on its head commit, as a line down the left: red failing, amber running, green passing.
+        // The checks on its head commit, by shape as well as colour, so they read without telling red from green.
         let checks = match pull.checks {
-            Checks::Failing => theme.danger,
-            Checks::Pending => theme.warning,
-            Checks::Passing => theme.success,
-            Checks::None => gpui_kit::transparent_black(),
+            Checks::Failing => Some((IconName::CircleX, theme.danger)),
+            Checks::Pending => Some((IconName::Clock, theme.warning)),
+            Checks::Passing => Some((IconName::CircleCheck, theme.success)),
+            Checks::None => None,
         };
         h_flex()
             .id(SharedString::from(pull.key()))
@@ -1969,17 +1982,26 @@ impl MainView {
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.click_row(index, window, cx));
             })
+            // A lane of its own, kept when there are no checks, so every title starts at the same place.
             .child(
-                div()
+                h_flex()
+                    .id(SharedString::from(format!("{} checks", pull.key())))
                     .debug_selector({
                         let key = pull.key();
                         move || format!("{key} checks")
                     })
-                    .w(px(3.))
                     .flex_none()
-                    .self_stretch()
-                    .rounded_full()
-                    .bg(checks),
+                    .w(rems(1.25))
+                    .h(rems(1.5))
+                    .justify_center()
+                    .when_some(checks_said(pull.checks), |lane, said| {
+                        let tip = said.clone();
+                        lane.aria_label(said)
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .when_some(checks, |lane, (icon, color)| {
+                        lane.child(Icon::new(icon).small().text_color(color))
+                    }),
             )
             .child(
                 v_flex()
@@ -1999,11 +2021,12 @@ impl MainView {
                             )
                             .when(!item.changes.is_empty(), |line| {
                                 line.child(
+                                    // The dot and colour say it's new; weight as well would be one emphasis
+                                    // too many beside the title.
                                     div()
                                         .flex_none()
                                         .text_sm()
                                         .text_color(theme.primary)
-                                        .font_semibold()
                                         .child(format!("● {}", changes_said(item))),
                                 )
                             }),
@@ -2036,7 +2059,8 @@ impl MainView {
             )
             .child(
                 div()
-                    .w(px(36.))
+                    // In rems, so the column grows with the text size and "20h" never clips.
+                    .w(rems(36. / 13.))
                     .flex_none()
                     .text_sm()
                     .text_right()
@@ -2120,6 +2144,16 @@ fn skeleton_rows() -> impl IntoElement {
         }))
 }
 
+/// What the checks on a pull request's head commit say, in words, for the icon's tooltip and accessible name.
+fn checks_said(checks: Checks) -> Option<String> {
+    match checks {
+        Checks::Failing => Some(t!("Checks failing").into_owned()),
+        Checks::Pending => Some(t!("Checks running").into_owned()),
+        Checks::Passing => Some(t!("Checks passing").into_owned()),
+        Checks::None => None,
+    }
+}
+
 /// Your mark, drawn plainly so it doesn't pass for one of the Forge's labels.
 fn mark_chip(mark: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
     Tag::custom(theme.foreground, theme.foreground, theme.foreground)
@@ -2129,17 +2163,20 @@ fn mark_chip(mark: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement
         .child(mark_said(mark))
 }
 
-/// A label as GitHub draws it: a pill of its colour, with text that reads on it.
+/// A label, drawn neutral with a dot of its colour, so a row of them doesn't outshout the title and what's new. The
+/// colour is the Forge's, which is data, so it stays.
 fn label_chip(label: &Label) -> impl IntoElement {
-    let color = label.rgb();
-    let (r, g, b) = ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
-    // Dark text on light colours, light on dark, by perceived brightness.
-    let light = r * 299 + g * 587 + b * 114 > 150_000;
-    let fill = gpui_kit::rgb(color).into();
-    let text = gpui_kit::rgb(if light { 0x1f2328 } else { 0xffffff }).into();
-    Tag::custom(fill, text, fill)
+    Tag::secondary()
         .rounded_full()
         .flex_none()
+        .gap_1()
+        .child(
+            div()
+                .flex_none()
+                .size(rems(0.5))
+                .rounded_full()
+                .bg(gpui_kit::rgb(label.rgb())),
+        )
         .child(label.name.clone())
 }
 
@@ -2743,18 +2780,51 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_line_down_the_left_runs_the_height_of_the_row(cx: &mut TestAppContext) {
+    fn the_checks_sit_in_a_lane_at_the_start_of_each_row_beside_the_title(cx: &mut TestAppContext) {
         let (_view, cx) = showing_three(cx);
-        let row = cx.debug_bounds("1:phin-tech/redpen#1").unwrap();
-        let line = cx.debug_bounds("1:phin-tech/redpen#1 checks").unwrap();
+        let lanes: Vec<_> = [
+            ("1:phin-tech/redpen#1", "1:phin-tech/redpen#1 checks"),
+            ("1:phin-tech/redpen#2", "1:phin-tech/redpen#2 checks"),
+            ("1:phin-tech/redpen#3", "1:phin-tech/redpen#3 checks"),
+        ]
+        .into_iter()
+        .map(|(row, lane)| {
+            let row = cx.debug_bounds(row).unwrap();
+            let lane = cx.debug_bounds(lane).unwrap();
+            assert!(
+                lane.left() - row.left() < gpui_kit::px(20.),
+                "{lane:?} in {row:?}"
+            );
+            assert!(
+                lane.top() - row.top() < gpui_kit::px(16.),
+                "{lane:?} in {row:?}"
+            );
+            lane
+        })
+        .collect();
         assert!(
-            line.size.height >= row.size.height - gpui_kit::px(16.),
-            "{line:?} in {row:?}"
+            lanes
+                .iter()
+                .all(|lane| lane.size.width == lanes[0].size.width),
+            "the lane is as wide with checks as without, so titles line up: {lanes:?}"
         );
-        assert!(
-            line.left() - row.left() < gpui_kit::px(20.),
-            "{line:?} in {row:?}"
+    }
+
+    #[test]
+    fn the_checks_are_said_in_words_as_well_as_drawn() {
+        assert_eq!(
+            super::checks_said(Checks::Failing).as_deref(),
+            Some("Checks failing")
         );
+        assert_eq!(
+            super::checks_said(Checks::Pending).as_deref(),
+            Some("Checks running")
+        );
+        assert_eq!(
+            super::checks_said(Checks::Passing).as_deref(),
+            Some("Checks passing")
+        );
+        assert_eq!(super::checks_said(Checks::None), None);
     }
 
     #[gpui_kit::test]

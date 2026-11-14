@@ -24,7 +24,7 @@ pub const PULLS: char = '#';
 pub struct Entry {
     /// The top-level menu it's in: File, View…
     pub menu: SharedString,
-    /// Its label, without the ellipsis.
+    /// Its label as the menu has it, with the ellipsis that says it asks for more before it's done.
     pub label: String,
     pub name: &'static str,
 }
@@ -40,7 +40,7 @@ pub fn entries(settings: &Settings) -> Vec<Entry> {
                     if let Some(run) = action.as_any().downcast_ref::<RunAction>() {
                         into.push(Entry {
                             menu: menu.clone(),
-                            label: name.trim_end_matches('…').to_string(),
+                            label: name.to_string(),
                             name: run.name,
                         });
                     }
