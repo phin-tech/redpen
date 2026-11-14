@@ -233,7 +233,7 @@ fn pick(database: &Database, wanted: &str) -> Result<String, String> {
     database
         .cache_pull(&pull)
         .map_err(|error| error.to_string())?;
-    Ok(pull.key())
+    Ok(format!("{}#{}", pull.repo, pull.number))
 }
 
 /// The Review Queue, narrowed by `filter`, without those `prompt` was asked about at their head unless `again`.
