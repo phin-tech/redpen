@@ -1,6 +1,6 @@
 # How AgentRun reviews pull requests
 
-Notes extracted from AgentRun's `code-review` template (0.3.0), from
+Notes extracted from AgentRun's `code-review` template (0.4.0, commit `5a732e0`), from
 <https://github.com/Parcha-ai/agentrun> (`packages/serve/templates/code-review/`: `agent.md`,
 `skills/review/SKILL.md`, `REVIEWER.md`, `DEEP.md`, `rules/CODEREVIEW.md`; Apache-2.0). It is prompts and skill files,
 not code. Written down as prior art for Red Pen's agent; nothing here is adopted yet.
@@ -65,5 +65,7 @@ Secret files (`.env*`, keys, `.npmrc`) are never opened.
 
 ## Caveat
 
-The shipped template lists a `get_repository_tree` tool that GitHub's hosted MCP server does not have (`get_file_contents`
+The upstream template lists a `get_repository_tree` tool that GitHub's hosted MCP server does not have (`get_file_contents`
 on a directory path does that job), so applying it against that server fails until it is removed.
+
+The verbatim prompts are in [agentrun-code-review/](agentrun-code-review/).
