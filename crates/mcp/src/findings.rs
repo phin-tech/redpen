@@ -34,7 +34,9 @@ pub(crate) fn tool() -> Value {
         "description": "Reports one problem you can show in this change, to the collector that reads every specialist's \
             reports, merges what's the same and posts the notes. You can't write notes yourself. Report each problem \
             once, with the input or state that breaks it and what goes wrong at which line, and the lines you read that \
-            show it, quoted as a tool printed them. Report nothing you can't tie to a line.",
+            show it, quoted as a tool printed them. Report a problem you think is real even if one fact you couldn't \
+            read would decide it: give it confidence 0.6 and end the failure with `Not shown: <that fact>`. Report \
+            nothing you can't tie to a line.",
         "inputSchema": {
             "type": "object",
             "properties": {

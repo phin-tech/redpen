@@ -61,11 +61,13 @@ const SPECIALTIES: [(&str, &str); 6] = [
 ];
 
 /// What every specialist is told after its own specialty.
-const SPECIALIST_RULES: &str = "Look only for this. You can't write notes. For each real problem you can show, report it \
-with the report_finding tool: the file and line, a priority, the input or state that breaks it, what goes wrong where, \
-and the lines you read that show it, quoted. A collector reads every specialist's reports, merges what's the same, \
-checks what's left and posts the notes. Say nothing about anything outside your specialty, and no problem found is a \
-fine answer.";
+const SPECIALIST_RULES: &str = "Look only for this. You can't write notes. Report each problem you find with the report_finding \
+tool: the file and line, a priority, the input or state that breaks it, what goes wrong where, and the lines you read \
+that show it, quoted. Report a problem you think is real even when one fact you couldn't read would decide it: give it \
+confidence 0.6 and end its failure with `Not shown: <that fact>`. The collector checks every report against the code, \
+so you're not the last word, and a real problem you don't report is lost. A collector reads every specialist's reports, \
+merges what's the same, and posts the notes. Say nothing about anything outside your specialty, and no problem found \
+is a fine answer.";
 
 /// What the collector is told, before the findings: it merges, checks and posts, and nothing else.
 const COLLECTOR_RULES: &str = "You are the collector of a review that several specialists made of this pull request at \
@@ -436,12 +438,13 @@ fn ask(
         chosen: settings.chosen(settings.agent),
         folder: reviewer.folder.clone(),
         command: ("redpen".to_string(), reviewer.binary.clone()),
-        conversation: match &seat.sandbox {
-            Some(sandbox) => Some(typecase_agent::transcript::file(
+        conversation: match (&seat.sandbox, &seat.conversations) {
+            (Some(sandbox), _) => Some(typecase_agent::transcript::file(
                 &sandbox.conversations(),
                 Some(&topic),
             )),
-            None => reviewer
+            (None, Some(folder)) => Some(typecase_agent::transcript::file(folder, Some(&topic))),
+            (None, None) => reviewer
                 .conversations
                 .as_ref()
                 .map(|folder| typecase_agent::transcript::file(folder, Some(&topic))),
@@ -475,6 +478,9 @@ struct Seat {
     message: Option<String>,
     /// Said after the message, in place of the failing checks: the findings, for the collector.
     context: Option<String>,
+    /// A folder of conversations of its own, so it begins a session and doesn't take up an old one, which would keep
+    /// the model that session was begun with whatever's chosen now.
+    conversations: Option<PathBuf>,
 }
 
 /// What a specialist is told on top of the prompt: its specialty, and the rules every specialist has.
@@ -523,6 +529,7 @@ fn fan_out(
                 message: specialty_text(name),
                 sandbox: Some(sandbox),
                 context: None,
+                conversations: None,
             },
         ));
     }
@@ -582,8 +589,10 @@ fn fan_out(
         );
     } else {
         progress(&format!("The collector reads {} findings", found.len()));
+        let fresh = under.join(format!("collector-{}", std::process::id()));
         let collector = Seat {
             role: Some("collector".to_string()),
+            conversations: Some(fresh.clone()),
             message: Some(COLLECTOR_RULES.to_string()),
             context: Some(findings_text(&found)),
             ..Seat::default()
