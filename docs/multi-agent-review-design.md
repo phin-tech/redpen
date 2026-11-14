@@ -30,8 +30,8 @@ Red Pen never posts the result on the forge (as today: you promote a note or pos
    ```toml
    [[reviewer]]
    name = "contracts"          # also the lens the reviewer is given
-   agent = "pi"                # AgentKind, or an [acp] choice
-   model = "openrouter/anthropic/claude-sonnet-4.5"   # provider/model, as Chosen holds it
+   provider = "openrouter"     # a direct client (below); or agent = "pi" | "claude" | an ACP agent
+   model = "anthropic/claude-sonnet-4.5"
    effort = "high"
    depth = "deep"              # deep ~90 tool calls, quick ~30 (AgentRun's split)
    ```
@@ -69,17 +69,56 @@ Red Pen never posts the result on the forge (as today: you promote a note or pos
 6. **Spend control.** A cost and call cap per run and per reviewer, shown before it starts ("5 reviewers, about
    N calls"), and a stop button. Parallelism is bounded (for example 3 at once) so a laptop and a rate limit survive.
 
-## Open questions (not yet checked in the code)
+## Direct model client (decided direction)
 
-- Can `typecase_agent` run several agent processes at once for one pull request, each with its own `Session`, or does
-  the Agent panel assume one conversation at a time? This decides whether fan-out is a thin layer or needs new parts
-  in Typecase.
-- How is a final JSON answer captured from each kind of agent (Claude, Pi, an ACP agent)? Streaming into the panel
-  is not the same as returning a value to a caller.
-- Can a reviewer be given a restricted tool set per run (read tools only)? If the MCP server serves one fixed list,
-  a per-run allowlist is needed so a reviewer cannot write notes.
-- Where does cost come from for each provider? Some harnesses report tokens, some nothing; "unknown" should show as
-  unknown, as AgentRun does, not as zero.
+Reviewers should not have to be ACP agents. A fan-out of 5 to 8 reviewers over ACP means 5 to 8 child processes,
+each with its own session, no way to ask for a JSON answer, and no token or cost numbers. A direct client has none of
+those problems, and reaches every provider that speaks the OpenAI chat-completions shape.
+
+**A new Typecase crate, `typecase-llm`** (beside `typecase-agent`), not part of the Agent panel:
+
+- One wire format: OpenAI-compatible `chat/completions` with tool calling. A provider is a base URL, a key and a
+  model name, so OpenAI, OpenRouter, Fireworks, Together, Groq, a local llama.cpp or Ollama server and any other
+  compatible endpoint are one implementation with a table of defaults. Anthropic is reachable through OpenRouter; a
+  native Messages client can come later if prompt caching or extended thinking is needed.
+- Returns what a caller needs and the ACP path cannot: the final message, structured output when the provider supports
+  `response_format` (else the JSON block is parsed out and checked against the schema), and the `usage` block, so a
+  run has real token counts and, where the provider reports it, cost. A provider that reports nothing shows
+  "unknown", never zero.
+- Keys live in Typecase's keychain crate (`Keychain::get/save/remove(account)`), one account per provider, never in the
+  settings file. The settings file names the provider and its base URL only.
+- Blocking `ureq` (3.x, already a dependency of `redpen-forges`) on worker threads, so no async runtime is added.
+  Reviewers run as a bounded pool of threads; a stop button sets a flag each loop checks between calls.
+
+**The review loop, in Red Pen** (`redpen_core`, next to `agent::prompt`): call the model with the lens prompt and the
+tool schemas; run each tool call; feed the results back; stop on a final JSON answer, the call cap, or the cost cap.
+The tools are `redpen_mcp`'s own: `tools()` already produces the JSON schemas and `call(database, name, arguments)`
+dispatches in process, so no MCP server or `redpen` child process is needed. Both are private today and need a small
+public surface, with an allowlist: the loop advertises only the read tools (`diff`, `search`, `files`, `read_file`,
+`definitions`, `checks`, `notes`) and refuses any other name, so a reviewer cannot write notes whatever it asks for.
+
+**What this decides:** it removes the reviewers' dependence on `typecase_agent` running several agents at once, on
+capturing a final JSON answer from each agent kind, and on a per-run tool allowlist (the first three open questions
+below, for reviewers). The Agent panel and its ACP path stay as they are for conversation. The agent kinds in a
+reviewer profile stay possible for someone who wants a reviewer to be a Claude Code or Pi session, at the cost of those
+limits.
+
+**New costs it takes on:** Red Pen owns the tool loop (retries, rate limits and 429 backoff, malformed tool calls,
+context growth over a long read, truncating big tool output), provider quirks in the "compatible" API, and key
+handling. Keep each to a small, tested part: a context budget that trims old tool output first, one retry with
+backoff on 429 and 5xx, and a hard call cap.
+
+## Open questions
+
+- (Answered by the direct client, for reviewers.) Can `typecase_agent` run several agent processes at once for one pull
+  request? Still open for reviewers that are agent kinds.
+- (Answered by the direct client.) How is a final JSON answer captured from each kind of agent? Still open for agent kinds.
+- (Answered by the loop's allowlist.) Can a reviewer be given a restricted tool set per run?
+- Where does cost come from for each provider? OpenRouter reports cost in `usage`; most others report tokens only, so
+  a price table per model is needed, and unknown models show cost as unknown.
+- Which structured-output mode works across the providers you would use? Fireworks and OpenAI support JSON-schema
+  `response_format`; some models behind OpenRouter do not. Test each before relying on it, with the parse-and-check
+  fallback.
 - Does Local Changes review (no forge, no pull request) use the same machinery? It should, with `diff` over the
   branch, but the fingerprint and re-review rules differ.
 - Is the verify pass a model call, or code reading the cited lines? Code is cheaper and cannot be talked out of it;
@@ -88,7 +127,8 @@ Red Pen never posts the result on the forge (as today: you promote a note or pos
 ## Suggested order
 
 1. Tighten `agent::prompt` with the shared bar and never-flag list (prompt text only).
-2. Reviewer profiles in settings, with the starter set and no fan-out: run one reviewer through the existing panel.
-3. Fan-out, JSON capture, merge, and notes from findings.
-4. Fingerprints and re-review of only what a push changed.
-5. Cost and call caps, and the pre-run estimate.
+2. `typecase-llm`: the OpenAI-compatible client, keychain keys, usage, one provider tested end to end (OpenRouter).
+3. The review loop with the read-only allowlist, and one reviewer profile run on one pull request, result printed.
+4. Fan-out over a thread pool, merge and verify, and notes from findings.
+5. Fingerprints and re-review of only what a push changed.
+6. Cost and call caps, and the pre-run estimate.
