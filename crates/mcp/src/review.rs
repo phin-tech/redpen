@@ -1,6 +1,6 @@
 //! `redpen review`: one of the prompts the Agent panel sends (`/review`, `/risks`, yours by name), answered about a
 //! pull request by the agent chosen in Settings with no window open, so it can be run from a terminal, cron or
-//! launchd. What the agent writes reaches the same places the panel's does: its notes on the diff, and its answer in
+//! launchd. `redpen track` adds a pull request that asks nothing of you first. What the agent writes reaches the same places the panel's does: its notes on the diff, and its answer in
 //! that pull request's conversation in the Agent panel, as well as on stdout. `--queue` asks about each pull request
 //! in the Review Queue that hasn't been asked about at its head, so running it again only asks about what's new.
 
@@ -126,12 +126,10 @@ pub fn review_command(
     let slash = prompts::slash(&prompt);
     let (items, _lock) = match &asked.which {
         Which::Pull(wanted) => {
-            let lists = lists(database, true)?;
-            let item = lists
-                .rows()
-                .find(|item| names(item, wanted))
-                .ok_or_else(|| format!("Red Pen isn't tracking {wanted}."))?;
-            (vec![item.clone()], None)
+            let item = find(database, wanted)?.ok_or_else(|| {
+                format!("Red Pen isn't tracking {wanted}. Add it with: redpen track {wanted}")
+            })?;
+            (vec![item], None)
         }
         Which::Queue(filter) => {
             // A queue can take longer to review than cron waits between runs, so only one goes at a time.
@@ -176,6 +174,66 @@ pub fn review_command(
         }
     }
     Ok((said.join("\n\n"), i32::from(failed)))
+}
+
+/// Answers `redpen track owner/repo#12`: picks a pull request that asks nothing of you to review, as Review a Pull
+/// Request… does, so it's listed under Picked and `redpen review` can be asked about it. An address works too. It
+/// refuses to run under an agent, since it adds to what the person is shown.
+pub fn track_command(database: &Database, words: &[String]) -> Result<(String, i32), String> {
+    if std::env::var_os("REDPEN_AGENT").is_some() {
+        return Err("An agent can't track a pull request for you.".to_string());
+    }
+    let [_, wanted] = words else {
+        return Err(
+            "Usage: redpen track owner/repo#123  (or the pull request's address)".to_string(),
+        );
+    };
+    let key = pick(database, wanted)?;
+    Ok((
+        format!("Tracking {key}. It's listed under Picked until it's merged or closed."),
+        0,
+    ))
+}
+
+/// The pull request `wanted` names (`owner/name#12`, or its address), if Red Pen tracks it.
+fn find(database: &Database, wanted: &str) -> Result<Option<Item>, String> {
+    let lists = lists(database, true)?;
+    Ok(lists.rows().find(|item| names(item, wanted)).cloned())
+}
+
+/// Picks the pull request `wanted` names to review though it asks nothing of you, as Review a Pull Request… does:
+/// through the Account on its host, fetched to see it's there and open, then kept.
+fn pick(database: &Database, wanted: &str) -> Result<String, String> {
+    let Some((host, repo, number)) = redpen_core::pull_to_pick(wanted) else {
+        return Err(
+            "That isn't a pull request. Write owner/name#12, or paste its address.".to_string(),
+        );
+    };
+    let accounts = database.accounts().map_err(|error| error.to_string())?;
+    // Without a host it's on GitHub, unless there's only one Account to look through.
+    let account = match &host {
+        Some(host) => accounts
+            .iter()
+            .find(|account| account.host.eq_ignore_ascii_case(host)),
+        None if accounts.len() == 1 => accounts.first(),
+        None => accounts.iter().find(|account| account.host == "github.com"),
+    };
+    let Some(account) = account else {
+        let host = host.unwrap_or_else(|| "github.com".to_string());
+        return Err(format!(
+            "There's no Account on {host}. Add one in Settings › Accounts."
+        ));
+    };
+    let pull = redpen_forges::fetch_pick(account, &repo, number)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{repo}#{number} is merged or closed."))?;
+    database
+        .pick(account.id, &pull.repo, pull.number)
+        .map_err(|error| error.to_string())?;
+    database
+        .cache_pull(&pull)
+        .map_err(|error| error.to_string())?;
+    Ok(pull.key())
 }
 
 /// The Review Queue, narrowed by `filter`, without those `prompt` was asked about at their head unless `again`.
@@ -297,6 +355,38 @@ mod tests {
             parse(&words("review --queue repo:acme/api is:direct --again"))
                 .map(|asked| (asked.which, asked.again)),
             Ok((Which::Queue("repo:acme/api is:direct".into()), true))
+        );
+    }
+
+    #[test]
+    fn something_that_is_not_a_pull_request_is_not_picked() {
+        let database = redpen_core::database::Database::in_memory().unwrap();
+        assert!(
+            super::pick(&database, "acme/api")
+                .unwrap_err()
+                .contains("isn't a pull request")
+        );
+    }
+
+    #[test]
+    fn a_pull_request_on_a_host_with_no_account_is_not_picked() {
+        let database = redpen_core::database::Database::in_memory().unwrap();
+        let why = super::pick(&database, "https://git.example.com/acme/api/pulls/3").unwrap_err();
+        assert!(why.contains("no Account on git.example.com"), "{why}");
+    }
+
+    #[test]
+    fn tracking_takes_one_pull_request() {
+        let database = redpen_core::database::Database::in_memory().unwrap();
+        assert!(
+            super::track_command(&database, &words("track"))
+                .unwrap_err()
+                .contains("Usage")
+        );
+        assert!(
+            super::track_command(&database, &words("track acme/api#1 acme/api#2"))
+                .unwrap_err()
+                .contains("Usage")
         );
     }
 

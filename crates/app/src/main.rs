@@ -139,6 +139,10 @@ fn command(words: &[String]) -> i32 {
     if words.first().map(String::as_str) == Some("poll") {
         return answered(redpen_mcp::poll_command(&database, words));
     }
+    // Tracking picks a pull request that asks nothing of you, so it can be reviewed.
+    if words.first().map(String::as_str) == Some("track") {
+        return answered(redpen_mcp::track_command(&database, words));
+    }
     // Reviewing runs the agent chosen in Settings as the Agent panel does, and says which pull request it's on.
     if words.first().map(String::as_str) == Some("review") {
         let Some(reviewer) = reviewer() else {

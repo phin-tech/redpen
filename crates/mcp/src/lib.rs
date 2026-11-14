@@ -20,7 +20,7 @@ use redpen_core::{
 use serde_json::{Value, json};
 
 mod review;
-pub use review::{Reviewer, review_command};
+pub use review::{Reviewer, review_command, track_command};
 
 /// What names the changes notes are on.
 const PULL_OR_FOLDER: &str = "owner/name#number, or its address; or a folder in a clone, such as `.`, for its Local \
@@ -995,7 +995,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`], [`review_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 24] = [
+pub const COMMANDS: [&str; 25] = [
     "queue",
     "mine",
     "following",
@@ -1017,6 +1017,7 @@ pub const COMMANDS: [&str; 24] = [
     "resolve",
     "poll",
     "review",
+    "track",
     "skill",
     "help",
     "--help",
@@ -1062,6 +1063,8 @@ pub const USAGE: &str = "Usage: redpen <command>
   poll [folder] [--timeout seconds]
                            waits for a round of feedback on the Local Changes there, prints it and exits:
                            0 to act on, 3 if they look good, 2 if the time ran out
+  track owner/repo#123     picks a pull request that asks nothing of you to review, as Review a Pull Request… does
+                           (its address works too), so it's listed under Picked and review can be asked about it
   review owner/repo#123 [--prompt name] [--timeout minutes]
                            has the agent chosen in Settings answer one of the Agent panel's prompts about it
                            (review unless named: risks, tests, house, yours by name), with no window; its notes
