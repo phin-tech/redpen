@@ -87,8 +87,16 @@ those problems, and reaches every provider that speaks the OpenAI chat-completio
   "unknown", never zero.
 - Keys live in Typecase's keychain crate (`Keychain::get/save/remove(account)`), one account per provider, never in the
   settings file. The settings file names the provider and its base URL only.
-- Blocking `ureq` (3.x, already a dependency of `redpen-forges`) on worker threads, so no async runtime is added.
-  Reviewers run as a bounded pool of threads; a stop button sets a flag each loop checks between calls.
+- Built on **`async-openai`** (0.43, the most used Rust client for this wire format), not a hand-written client. Use
+  `default-features = false` with `chat-completion` and `rustls` only, so the rest of its API surface isn't compiled,
+  and `byot` where a provider returns fields its typed structs lack (OpenRouter's cost in `usage`). `genai` (0.7) is the
+  fallback if a native Anthropic or Gemini adapter is needed later; it makes the same async trade.
+- It is async: it brings `tokio` and `reqwest` into the Typecase workspace for the first time (`typecase-agent` has
+  neither). Keep that inside `typecase-llm`: the crate owns one small runtime and offers a blocking entry point and a
+  channel of events (`Started`, `ToolCall`, `Finished { usage }`, `Failed`) to GPUI code, so no `tokio` types cross the
+  crate's edge and the app's other code stays blocking. `redpen-forges` keeps `ureq`.
+- Reviewers run as concurrent tasks on that runtime, bounded by a semaphore (for example 3 at once). A stop button
+  cancels the tasks; each checks between calls.
 
 **The review loop, in Red Pen** (`redpen_core`, next to `agent::prompt`): call the model with the lens prompt and the
 tool schemas; run each tool call; feed the results back; stop on a final JSON answer, the call cap, or the cost cap.
@@ -127,7 +135,7 @@ backoff on 429 and 5xx, and a hard call cap.
 ## Suggested order
 
 1. Tighten `agent::prompt` with the shared bar and never-flag list (prompt text only).
-2. `typecase-llm`: the OpenAI-compatible client, keychain keys, usage, one provider tested end to end (OpenRouter).
+2. `typecase-llm` on `async-openai`: the contained runtime, keychain keys, usage, one provider tested end to end (OpenRouter), and a check that its tool calling and `byot` cost field work against OpenRouter and Fireworks.
 3. The review loop with the read-only allowlist, and one reviewer profile run on one pull request, result printed.
 4. Fan-out over a thread pool, merge and verify, and notes from findings.
 5. Fingerprints and re-review of only what a push changed.
