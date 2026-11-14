@@ -2,6 +2,14 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::alert::Alert;
+use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme, StyledExt as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1553,17 +1561,17 @@ impl MainView {
             .and_then(|queue| queue.read(cx).talk(&item.pull).cloned());
         let comments = match talk {
             None | Some(Talk::Loading) => {
-                return div()
+                return h_flex()
+                    .gap_2()
                     .text_sm()
                     .text_color(theme.muted_foreground)
+                    .child(Spinner::new().small())
                     .child(t!("Loading the conversation…").into_owned())
                     .into_any_element();
             }
             Some(Talk::Failed(error)) => {
-                return div()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(error)
+                return Alert::error("conversation-failed", error)
+                    .title(t!("Couldn’t load the conversation").into_owned())
                     .into_any_element();
             }
             Some(Talk::Loaded(comments)) => comments,
@@ -1881,14 +1889,10 @@ impl MainView {
                                 )
                                 .child(h_flex().flex_wrap().gap_1().children(
                                     pull.topics.iter().map(|topic| {
-                                        div()
-                                            .flex_none()
-                                            .px_1p5()
+                                        Tag::secondary()
+                                            .outline()
                                             .rounded_full()
-                                            .text_xs()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_color(theme.muted_foreground)
+                                            .flex_none()
                                             .child(topic.clone())
                                     }),
                                 )),
@@ -2080,7 +2084,13 @@ impl MainView {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(said.join(" · "))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    // Refreshing is a wait, so it turns while the words say how far.
+                    .when(refreshing, |line| line.child(Spinner::new().xsmall()))
+                    .child(said.join(" · ")),
+            )
             .children(
                 errors
                     .into_iter()
@@ -2089,16 +2099,33 @@ impl MainView {
     }
 }
 
+/// Placeholders shaped like the queue while it's first fetched: a section heading, then rows of a title and a line
+/// under it, in varied widths so they read as text not as a table.
+fn skeleton_rows() -> impl IntoElement {
+    const ROWS: [(f32, f32); 4] = [(0.55, 0.35), (0.42, 0.45), (0.62, 0.3), (0.5, 0.4)];
+    v_flex()
+        .gap_4()
+        .child(Skeleton::new().w(relative(0.15)).h_4().rounded_md())
+        .children(ROWS.map(|(title, meta)| {
+            v_flex()
+                .gap_2()
+                .child(Skeleton::new().w(relative(title)).h_4().rounded_md())
+                .child(
+                    Skeleton::new()
+                        .secondary()
+                        .w(relative(meta))
+                        .h_3()
+                        .rounded_md(),
+                )
+        }))
+}
+
 /// Your mark, drawn plainly so it doesn't pass for one of the Forge's labels.
 fn mark_chip(mark: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px_1p5()
+    Tag::custom(theme.foreground, theme.foreground, theme.foreground)
+        .outline()
         .rounded_full()
-        .text_xs()
-        .border_1()
-        .border_color(theme.foreground)
-        .text_color(theme.foreground)
+        .flex_none()
         .child(mark_said(mark))
 }
 
@@ -2108,13 +2135,11 @@ fn label_chip(label: &Label) -> impl IntoElement {
     let (r, g, b) = ((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff);
     // Dark text on light colours, light on dark, by perceived brightness.
     let light = r * 299 + g * 587 + b * 114 > 150_000;
-    div()
-        .flex_none()
-        .px_1p5()
+    let fill = gpui_kit::rgb(color).into();
+    let text = gpui_kit::rgb(if light { 0x1f2328 } else { 0xffffff }).into();
+    Tag::custom(fill, text, fill)
         .rounded_full()
-        .text_xs()
-        .bg(gpui_kit::rgb(color))
-        .text_color(gpui_kit::rgb(if light { 0x1f2328 } else { 0xffffff }))
+        .flex_none()
         .child(label.name.clone())
 }
 
@@ -2322,17 +2347,44 @@ impl Render for MainView {
             }
         }
         let empty = if children.is_empty() && !self.narrow.is_empty() {
-            Some(t!("Nothing matches the filter.").into_owned())
+            Some((
+                IconName::Search,
+                t!("Nothing matches the filter.").into_owned(),
+            ))
         } else if accounts == 0 && children.is_empty() && !examples {
-            Some(t!("No accounts yet. Sign in with `gh auth login`, then press r.").into_owned())
+            Some((
+                IconName::CircleUser,
+                t!("No accounts yet. Sign in with `gh auth login`, then press r.").into_owned(),
+            ))
         } else if children.is_empty() && !asked {
             // Nothing cached, and the forges haven't answered yet: it's too soon to say nothing's waiting.
-            Some(t!("Asking for your pull requests…").into_owned())
+            Some((
+                IconName::Loader,
+                t!("Asking for your pull requests…").into_owned(),
+            ))
         } else if children.is_empty() {
-            Some(t!("Nothing's waiting on you.").into_owned())
+            Some((
+                IconName::Inbox,
+                t!("Nothing's waiting on you.").into_owned(),
+            ))
         } else {
             None
         };
+        // While the first fetch is under way, each step so far, so a slow one is seen to be moving.
+        let steps_view = (!steps.is_empty()).then(|| {
+            let last = steps.len() - 1;
+            v_flex().gap_1().items_center().text_sm().children(
+                steps
+                    .into_iter()
+                    .enumerate()
+                    .skip(last.saturating_sub(5))
+                    .map(|(at, step)| {
+                        div()
+                            .when(at == last, |line| line.text_color(cx.theme().foreground))
+                            .child(step)
+                    }),
+            )
+        });
         let preview = (self.preview && !self.full)
             .then(|| self.selected_item(cx))
             .flatten()
@@ -2423,26 +2475,50 @@ impl Render for MainView {
                     .min_h_0()
                     .w_full()
                     .child(v_flex().flex_1().min_w_0().h_full().child(match empty {
-                Some(empty) => v_flex()
+                // Asking is a wait: rows' worth of placeholders hold the list's place, and the steps say how far.
+                Some((IconName::Loader, empty)) => v_flex()
+                    .flex_1()
+                    .px_3()
+                    .pt_4()
+                    .gap_6()
+                    .text_color(theme.muted_foreground)
+                    .child(skeleton_rows())
+                    .child(
+                        v_flex()
+                            .items_start()
+                            .gap_1p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_sm()
+                                    .child(Spinner::new().small())
+                                    .child(empty),
+                            )
+                            .children(steps_view),
+                    )
+                    .into_any_element(),
+                Some((icon, empty)) => v_flex()
                     .flex_1()
                     .items_center()
                     .justify_center()
                     .gap_3()
                     .text_color(theme.muted_foreground)
-                    .child(empty)
-                    // While the first fetch is under way, each step so far, so a slow one is seen to be moving.
-                    .when(!steps.is_empty(), |this| {
-                        let last = steps.len() - 1;
-                        this.child(v_flex().gap_1().items_center().text_sm().children(
-                            steps.into_iter().enumerate().skip(last.saturating_sub(5)).map(
-                                |(at, step)| {
-                                    div()
-                                        .when(at == last, |line| line.text_color(theme.foreground))
-                                        .child(step)
-                                },
+                    .child(
+                        Empty::new()
+                            .flex_none()
+                            // The kit draws a dashed box round it, which a whole list's worth of nothing doesn't need.
+                            .border_0()
+                            .child(
+                                EmptyHeader::new()
+                                    .media(
+                                        EmptyMedia::new()
+                                            .with_variant(EmptyMediaVariant::Icon)
+                                            .child(Icon::new(icon)),
+                                    )
+                                    .title(EmptyTitle::new().child(empty)),
                             ),
-                        ))
-                    })
+                    )
+                    .children(steps_view)
                     .into_any_element(),
                 None => h_flex()
                     .relative()
@@ -3278,8 +3354,9 @@ mod tests {
         let (view, cx) = showing_three(cx);
         cx.simulate_keystrokes("j s s");
         cx.run_until_parked();
-        // The prompt reads keys as they're pressed.
-        cx.simulate_keystrokes("f r i space 3 p m enter");
+        // The prompt reads keys as they're pressed. "Next" keeps the day ahead of us whatever day the test runs, as
+        // "fri" would not on a Friday evening.
+        cx.simulate_keystrokes("n e x t space f r i space 3 p m enter");
         cx.run_until_parked();
         let (held, full) = view.read_with(cx, |view, cx| {
             (queue::get(cx).unwrap().read(cx).lists.held, view.full)

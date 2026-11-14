@@ -18,6 +18,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -2614,50 +2615,47 @@ impl ChangesView {
                 Verdict::ChangesRequested => theme.danger,
                 Verdict::Commented => theme.muted_foreground,
             };
+            let fill = color;
             div()
                 .id(("verdict", choice as usize))
-                .px_2()
-                .rounded_full()
-                .text_xs()
                 .cursor_pointer()
-                .border_1()
-                .border_color(color)
-                .when_else(
-                    chosen,
-                    |chip| chip.bg(color).text_color(theme.background),
-                    |chip| chip.text_color(color),
-                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(composing) = &mut this.composing {
                         composing.verdict = choice;
                         cx.notify();
                     }
                 }))
-                .child(verdict_label(choice, forge))
+                .child(
+                    if chosen {
+                        Tag::custom(fill, theme.background, fill)
+                    } else {
+                        Tag::custom(fill, fill, fill).outline()
+                    }
+                    .rounded_full()
+                    .child(verdict_label(choice, forge)),
+                )
         });
         let chosen = composing.ink;
         let chips = Ink::ALL.map(|choice| {
-            let color = ink(choice, theme);
+            let fill = ink(choice, theme);
             div()
                 .id(("ink", choice as usize))
-                .px_2()
-                .rounded_full()
-                .text_xs()
                 .cursor_pointer()
-                .border_1()
-                .border_color(color)
-                .when_else(
-                    choice == chosen,
-                    |chip| chip.bg(color).text_color(theme.background),
-                    |chip| chip.text_color(color),
-                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(composing) = &mut this.composing {
                         composing.ink = choice;
                         cx.notify();
                     }
                 }))
-                .child(t!(choice.label()).into_owned())
+                .child(
+                    if choice == chosen {
+                        Tag::custom(fill, theme.background, fill)
+                    } else {
+                        Tag::custom(fill, fill, fill).outline()
+                    }
+                    .rounded_full()
+                    .child(t!(choice.label()).into_owned()),
+                )
         });
         Some(
             v_flex()
