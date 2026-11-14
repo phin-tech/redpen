@@ -25,6 +25,10 @@ pub struct Reviewer {
     pub conversations: Option<PathBuf>,
 }
 
+/// The most tool calls an agent makes about one pull request before it's told to answer with what it has, unless
+/// `--max-tool-calls` says otherwise.
+const MAX_TOOL_CALLS: usize = 30;
+
 /// The longest an agent is given to answer about one pull request, unless `--timeout` says otherwise.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -36,6 +40,8 @@ struct Asked {
     timeout: Duration,
     /// Asks again about pull requests already asked about at their head.
     again: bool,
+    /// The most tool calls the agent makes before it's told to answer with what it has.
+    max_tool_calls: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,11 +58,19 @@ fn parse(words: &[String]) -> Result<Asked, String> {
     let mut prompt = "review".to_string();
     let mut timeout = TIMEOUT;
     let mut again = false;
+    let mut max_tool_calls = MAX_TOOL_CALLS;
     let mut rest = words.iter().skip(1);
     while let Some(word) = rest.next() {
         match word.as_str() {
             "--queue" => queue = true,
             "--again" => again = true,
+            "--max-tool-calls" => {
+                max_tool_calls = rest
+                    .next()
+                    .and_then(|calls| calls.parse().ok())
+                    .filter(|calls| *calls > 0)
+                    .ok_or("--max-tool-calls takes a number of tool calls.")?;
+            }
             "--prompt" => {
                 prompt = rest
                     .next()
@@ -91,10 +105,12 @@ fn parse(words: &[String]) -> Result<Asked, String> {
         prompt,
         timeout,
         again,
+        max_tool_calls,
     })
 }
 
-const USAGE: &str = "Usage: redpen review owner/repo#123 [--prompt name] [--timeout minutes]
+const USAGE: &str =
+    "Usage: redpen review owner/repo#123 [--prompt name] [--timeout minutes] [--max-tool-calls n]
        redpen review --queue [filter] [--prompt name] [--again] [--timeout minutes]";
 
 /// Answers `redpen review …`: the agents' answers on stdout, and its status, 1 if any couldn't answer. `progress` is
@@ -155,7 +171,14 @@ pub fn review_command(
         let pull = &item.pull;
         let topic = format!("{}#{}", pull.repo, pull.number);
         progress(&format!("Asking about {topic}: {}", pull.title));
-        let answer = ask(database, reviewer, item, &prompt, asked.timeout);
+        let answer = ask(
+            database,
+            reviewer,
+            item,
+            &prompt,
+            asked.timeout,
+            asked.max_tool_calls,
+        );
         match answer {
             Ok(answer) => {
                 // Only an answer finished is kept, so a queue run again asks once more about what failed.
@@ -190,7 +213,9 @@ pub fn track_command(database: &Database, words: &[String]) -> Result<(String, i
     };
     let key = pick(database, wanted)?;
     Ok((
-        format!("Tracking {key}. It's listed under Picked until it's merged or closed."),
+        format!(
+            "Tracking {key}. Merged or closed ones can be asked about too, though the app's refresh lets go of them."
+        ),
         0,
     ))
 }
@@ -224,9 +249,9 @@ fn pick(database: &Database, wanted: &str) -> Result<String, String> {
             "There's no Account on {host}. Add one in Settings › Accounts."
         ));
     };
-    let pull = redpen_forges::fetch_pick(account, &repo, number)
+    let pull = redpen_forges::fetch_pick_closed(account, &repo, number)
         .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("{repo}#{number} is merged or closed."))?;
+        .ok_or_else(|| format!("{repo}#{number} isn't there."))?;
     database
         .pick(account.id, &pull.repo, pull.number)
         .map_err(|error| error.to_string())?;
@@ -269,6 +294,7 @@ fn ask(
     item: &Item,
     prompt: &Prompt,
     timeout: Duration,
+    max_tool_calls: usize,
 ) -> Result<String, String> {
     let pull = &item.pull;
     let topic = format!("{}#{}", pull.repo, pull.number);
@@ -308,6 +334,7 @@ fn ask(
         topic,
         message: prompt.text.clone(),
         timeout,
+        max_tool_calls: Some(max_tool_calls),
     };
     headless::ask(&ask).map_err(|error| error.to_string())
 }
@@ -324,7 +351,7 @@ fn known(reviewer: &Reviewer) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, TIMEOUT, Which, parse};
+    use super::{Asked, MAX_TOOL_CALLS, TIMEOUT, Which, parse};
     use std::time::Duration;
 
     fn words(text: &str) -> Vec<String> {
@@ -340,6 +367,7 @@ mod tests {
                 prompt: "review".into(),
                 timeout: TIMEOUT,
                 again: false,
+                max_tool_calls: MAX_TOOL_CALLS,
             })
         );
         assert_eq!(
@@ -347,6 +375,17 @@ mod tests {
                 .map(|asked| (asked.prompt, asked.timeout)),
             Ok(("risks".into(), Duration::from_secs(300)))
         );
+    }
+
+    #[test]
+    fn the_tool_calls_an_agent_may_make_can_be_set_and_must_be_a_number() {
+        assert_eq!(
+            parse(&words("review acme/api#1 --max-tool-calls 12"))
+                .map(|asked| asked.max_tool_calls),
+            Ok(12)
+        );
+        assert!(parse(&words("review acme/api#1 --max-tool-calls many")).is_err());
+        assert!(parse(&words("review acme/api#1 --max-tool-calls 0")).is_err());
     }
 
     #[test]

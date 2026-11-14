@@ -160,13 +160,15 @@ pub fn fetch(account: &Account, token: &str, say: &dyn Fn(Step)) -> anyhow::Resu
     Ok(pulls)
 }
 
-/// Pull request `number` of `repo` (`owner/name`), as the searches would bring it, if it's still open; none once it's
-/// merged or closed. A repository or number that isn't there, or can't be seen, is an error.
+/// Pull request `number` of `repo` (`owner/name`), as the searches would bring it, if it's still open, or `closed` says
+/// to bring it merged or closed too; none once it's merged or closed otherwise. A repository or number that isn't
+/// there, or can't be seen, is an error.
 pub fn fetch_one(
     account: &Account,
     token: &str,
     repo: &str,
     number: u64,
+    closed: bool,
 ) -> anyhow::Result<Option<Pull>> {
     #[derive(Deserialize)]
     struct One {
@@ -198,7 +200,10 @@ pub fn fetch_one(
         .repository
         .and_then(|repository| repository.pull_request)
         .with_context(|| format!("there's no pull request {repo}#{number} that you can see"))?;
-    Ok((pull.state == "OPEN").then(|| pull.node.into_pull(account.id, &one.viewer.login)))
+    Ok(
+        (closed || pull.state == "OPEN")
+            .then(|| pull.node.into_pull(account.id, &one.viewer.login)),
+    )
 }
 
 /// Whether GitHub gave up on a query for taking too long, as it does with a 502, or with an error that says so.

@@ -1065,7 +1065,7 @@ pub const USAGE: &str = "Usage: redpen <command>
                            0 to act on, 3 if they look good, 2 if the time ran out
   track owner/repo#123     picks a pull request that asks nothing of you to review, as Review a Pull Request… does
                            (its address works too), so it's listed under Picked and review can be asked about it
-  review owner/repo#123 [--prompt name] [--timeout minutes]
+  review owner/repo#123 [--prompt name] [--timeout minutes] [--max-tool-calls n]
                            has the agent chosen in Settings answer one of the Agent panel's prompts about it
                            (review unless named: risks, tests, house, yours by name), with no window; its notes
                            go on the diff and its answer in that pull request's conversation, and here

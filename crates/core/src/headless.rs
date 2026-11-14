@@ -63,7 +63,14 @@ pub struct Ask {
     pub topic: String,
     pub message: String,
     pub timeout: Duration,
+    /// How many tool calls the agent may make before it's stopped and told to answer with what it has; none is no
+    /// limit.
+    pub max_tool_calls: Option<usize>,
 }
+
+/// What's said to an agent that's used its tool calls, once it's stopped: it answers without them.
+const WRAP_UP: &str = "You've used all the tool calls you're allowed. Don't use any more tools. Answer now with \
+what you've already read: say what you found, and say plainly what you didn't get to check.";
 
 /// What the agent said, as it says it: its answer, the lines to add to the conversation, the lines to send it back,
 /// and whether it's finished. Kept apart from the process so it can be tested with what an agent might say.
@@ -75,6 +82,8 @@ pub struct Hearing {
     pub ended: Option<Result<(), String>>,
     /// The session an ACP agent named, to go on with next time.
     pub session: Option<String>,
+    /// How many tools it has used.
+    pub tools: usize,
 }
 
 impl Hearing {
@@ -88,6 +97,7 @@ impl Hearing {
                 }
             }
             Heard::Tool { name, input, .. } => {
+                self.tools += 1;
                 // The answer kept is what it said after its last tool, as the panel shows its last words last.
                 self.answer.clear();
                 self.entries.push(Entry::Tool { name, input });
@@ -228,6 +238,7 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
     }
     let deadline = Instant::now() + ask.timeout;
     let mut hearing = Hearing::default();
+    let mut limit = Limit::Under;
     let ended = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let line = match heard.recv_timeout(left) {
@@ -251,10 +262,41 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
         if let Err(error) = replied {
             break Err(stopped(error));
         }
-        match hearing.ended.take() {
-            Some(Ok(())) => break Ok(()),
-            Some(Err(why)) => break Err(HeadlessError::Failed(why)),
-            None => {}
+        match (hearing.ended.take(), limit) {
+            // The turn it was stopped in is over, or it failed in being stopped: it's asked to answer.
+            (Some(_), Limit::Stopping) => {
+                limit = Limit::Answering;
+                hearing.answer.clear();
+                let said = talk.say(WRAP_UP).iter().try_for_each(|line| write(line));
+                if let Err(error) = said {
+                    break Err(stopped(error));
+                }
+            }
+            (Some(Ok(())), _) => break Ok(()),
+            (Some(Err(why)), _) => break Err(HeadlessError::Failed(why)),
+            // Used its tool calls and still going: stopped, and then asked to answer without them.
+            (None, Limit::Under)
+                if ask.max_tool_calls.is_some_and(|most| hearing.tools >= most) =>
+            {
+                match talk.stop() {
+                    Some(stop) => {
+                        limit = Limit::Stopping;
+                        if let Err(error) = write(&stop) {
+                            break Err(stopped(error));
+                        }
+                    }
+                    // Nothing to stop it with: it's told over what it's doing.
+                    None => {
+                        limit = Limit::Answering;
+                        hearing.answer.clear();
+                        let said = talk.say(WRAP_UP).iter().try_for_each(|line| write(line));
+                        if let Err(error) = said {
+                            break Err(stopped(error));
+                        }
+                    }
+                }
+            }
+            (None, _) => {}
         }
     };
     // A failure the agent said is kept already; one it didn't say is kept too, so the conversation shows why the
@@ -265,7 +307,26 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
         hearing.entries.push(Entry::Failed(error.to_string()));
     }
     keep(ask, &hearing.entries)?;
-    ended.map(|()| hearing.answer.trim().to_string())
+    ended.map(|()| {
+        let answer = hearing.answer.trim().to_string();
+        match (limit, ask.max_tool_calls) {
+            (Limit::Under, _) | (_, None) => answer,
+            (_, Some(most)) => format!(
+                "{answer}\n\n_Stopped after {most} tool calls, as set: this is what it had by then._"
+            ),
+        }
+    })
+}
+
+/// Where the agent is with its tool calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    /// It hasn't used them all.
+    Under,
+    /// It has, and has been told to stop: its turn is over once it says so.
+    Stopping,
+    /// It's been asked to answer without them.
+    Answering,
 }
 
 /// Adds `entries` to the conversation's file, if one's kept.
@@ -377,6 +438,7 @@ mod tests {
             topic: "acme/api#1".into(),
             message: "Review this pull request.".into(),
             timeout,
+            max_tool_calls: None,
         }
     }
 
@@ -408,6 +470,46 @@ sleep 30"#,
         assert_eq!(kept[1], Entry::You("Review this pull request.".into()));
         assert!(matches!(&kept[2], Entry::Tool { name, .. } if name == "diff"));
         assert_eq!(kept[3], Entry::Agent("Ready to merge.".into()));
+    }
+
+    #[test]
+    fn an_agent_that_uses_all_its_tool_calls_is_told_to_answer_with_what_it_has() {
+        // Three tools at once, then it waits for what it's said next, and answers by what that was.
+        let folder = fake_claude(
+            "limited",
+            r#"read message
+for id in t1 t2 t3; do
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"'$id'","name":"mcp__redpen__diff","input":{}}]}}'
+done
+read wrapup
+case "$wrapup" in
+*"used all the tool calls"*) text="Wrapped up." ;;
+*) text="Not told." ;;
+esac
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"'"$text"'"}}}'
+echo '{"type":"result","is_error":false}'
+sleep 30"#,
+        );
+        let mut ask = asking(&folder, Duration::from_secs(20));
+        ask.max_tool_calls = Some(2);
+        let answer = super::ask(&ask).unwrap();
+        assert!(answer.starts_with("Wrapped up."), "{answer}");
+        assert!(answer.contains("Stopped after 2 tool calls"), "{answer}");
+    }
+
+    #[test]
+    fn an_agent_under_its_tool_calls_is_not_told_anything_and_its_answer_is_as_it_said() {
+        let folder = fake_claude(
+            "under",
+            r#"read message
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__redpen__diff","input":{}}]}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Fine."}}}'
+echo '{"type":"result","is_error":false}'
+sleep 30"#,
+        );
+        let mut ask = asking(&folder, Duration::from_secs(20));
+        ask.max_tool_calls = Some(5);
+        assert_eq!(super::ask(&ask).unwrap(), "Fine.");
     }
 
     #[test]

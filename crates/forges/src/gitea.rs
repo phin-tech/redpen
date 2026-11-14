@@ -314,20 +314,22 @@ fn pull(api: &Api, account: i64, viewer: &str, issue: &Issue) -> anyhow::Result<
     pull_of(api, account, viewer, repo, detail)
 }
 
-/// Pull request `number` of `repo` (`owner/name`), as the searches would bring it, if it's still open; none once it's
-/// merged or closed. A repository or number that isn't there, or can't be seen, is an error.
+/// Pull request `number` of `repo` (`owner/name`), as the searches would bring it, if it's still open, or `closed` says
+/// to bring it merged or closed too; none once it's merged or closed otherwise. A repository or number that isn't
+/// there, or can't be seen, is an error.
 pub fn fetch_one(
     account: &Account,
     token: &str,
     repo: &str,
     number: u64,
+    closed: bool,
 ) -> anyhow::Result<Option<Pull>> {
     let api = api(account, token);
     let viewer: User = api.get("/user")?;
     let detail: Detail = api
         .get(&format!("/repos/{repo}/pulls/{number}"))
         .with_context(|| format!("{repo}#{number}"))?;
-    if detail.state != "open" {
+    if !closed && detail.state != "open" {
         return Ok(None);
     }
     let mut pull = pull_of(&api, account.id, &viewer.login, repo, detail)?;

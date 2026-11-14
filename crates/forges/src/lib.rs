@@ -67,7 +67,7 @@ pub fn fetch(account: &Account, known: &[Pull], say: &dyn Fn(Step)) -> anyhow::R
         if found {
             continue;
         }
-        match fetch_one(account, &token, repo, *number) {
+        match fetch_one(account, &token, repo, *number, false) {
             Ok(Some(pull)) => pulls.push(pull),
             Ok(None) => {}
             Err(error) => tracing::warn!("{repo}#{number}: {error:#}"),
@@ -93,8 +93,27 @@ pub fn fetch(account: &Account, known: &[Pull], say: &dyn Fn(Step)) -> anyhow::R
 /// Pull request `number` of `repo` (`owner/name`) on `account`, picked to review, if it's open: none once it's merged
 /// or closed. An address that names nothing you can see is an error saying so, for when it's picked.
 pub fn fetch_pick(account: &Account, repo: &str, number: u64) -> anyhow::Result<Option<Pull>> {
+    pick_one(account, repo, number, false)
+}
+
+/// The same, merged or closed too, as `redpen track` brings one to review after the fact. The refresh that keeps the
+/// others up to date still lets go of it, as it does of any picked pull request once it's closed.
+pub fn fetch_pick_closed(
+    account: &Account,
+    repo: &str,
+    number: u64,
+) -> anyhow::Result<Option<Pull>> {
+    pick_one(account, repo, number, true)
+}
+
+fn pick_one(
+    account: &Account,
+    repo: &str,
+    number: u64,
+    closed: bool,
+) -> anyhow::Result<Option<Pull>> {
     let token = token::get(account)?;
-    let mut pull = fetch_one(account, &token, repo, number)?;
+    let mut pull = fetch_one(account, &token, repo, number, closed)?;
     if let Some(pull) = &mut pull {
         pull.picked = true;
     }
@@ -106,10 +125,11 @@ fn fetch_one(
     token: &str,
     repo: &str,
     number: u64,
+    closed: bool,
 ) -> anyhow::Result<Option<Pull>> {
     match account.forge {
-        Forge::GitHub => github::fetch_one(account, token, repo, number),
-        Forge::Forgejo | Forge::Gitea => gitea::fetch_one(account, token, repo, number),
+        Forge::GitHub => github::fetch_one(account, token, repo, number, closed),
+        Forge::Forgejo | Forge::Gitea => gitea::fetch_one(account, token, repo, number, closed),
     }
 }
 

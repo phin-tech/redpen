@@ -66,7 +66,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   They're under Pull Request › Ask the Agent, Ask in the changes' heading, `Space q`, and the Agent panel's `/` menu
   (`/review`, yours by name: `prompts::slash`).
 - `redpen track owner/repo#1` (`track_command`, same file): picks a pull request that asks nothing of you, as Review a
-  Pull Request… does, so `redpen review` can be asked about it; it refuses to run under an agent.
+  Pull Request… does, so `redpen review` can be asked about it; it refuses to run under an agent. It brings a merged or closed one too (`fetch_pick_closed`), for reviewing after
+  the fact.
 - `redpen review owner/repo#1` (`crates/mcp/src/review.rs`): one of the prompts (`--prompt risks`; `review` unless
   named) answered with no window by the agent chosen in Settings, run by `redpen_core::headless` as the panel runs it,
   in the panel's folder (`agent::folder`) and the pull request's conversation, so its notes are on the diff and its
