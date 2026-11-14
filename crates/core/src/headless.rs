@@ -66,11 +66,19 @@ pub struct Ask {
     /// How many tool calls the agent may make before it's stopped and told to answer with what it has; none is no
     /// limit.
     pub max_tool_calls: Option<usize>,
+    /// Said to the agent after the message, but not kept in the conversation as what the person asked: what's known
+    /// about the thing asked about, such as a failing check's log.
+    pub context: Option<String>,
+    /// What this run of the agent is for, put after its name in what it writes (`oh-my-pi · concurrency`), so its
+    /// notes say which it was when several are asked at once.
+    pub role: Option<String>,
 }
 
 /// What's said to an agent that's used its tool calls, once it's stopped: it answers without them.
-const WRAP_UP: &str = "You've used all the tool calls you're allowed. Don't use any more tools. Answer now with \
-what you've already read: say what you found, and say plainly what you didn't get to check.";
+const WRAP_UP: &str = "You've used all the tool calls you're allowed. Don't read or search any more. If you found \
+a real problem, record it now with the tool you were given for that (the notes tool, or report_finding), which you may \
+still use for that and nothing else. Then answer with what you've already read: say what you found, and say plainly \
+what you didn't get to check.";
 
 /// What the agent said, as it says it: its answer, the lines to add to the conversation, the lines to send it back,
 /// and whether it's finished. Kept apart from the process so it can be tested with what an agent might say.
@@ -203,7 +211,10 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
     }
     // So what it writes through the app's command says who wrote it, as the MCP server's does.
     if let Some(variable) = &ask.briefing.server.agent_variable {
-        command.env(variable, &label);
+        match &ask.role {
+            Some(role) => command.env(variable, format!("{label} · {role}")),
+            None => command.env(variable, &label),
+        };
     }
     let mut child = Ended(command.spawn().map_err(disk(&program))?);
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (
@@ -231,7 +242,11 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
     });
 
     let mut write = |line: &str| writeln!(stdin, "{line}").and_then(|()| stdin.flush());
-    let message = typecase_agent::about(&ask.message, Some(&ask.topic));
+    let mut message = typecase_agent::about(&ask.message, Some(&ask.topic));
+    if let Some(context) = &ask.context {
+        message.push_str("\n\n");
+        message.push_str(context);
+    }
     let stopped = |error: std::io::Error| HeadlessError::Stopped(error.to_string());
     for line in opening.iter().chain(&talk.say(&message)) {
         write(line).map_err(stopped)?;
@@ -439,6 +454,8 @@ mod tests {
             message: "Review this pull request.".into(),
             timeout,
             max_tool_calls: None,
+            context: None,
+            role: None,
         }
     }
 

@@ -18,6 +18,7 @@ pub mod notes;
 pub mod prompts;
 pub mod pull;
 pub mod rounds;
+pub mod sandbox;
 pub mod seen;
 mod settings;
 mod state;

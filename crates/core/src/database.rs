@@ -178,6 +178,25 @@ impl Database {
         Database::migrate(Connection::open(path)?)
     }
 
+    /// The id of the newest note, or 0: what's after it is what's been written since.
+    pub fn last_note_id(&self) -> Result<i64, DatabaseError> {
+        Ok(self
+            .connection
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM notes", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    /// A copy of everything in this database, made at `path`, which mustn't exist yet.
+    pub fn copy_to(&self, path: &Path) -> Result<(), DatabaseError> {
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        self.connection
+            .execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])?;
+        Ok(())
+    }
+
     /// A database that lives only as long as it's held, for tests.
     pub fn in_memory() -> Result<Database, DatabaseError> {
         Database::migrate(Connection::open_in_memory()?)
