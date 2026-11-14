@@ -1,6 +1,6 @@
 # Vendored crates
 
-`gpui-component` is the crates.io 0.9.0 release, the kit's styled components, with a patch for Red Pen's diff. Every
+`gpui-component` is the crates.io 0.9.1 release, the kit's styled components, with a patch for Red Pen's diff. Every
 change is marked `REDPEN:`, so `grep -rn REDPEN: vendor` lists the whole patch. When bumping gpui-kit, re-vendor the
 matching release and reapply those changes.
 

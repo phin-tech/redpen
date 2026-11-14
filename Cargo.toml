@@ -18,10 +18,10 @@ redpen-forges = { path = "crates/forges" }
 redpen-mcp = { path = "crates/mcp" }
 # Parts shared with the other apps, from a tag of sam/typecase on Forgejo, as the other apps take them. To try a change
 # to Typecase here before it's tagged, point these at a checkout beside this one (`path = "../typecase"`).
-typecase = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.26.2" }
-typecase-dates = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.26.2" }
-typecase-query = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.26.2" }
-typecase-agent = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.26.2" }
+typecase = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.0" }
+typecase-dates = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.0" }
+typecase-query = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.0" }
+typecase-agent = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.0" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 tracing = "0.1"
@@ -30,7 +30,7 @@ anyhow = "1"
 jiff = "0.2"
 insta = { version = "1", features = ["filters"] }
 # Pins the matching GPUI snapshot, whose API moves quickly; bump this deliberately.
-gpui-kit = "=0.9.0"
+gpui-kit = "=0.9.1"
 
 # The build number, which app-release bumps along with the version above.
 [workspace.metadata.release]
