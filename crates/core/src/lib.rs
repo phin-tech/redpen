@@ -7,6 +7,7 @@ pub mod crash;
 pub mod database;
 pub mod definitions;
 mod files;
+pub mod headless;
 pub mod hooks;
 pub mod house;
 mod links;

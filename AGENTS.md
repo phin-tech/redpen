@@ -65,6 +65,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   pull request you're looking at or the whole queue, and `view::ask_prompt` sends it at once in that conversation.
   They're under Pull Request › Ask the Agent, Ask in the changes' heading, `Space q`, and the Agent panel's `/` menu
   (`/review`, yours by name: `prompts::slash`).
+- `redpen review owner/repo#1` (`crates/mcp/src/review.rs`): one of the prompts (`--prompt risks`; `review` unless
+  named) answered with no window by the agent chosen in Settings, run by `redpen_core::headless` as the panel runs it,
+  in the panel's folder (`agent::folder`) and the pull request's conversation, so its notes are on the diff and its
+  answer in the panel. `--queue [filter]` asks about each pull request in the Review Queue not yet asked at its head
+  (`prompted` in the database), one run at a time, for cron. It refuses to run under an agent (`REDPEN_AGENT`). The
+  panel reads a conversation's file once, so an answer added while it's open shows after a relaunch.
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.

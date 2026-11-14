@@ -19,6 +19,9 @@ use redpen_core::{
 };
 use serde_json::{Value, json};
 
+mod review;
+pub use review::{Reviewer, review_command};
+
 /// What names the changes notes are on.
 const PULL_OR_FOLDER: &str = "owner/name#number, or its address; or a folder in a clone, such as `.`, for its Local \
 Changes, the branch there reviewed before it's a pull request.";
@@ -991,8 +994,8 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
     call(database, tool, &arguments)
 }
 
-/// The first words [`command`] knows, and [`poll_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 23] = [
+/// The first words [`command`] knows, and [`poll_command`], [`review_command`] and [`skill_command`]'s.
+pub const COMMANDS: [&str; 24] = [
     "queue",
     "mine",
     "following",
@@ -1013,6 +1016,7 @@ pub const COMMANDS: [&str; 23] = [
     "reply",
     "resolve",
     "poll",
+    "review",
     "skill",
     "help",
     "--help",
@@ -1058,6 +1062,14 @@ pub const USAGE: &str = "Usage: redpen <command>
   poll [folder] [--timeout seconds]
                            waits for a round of feedback on the Local Changes there, prints it and exits:
                            0 to act on, 3 if they look good, 2 if the time ran out
+  review owner/repo#123 [--prompt name] [--timeout minutes]
+                           has the agent chosen in Settings answer one of the Agent panel's prompts about it
+                           (review unless named: risks, tests, house, yours by name), with no window; its notes
+                           go on the diff and its answer in that pull request's conversation, and here
+  review --queue [filter] [--prompt name] [--again]
+                           the same for each pull request in the Review Queue, as queue lists it from what Red
+                           Pen last fetched, that hasn't had that prompt at its head (--again asks anyway); for
+                           cron or launchd, one run at a time
   skill [install [folder]]  the skill that tells an agent how to poll, printed or installed
                            (in ~/.claude/skills/redpen unless a folder is given)
   mcp                      the same, as an MCP server on stdin and stdout";

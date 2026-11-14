@@ -13,6 +13,11 @@ use typecase::agent::{AgentSetup, Briefing, Place, Server, SlashCommand, Wording
 use crate::view::READING_LINE;
 use crate::{restore, settings};
 
+/// Where the agent works, the panel's and `redpen review`'s, so a conversation's session goes on in either.
+pub fn folder(home: &std::path::Path) -> PathBuf {
+    home.join("Library/Caches/tech.phin.redpen/agent")
+}
+
 /// What the panel needs from Red Pen. None without a home folder, which leaves the agent nowhere to work.
 pub fn setup(cx: &App) -> Option<AgentSetup> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -38,7 +43,7 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
     .translated(|english| t!(english).into_owned());
     let mut setup = AgentSetup::new(
         briefing,
-        home.join("Library/Caches/tech.phin.redpen/agent"),
+        folder(&home),
         |cx| settings::current(cx).agent,
         wording,
     )

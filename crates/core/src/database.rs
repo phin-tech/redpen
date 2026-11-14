@@ -146,6 +146,15 @@ const MIGRATIONS: &[&str] = &[
         number INTEGER NOT NULL,
         PRIMARY KEY (account, repo, number)
     );",
+    // 18: the prompts `redpen review` has had an Agent answer about a pull request (by `Pull::key`), each at the head
+    // it was asked at, so a queue reviewed again asks only about what's new.
+    "CREATE TABLE prompted (
+        pull TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        head TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (pull, prompt)
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -592,6 +601,28 @@ impl Database {
         Ok(())
     }
 
+    /// The head `pull` was at when an Agent last answered `prompt` about it, if one has.
+    pub fn prompted(&self, pull: &str, prompt: &str) -> Result<Option<String>, DatabaseError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT head FROM prompted WHERE pull = ?1 AND prompt = ?2",
+                params![pull, prompt],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Notes that an Agent answered `prompt` about `pull` with `head` as its head commit.
+    pub fn set_prompted(&self, pull: &str, prompt: &str, head: &str) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "INSERT INTO prompted (pull, prompt, head, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (pull, prompt) DO UPDATE SET head = ?3, at = ?4",
+            params![pull, prompt, head, Timestamp::now().to_string()],
+        )?;
+        Ok(())
+    }
+
     /// How many open Findings each pull request has, by `Pull::key`: notes in red ink not yet resolved, not replies.
     pub fn open_findings(&self) -> Result<HashMap<String, usize>, DatabaseError> {
         let mut statement = self.connection.prepare(
@@ -922,6 +953,35 @@ mod tests {
     use crate::notes::{Ink, Lines, NewNote, Side};
     use crate::{Forge, Hold, TokenSource};
     use jiff::Timestamp;
+
+    #[test]
+    fn a_prompt_answered_is_kept_by_pull_request_and_prompt_at_the_latest_head() {
+        let database = Database::in_memory().unwrap();
+        assert_eq!(database.prompted("1:acme/api#1", "review").unwrap(), None);
+        database
+            .set_prompted("1:acme/api#1", "review", "aaa")
+            .unwrap();
+        database
+            .set_prompted("1:acme/api#1", "review", "bbb")
+            .unwrap();
+        database
+            .set_prompted("1:acme/api#1", "risks", "aaa")
+            .unwrap();
+        assert_eq!(
+            database
+                .prompted("1:acme/api#1", "review")
+                .unwrap()
+                .as_deref(),
+            Some("bbb")
+        );
+        assert_eq!(
+            database
+                .prompted("1:acme/api#1", "risks")
+                .unwrap()
+                .as_deref(),
+            Some("aaa")
+        );
+    }
 
     #[test]
     fn a_tour_is_kept_for_its_changes_replaced_by_the_next_and_ends() {

@@ -6719,6 +6719,7 @@ dependencies = [
  "redpen-core",
  "redpen-forges",
  "serde_json",
+ "typecase-agent",
 ]
 
 [[package]]

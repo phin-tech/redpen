@@ -139,7 +139,31 @@ fn command(words: &[String]) -> i32 {
     if words.first().map(String::as_str) == Some("poll") {
         return answered(redpen_mcp::poll_command(&database, words));
     }
+    // Reviewing runs the agent chosen in Settings as the Agent panel does, and says which pull request it's on.
+    if words.first().map(String::as_str) == Some("review") {
+        let Some(reviewer) = reviewer() else {
+            eprintln!("Red Pen: no home folder for the agent to work in");
+            return 1;
+        };
+        return answered(redpen_mcp::review_command(
+            &database,
+            &reviewer,
+            words,
+            |doing| eprintln!("{doing}"),
+        ));
+    }
     answered(redpen_mcp::command(&database, words).map(|text| (text, 0)))
+}
+
+/// What `redpen review` needs: the settings, this binary, and the Agent panel's folders (`agent::setup`'s).
+fn reviewer() -> Option<redpen_mcp::Reviewer> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    Some(redpen_mcp::Reviewer {
+        settings: redpen_core::Settings::load(&settings::file("settings.toml")?),
+        binary: std::env::current_exe().ok()?,
+        folder: agent::folder(&home),
+        conversations: settings::file("conversations"),
+    })
 }
 
 /// Prints what a command said on stdout and gives its status, or says why it failed on stderr.
