@@ -436,7 +436,12 @@ fn ask(
         acp: settings.acp.as_ref().map(|choice| choice.agent.clone()),
         briefing,
         chosen: settings.chosen(settings.agent),
-        folder: reviewer.folder.clone(),
+        // A specialist works in a folder of its own: Pi and PiG are given their MCP server, with where its data and
+        // findings go, in a file of the folder they work in, which specialists sharing one would overwrite.
+        folder: seat.sandbox.as_ref().map_or_else(
+            || reviewer.folder.clone(),
+            |sandbox| sandbox.folder().join("agent"),
+        ),
         command: ("redpen".to_string(), reviewer.binary.clone()),
         conversation: match (&seat.sandbox, &seat.conversations) {
             (Some(sandbox), _) => Some(typecase_agent::transcript::file(
