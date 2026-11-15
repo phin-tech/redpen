@@ -572,6 +572,7 @@ fn fan_out(
     });
     let mut said = vec![];
     let mut found: Vec<serde_json::Value> = vec![];
+    let answered = answers.iter().filter(|answer| answer.is_ok()).count();
     for ((name, seat), answer) in seats.iter().zip(answers) {
         let own = seat
             .findings
@@ -587,11 +588,12 @@ fn fan_out(
         });
         found.extend(own);
     }
-    if found.is_empty() {
+    let collected = if found.is_empty() {
         said.push(
             "### collector\n\nNo specialist reported anything, so there was nothing to collect."
                 .to_string(),
         );
+        Collected::Nothing
     } else {
         progress(&format!("The collector reads {} findings", found.len()));
         let fresh = under.join(format!("collector-{}", std::process::id()));
@@ -613,12 +615,53 @@ fn fan_out(
             calls,
             &collector,
         );
-        said.push(match answer {
-            Ok(answer) => format!("### collector\n\n{answer}"),
-            Err(why) => format!("### collector\n\nIt couldn't collect them: {why}"),
-        });
+        match answer {
+            Ok(answer) => {
+                said.push(format!("### collector\n\n{answer}"));
+                Collected::Posted
+            }
+            Err(why) => {
+                // The copies go when this returns, and the findings with them, so they're kept where they can be read.
+                let kept = under.join(format!(
+                    "findings {}#{} {}.jsonl",
+                    pull.repo.replace('/', " "),
+                    pull.number,
+                    std::process::id()
+                ));
+                let lines: String = found.iter().map(|finding| format!("{finding}\n")).collect();
+                let where_kept = match std::fs::write(&kept, lines) {
+                    Ok(()) => format!("The findings are kept in {}.", kept.display()),
+                    Err(error) => format!("The findings couldn't be kept: {error}."),
+                };
+                said.push(format!(
+                    "### collector\n\nIt couldn't collect them: {why}\n\n{where_kept}"
+                ));
+                Collected::Failed
+            }
+        }
+    };
+    outcome(said.join("\n\n"), answered, collected)
+}
+
+/// How the collector did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Collected {
+    /// No specialist reported anything, so it wasn't asked.
+    Nothing,
+    Posted,
+    Failed,
+}
+
+/// A review made by several is done when at least one specialist answered and whatever they reported was posted.
+/// Otherwise it's an error, so the pull request isn't counted as reviewed at its head and `--queue` asks again.
+fn outcome(said: String, answered: usize, collected: Collected) -> Result<String, String> {
+    if answered == 0 {
+        return Err(format!("No specialist could answer.\n\n{said}"));
     }
-    Ok(said.join("\n\n"))
+    match collected {
+        Collected::Nothing | Collected::Posted => Ok(said),
+        Collected::Failed => Err(said),
+    }
 }
 
 /// The findings as the collector reads them: numbered, each with who found it.
@@ -755,6 +798,15 @@ mod tests {
         assert!(text.contains(
             "2. [P2] src/b.rs:3-3 Trusts input (by oh-my-pi · security, confidence 0.6)"
         ));
+    }
+
+    #[test]
+    fn a_review_by_several_is_done_only_if_a_specialist_answered_and_what_they_found_was_posted() {
+        use super::{Collected, outcome};
+        assert_eq!(outcome("s".into(), 2, Collected::Posted), Ok("s".into()));
+        assert_eq!(outcome("s".into(), 1, Collected::Nothing), Ok("s".into()));
+        assert!(outcome("s".into(), 0, Collected::Nothing).is_err());
+        assert_eq!(outcome("s".into(), 3, Collected::Failed), Err("s".into()));
     }
 
     #[test]
