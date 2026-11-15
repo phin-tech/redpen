@@ -1,6 +1,16 @@
-# typos (`just lint`): spelling in code, comments and docs. Translations are in other languages on purpose.
+# typos (`just lint`): spelling in code, comments and docs. Translations are in other languages on purpose. Other
+# projects' review prompts are kept in docs as they wrote them, so they're left as they are.
 [files]
-extend-exclude = ["Cargo.lock", "scripts/release/uv.lock", "LICENSE", "crates/app/locales/", "vendor/"]
+extend-exclude = [
+    "Cargo.lock",
+    "scripts/release/uv.lock",
+    "LICENSE",
+    "crates/app/locales/",
+    "vendor/",
+    "docs/agentrun-code-review/",
+    "docs/pr-agent-prompts/",
+    "docs/roborev-prompts/",
+]
 
 # "fo" is the base64 test vector for the two bytes of "fo", from RFC 4648.
 [default.extend-words]
