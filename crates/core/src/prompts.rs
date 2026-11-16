@@ -94,9 +94,9 @@ pub const OWN_SLOTS: [&str; 9] = [
 ];
 
 const REVIEW: &str = "Review this pull request. First read its notes, the team's House notes and what's been said on \
-it, so you don't repeat them. Then go through the diff a file at a time. Put each real problem on its lines as a wrong \
-note, and each improvement worth making as a consider note; where you're sure of the fix, suggest the change instead. \
-Leave matters of taste alone unless they hide a bug. Then say here, in a few lines, whether it's ready and the one or \
+it, so you don't repeat them. Then go through the diff a file at a time. Put each problem that meets the bar on its \
+lines as a wrong note, and each improvement worth making as a consider note; where you're sure of the fix, suggest the \
+change instead. Then say here, in a few lines, whether it's ready and the one or \
 two things that matter most.";
 
 const SUMMARY: &str = "Summarize this pull request in a few short bullets: what it changes, why, from its description \
@@ -104,8 +104,8 @@ and conversation, and where a reviewer should look first. Write no notes.";
 
 const RISKS: &str = "What could this pull request break? Look past the path it was written for: empty and unexpected \
 input, errors and how they're reported, concurrency and ordering, data and migrations, callers and data saved by the \
-version before, and security. Put each real risk on its lines as a note, wrong if it's a bug and consider if it's worth \
-guarding against, and list them here, the most serious first. If you find none, say so.";
+version before, and security. Put each risk that meets the bar on its lines as a note, wrong if it's a bug and consider \
+if it's worth guarding against, and list them here, the most serious first. If you find none, say so.";
 
 const TESTS: &str = "Check this pull request's tests. Which of its changes do they cover, and what behaviour don't \
 they? Put a consider note on each change that wants a test, saying what the test should check, and suggest the test \

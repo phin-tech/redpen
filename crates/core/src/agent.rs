@@ -3,6 +3,17 @@
 
 pub use typecase_agent::{AcpAgent, AgentKind, Chosen};
 
+/// What a problem has to be before it's put on the diff, as a wrong or consider note or a specialist's finding: every
+/// Agent is told it, so a review from the panel, `redpen review` and its specialists hold to the same bar.
+pub const BAR: &str = "Before you put a problem on the diff, hold it to this bar. Name the input or state that \
+triggers it, what goes wrong, and where: on lines the pull request changes, or code it newly makes reachable. It must \
+be reachable from how the code is actually called, not only possible; if one fact you couldn't read would settle it, \
+say which. Don't report: style, naming or formatting a linter or formatter would settle; taste; a \"what if\" no \
+caller reaches; problems in lines the pull request doesn't touch and doesn't make reachable; a missing test or doc, \
+unless the change breaks what one promises; anything the notes, House notes or the forge's comments already say. Rank \
+by what happens if it ships: lost or wrong data, a security hole or a crash first; a wrong result, a hang or a \
+misleading error next; anything less is a consider at most. A few sure notes are worth more than many.";
+
 /// What every Agent is told about Red Pen, and about the pull request being looked at, if one is.
 pub fn prompt(command: &str) -> String {
     format!(
@@ -53,7 +64,8 @@ pub fn prompt(command: &str) -> String {
          broke, which you can then find in the diff or the repository.\n\n\
          Notes are how you mark up a pull request: the user sees them on the lines in Red Pen's diff, in ink. Use \
          wrong (red) only for a real problem, consider for an improvement, note (pencil) for an explanation, and \
-         house (blue) for lasting knowledge about the code that would matter in any pull request touching it. A \
+         house (blue) for lasting knowledge about the code that would matter in any pull request touching it. \
+         {BAR} A \
          house note you write is a draft until the user proposes it as a file in docs/house-notes; the notes tool \
          gives the team's files too, and they're to be followed. Read \
          the notes before reviewing, answer the user's notes when asked, and resolve a Finding once the code fixes \
@@ -81,4 +93,14 @@ pub fn prompt(command: &str) -> String {
          for the whole file), and the user clicks it to see them. Link the lines you're talking about rather than \
          quoting them at length."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BAR, prompt};
+
+    #[test]
+    fn every_agent_is_told_the_bar_a_problem_must_meet_before_it_goes_on_the_diff() {
+        assert!(prompt("redpen").contains(BAR));
+    }
 }

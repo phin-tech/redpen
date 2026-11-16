@@ -61,7 +61,8 @@ const SPECIALTIES: [(&str, &str); 6] = [
 ];
 
 /// What every specialist is told after its own specialty.
-const SPECIALIST_RULES: &str = "Look only for this. You can't write notes. Report each problem you find with the report_finding \
+const SPECIALIST_RULES: &str = "Look only for this. Hold what you find to the bar you were given for notes, except \
+for a fact you couldn't read, below. You can't write notes. Report each problem you find with the report_finding \
 tool: the file and line, a priority, the input or state that breaks it, what goes wrong where, and the lines you read \
 that show it, quoted. Report a problem you think is real even when one fact you couldn't read would decide it: give it \
 confidence 0.6 and end its failure with `Not shown: <that fact>`. The collector checks every report against the code, \
@@ -455,10 +456,9 @@ fn ask(
                 .map(|folder| typecase_agent::transcript::file(folder, Some(&topic))),
         },
         topic,
-        message: match &seat.message {
-            Some(text) => format!("{}\n\n{text}", prompt.text),
-            None => prompt.text.clone(),
-        },
+        // A specialist or the collector is told only what it's for: the prompt asks for notes and a verdict, which
+        // isn't what either does.
+        message: seat.message.clone().unwrap_or_else(|| prompt.text.clone()),
         timeout,
         max_tool_calls: Some(max_tool_calls),
         context: match &seat.context {
@@ -479,7 +479,7 @@ struct Seat {
     sandbox: Option<Sandbox>,
     /// Where it reports its findings, if it's a specialist: it has no tool to write notes.
     findings: Option<PathBuf>,
-    /// Said after the prompt: its specialty, or what the collector does.
+    /// Said in place of the prompt: its specialty, or what the collector does.
     message: Option<String>,
     /// Said after the message, in place of the failing checks: the findings, for the collector.
     context: Option<String>,
@@ -488,10 +488,12 @@ struct Seat {
     conversations: Option<PathBuf>,
 }
 
-/// What a specialist is told on top of the prompt: its specialty, and the rules every specialist has.
+/// What a specialist is told in place of the prompt: its specialty, and the rules every specialist has.
 fn specialty_text(name: &str) -> Option<String> {
     let (_, text) = SPECIALTIES.iter().find(|(known, _)| *known == name)?;
-    Some(format!("Your specialty. {text}\n\n{SPECIALIST_RULES}"))
+    Some(format!(
+        "Review this pull request for one thing, your specialty. {text}\n\n{SPECIALIST_RULES}"
+    ))
 }
 
 /// Asks each of `asked.specialists` about `item` at once, each an agent of its own working in a copy of Red Pen's
