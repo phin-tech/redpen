@@ -1,6 +1,7 @@
 //! The window: the Review Queue and Your Pulls, a section at a time, driven from the keyboard.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -29,7 +30,7 @@ use crate::guides::{Guide, Setup};
 use crate::palette::{self, Palette, Target};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
-use crate::{leader, marks, queue, restore, searches, settings, theme, when};
+use crate::{leader, marks, queue, restore, searches, settings, specialists, theme, when};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use redpen_core::local::{self, Checkout};
@@ -202,6 +203,10 @@ pub struct MainView {
     split: bool,
     /// The tour, while there's one to draw: it's made for the window opened by `open_tour`.
     tour: Option<(Entity<Tour>, Subscription)>,
+    /// Review It with Specialists, while it runs, and what watches for it to end.
+    specialists: Option<(specialists::Running, Task<()>)>,
+    /// Stops the specialists when the app quits, so their agents don't go on writing notes.
+    _quit: Subscription,
 }
 
 impl MainView {
@@ -281,6 +286,19 @@ impl MainView {
             _replies: None,
             split: false,
             tour: None,
+            specialists: None,
+            _quit: cx.on_app_quit(|this: &mut Self, cx| {
+                let wait = match &this.specialists {
+                    Some((running, _)) => {
+                        running.stop();
+                        // Each agent is checked for being stopped ten times a second, and ended when it is; GPUI
+                        // waits only so long for the app to quit.
+                        Duration::from_millis(150)
+                    }
+                    None => Duration::ZERO,
+                };
+                cx.background_executor().timer(wait)
+            }),
         }
     }
 
@@ -471,19 +489,8 @@ impl MainView {
         let topic = match prompt.about {
             redpen_core::prompts::About::Queue => None,
             redpen_core::prompts::About::Pull => {
-                // Local Changes have their own agent, the one writing them, which rounds go to.
-                if let Some(changes) = &self.changes
-                    && local::is_local(&changes.read(cx).key())
-                {
-                    self.said = Some(
-                        t!("Prompts are for pull requests. Local Changes go to their agent in rounds.")
-                            .into_owned(),
-                    );
-                    return cx.notify();
-                }
-                let Some(item) = self.selected_item(cx) else {
-                    self.said = Some(t!("Select a pull request to ask about.").into_owned());
-                    return cx.notify();
+                let Some(item) = self.pull_to_ask(cx) else {
+                    return;
                 };
                 Some(format!("{}#{}", item.pull.repo, item.pull.number))
             }
@@ -494,6 +501,84 @@ impl MainView {
         panel.update(cx, |panel, cx| panel.send_in(topic, prompt.text, cx));
         self.set_show_agent(true, cx);
         cx.notify();
+    }
+
+    /// The selected pull request, to ask the agent about, or none, having said why: Local Changes have their own agent.
+    fn pull_to_ask(&mut self, cx: &mut Context<Self>) -> Option<Item> {
+        // Local Changes have their own agent, the one writing them, which rounds go to.
+        if let Some(changes) = &self.changes
+            && local::is_local(&changes.read(cx).key())
+        {
+            self.say(
+                t!("Prompts are for pull requests. Local Changes go to their agent in rounds.")
+                    .into_owned(),
+                cx,
+            );
+            return None;
+        }
+        let item = self.selected_item(cx);
+        if item.is_none() {
+            self.say(t!("Select a pull request to ask about.").into_owned(), cx);
+        }
+        item
+    }
+
+    /// Review It with Specialists: several agents on the selected pull request, in the background, one review at a
+    /// time.
+    fn review_with_specialists(&mut self, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            return self.say(
+                t!("The agent doesn't talk about made-up pull requests.").into_owned(),
+                cx,
+            );
+        }
+        if let Some((running, _)) = &self.specialists {
+            let said = t!(
+                "Specialists are already reviewing %{pull}. Stop them first.",
+                pull = running.topic
+            );
+            return self.say(said.into_owned(), cx);
+        }
+        let Some(item) = self.pull_to_ask(cx) else {
+            return;
+        };
+        let running = match specialists::Running::start(&item, cx) {
+            Ok(running) => running,
+            Err(why) => return self.say(why, cx),
+        };
+        let watching = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let over = this.update(cx, |this, cx| {
+                    let said = this.specialists.as_ref()?.0.finished()?;
+                    // Taken out of the field and dropped after, since it's this very task.
+                    let ended = this.specialists.take();
+                    this.say(said, cx);
+                    Some(ended)
+                });
+                match over {
+                    Ok(None) => {}
+                    Ok(Some(ended)) => {
+                        drop(ended);
+                        return;
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        self.specialists = Some((running, watching));
+        self.said = None;
+        cx.notify();
+    }
+
+    fn stop_specialists(&mut self, cx: &mut Context<Self>) {
+        match &self.specialists {
+            Some((running, _)) => {
+                running.stop();
+                cx.notify();
+            }
+            None => self.say(t!("No specialists are reviewing.").into_owned(), cx),
+        }
     }
 
     /// Passes your reply to a note of the agent's to it, in the pull request's thread, and shows the panel to see it
@@ -1110,6 +1195,8 @@ impl MainView {
             "ask.answers" => self.ask_prompt(name, window, cx),
             "ask.tour" => self.ask_prompt(name, window, cx),
             "ask.triage" => self.ask_prompt(name, window, cx),
+            "ask.specialists" => self.review_with_specialists(cx),
+            "ask.stop-specialists" => self.stop_specialists(cx),
             "ask.own-1" => self.ask_prompt(name, window, cx),
             "ask.own-2" => self.ask_prompt(name, window, cx),
             "ask.own-3" => self.ask_prompt(name, window, cx),
@@ -2087,6 +2174,13 @@ impl MainView {
             None => (false, None, vec![], 0, None, 0),
         };
         let mut said: Vec<String> = self.said.iter().cloned().collect();
+        if let Some((running, _)) = &self.specialists {
+            said.push(if running.stopping() {
+                t!("Stopping the specialists…").into_owned()
+            } else {
+                t!("Specialists are reviewing %{pull}…", pull = running.topic).into_owned()
+            });
+        }
         if refreshing {
             said.push(step.unwrap_or_else(|| t!("Refreshing…").into_owned()));
         } else if let Some(at) = refreshed {

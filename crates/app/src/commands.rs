@@ -39,6 +39,8 @@ pub const COMMANDS: &[&str] = &[
     "ask.answers",
     "ask.tour",
     "ask.triage",
+    "ask.specialists",
+    "ask.stop-specialists",
     "ask.own-1",
     "ask.own-2",
     "ask.own-3",

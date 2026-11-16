@@ -60,6 +60,12 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
             };
             ask.push(run(label, prompt.command));
         }
+        // Several agents at once, after the prompts one agent answers.
+        if about == About::Pull {
+            ask.push(MenuItem::separator());
+            ask.push(run(t!("Review It with Specialists"), "ask.specialists"));
+            ask.push(run(t!("Stop the Specialists"), "ask.stop-specialists"));
+        }
     }
     vec![
         menu(

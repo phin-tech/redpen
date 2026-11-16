@@ -28,6 +28,7 @@ mod screenshot;
 mod searches;
 mod settings;
 mod shortcuts;
+mod specialists;
 mod theme;
 mod update;
 mod view;
@@ -167,6 +168,7 @@ fn reviewer() -> Option<redpen_mcp::Reviewer> {
         binary: std::env::current_exe().ok()?,
         folder: agent::folder(&home),
         conversations: settings::file("conversations"),
+        stop: std::sync::Arc::default(),
     })
 }
 

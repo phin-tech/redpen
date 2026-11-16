@@ -1,6 +1,11 @@
 # Multi-agent review: design draft
 
-Status: draft for discussion; nothing is built. Prior art: [agentrun-code-review.md](agentrun-code-review.md),
+Status: partly built, on agent processes rather than the direct client below. Built: the shared bar (step 1,
+`redpen_core::agent::BAR`); specialists with only read tools and `report_finding` (step 3, by tool gating rather than an
+allowlisted loop); fan-out three at a time, a collector agent that merges, checks and posts notes (step 4, by a model
+rather than code); a tool-call cap and timeout (part of step 6); `redpen review --specialists` and Review It with
+Specialists in the app. Not built: `typecase-llm` in Red Pen (a trial is on Typecase's `feat/typecase-llm`, on
+rig-agent), fingerprints (step 5), costs and the estimate. Prior art: [agentrun-code-review.md](agentrun-code-review.md),
 [review-prompt-comparison.md](review-prompt-comparison.md), and the verbatim prompts beside them.
 
 ## Goal

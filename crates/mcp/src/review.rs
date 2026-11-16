@@ -5,7 +5,10 @@
 //! in the Review Queue that hasn't been asked about at its head, so running it again only asks about what's new.
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use redpen_core::database::Database;
@@ -13,6 +16,7 @@ use redpen_core::headless::{self, Ask};
 use redpen_core::prompts::{self, About, Prompt};
 use redpen_core::sandbox::Sandbox;
 use redpen_core::{Item, Narrow, Section, Settings};
+use typecase_agent::transcript::{self, Entry};
 use typecase_agent::{Briefing, Server};
 
 use crate::{On, failing_checks_context, findings, lists, names, tree};
@@ -24,7 +28,19 @@ pub struct Reviewer {
     pub binary: PathBuf,
     pub folder: PathBuf,
     pub conversations: Option<PathBuf>,
+    /// Set to stop the review: each agent running is stopped, and none is started after.
+    pub stop: Arc<AtomicBool>,
 }
+
+impl Reviewer {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// How many specialists are asked at once. Each is an agent of its own, with its model's rate limit and a laptop's
+/// memory to share.
+const AT_ONCE: usize = 3;
 
 /// What each specialist looks for: a name `--specialists` takes, and what it's told. Each is one of several asked at
 /// once about the same pull request, each in a copy of Red Pen's data of its own, so none sees another's notes.
@@ -263,6 +279,14 @@ pub fn review_command(
     for item in &items {
         let pull = &item.pull;
         let topic = format!("{}#{}", pull.repo, pull.number);
+        if reviewer.stopped() {
+            failed = true;
+            said.push(format!(
+                "## {topic}: {}\n\nIt was stopped first.",
+                pull.title
+            ));
+            continue;
+        }
         progress(&format!("Asking about {topic}: {}", pull.title));
         let answer = if asked.specialists.is_empty() {
             ask(
@@ -275,7 +299,19 @@ pub fn review_command(
                 &Seat::default(),
             )
         } else {
-            fan_out(database, reviewer, item, &prompt, &asked, &mut progress)
+            let answer = fan_out(database, reviewer, item, &prompt, &asked, &mut progress);
+            // One agent's answer is kept in the conversation as it's given; several answer in copies of their own, so
+            // what they came to is added to the pull request's conversation here, for the Agent panel to show.
+            if let Some(folder) = &reviewer.conversations {
+                let file = transcript::file(folder, Some(&topic));
+                if let Err(error) = record(&file, &asked.specialists, &answer) {
+                    progress(&format!(
+                        "The review couldn't be kept in {}: {error}",
+                        file.display()
+                    ));
+                }
+            }
+            answer
         };
         match answer {
             Ok(answer) => {
@@ -466,6 +502,7 @@ fn ask(
             None => failing_checks_context(database, item),
         },
         role: seat.role.clone(),
+        stop: Some(reviewer.stop.clone()),
     };
     headless::ask(&ask).map_err(|error| error.to_string())
 }
@@ -541,36 +578,26 @@ fn fan_out(
         ));
     }
     progress(&format!(
-        "{} specialists at once: {}",
+        "{} specialists, {} at a time: {}",
         seats.len(),
+        AT_ONCE.min(seats.len()),
         asked.specialists.join(", ")
     ));
-    let answers: Vec<Result<String, String>> = std::thread::scope(|scope| {
-        let running: Vec<_> = seats
-            .iter()
-            .map(|(_, seat)| {
-                scope.spawn(move || {
-                    // Its own connection, since one isn't shared between threads.
-                    let own = seat.sandbox.as_ref().ok_or("no copy of the data")?.open()?;
-                    ask(
-                        &own,
-                        reviewer,
-                        item,
-                        prompt,
-                        asked.timeout,
-                        asked.max_tool_calls,
-                        seat,
-                    )
-                })
-            })
-            .collect();
-        running
-            .into_iter()
-            .map(|run| {
-                run.join()
-                    .unwrap_or_else(|_| Err("it stopped unexpectedly".to_string()))
-            })
-            .collect()
+    let answers = each_at_most(AT_ONCE, &seats, |(_, seat)| {
+        if reviewer.stopped() {
+            return Err("it was stopped first".to_string());
+        }
+        // Its own connection, since one isn't shared between threads.
+        let own = seat.sandbox.as_ref().ok_or("no copy of the data")?.open()?;
+        ask(
+            &own,
+            reviewer,
+            item,
+            prompt,
+            asked.timeout,
+            asked.max_tool_calls,
+            seat,
+        )
     });
     let mut said = vec![];
     let mut found: Vec<serde_json::Value> = vec![];
@@ -590,7 +617,10 @@ fn fan_out(
         });
         found.extend(own);
     }
-    let collected = if found.is_empty() {
+    let collected = if reviewer.stopped() {
+        said.push("### collector\n\nThe review was stopped, so nothing was collected.".to_string());
+        Collected::Failed
+    } else if found.is_empty() {
         said.push(
             "### collector\n\nNo specialist reported anything, so there was nothing to collect."
                 .to_string(),
@@ -617,6 +647,8 @@ fn fan_out(
             calls,
             &collector,
         );
+        // Its conversation was only for starting afresh, and nothing reads it again.
+        let _ = std::fs::remove_dir_all(&fresh);
         match answer {
             Ok(answer) => {
                 said.push(format!("### collector\n\n{answer}"));
@@ -643,6 +675,61 @@ fn fan_out(
         }
     };
     outcome(said.join("\n\n"), answered, collected)
+}
+
+/// `run` on each of `all`, on `most` threads at a time, its answers in the same order. One that panics answers that
+/// it stopped unexpectedly.
+fn each_at_most<T: Sync>(
+    most: usize,
+    all: &[T],
+    run: impl Fn(&T) -> Result<String, String> + Sync,
+) -> Vec<Result<String, String>> {
+    let next = AtomicUsize::new(0);
+    let answers: Vec<Mutex<Option<Result<String, String>>>> =
+        all.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..most.min(all.len()) {
+            scope.spawn(|| {
+                loop {
+                    let ix = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(one) = all.get(ix) else { break };
+                    let answer = catch_unwind(AssertUnwindSafe(|| run(one)))
+                        .unwrap_or_else(|_| Err("it stopped unexpectedly".to_string()));
+                    if let Ok(mut slot) = answers[ix].lock() {
+                        *slot = Some(answer);
+                    }
+                }
+            });
+        }
+    });
+    answers
+        .into_iter()
+        .map(|answer| {
+            answer
+                .into_inner()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err("it was never asked".to_string()))
+        })
+        .collect()
+}
+
+/// Adds a review by several to the pull request's conversation, `file`: what was asked, and the answer or why there
+/// wasn't one.
+fn record(
+    file: &Path,
+    specialists: &[String],
+    answer: &Result<String, String>,
+) -> std::io::Result<()> {
+    let asked = Entry::You(format!(
+        "Review it with specialists: {}.",
+        specialists.join(", ")
+    ));
+    let answered = match answer {
+        Ok(said) => Entry::Agent(said.clone()),
+        Err(why) => Entry::Failed(why.clone()),
+    };
+    transcript::append(file, &[asked, answered])
 }
 
 /// How the collector did.
@@ -771,6 +858,53 @@ mod tests {
                 .unwrap_err()
                 .contains("no specialty called luck")
         );
+    }
+
+    #[test]
+    fn specialists_are_asked_a_few_at_a_time_and_answer_in_the_order_they_were_named() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let answers = super::each_at_most(3, &names, |name| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            running.fetch_sub(1, Ordering::SeqCst);
+            if *name == "c" {
+                panic!("c fell over");
+            }
+            Ok((*name).to_string())
+        });
+        assert_eq!(most.load(Ordering::SeqCst), 3);
+        assert_eq!(answers[0], Ok("a".to_string()));
+        assert_eq!(answers[2], Err("it stopped unexpectedly".to_string()));
+        assert_eq!(answers[6], Ok("g".to_string()));
+    }
+
+    #[test]
+    fn a_review_by_several_is_kept_in_the_pull_requests_conversation() {
+        use typecase_agent::transcript::{self, Entry};
+        let folder = std::env::temp_dir().join(format!("redpen-recorded-{}", std::process::id()));
+        let file = folder.join("acme/api#1.jsonl");
+        let named = ["tests".to_string(), "security".to_string()];
+        super::record(&file, &named, &Ok("Two notes posted.".to_string())).unwrap();
+        super::record(
+            &file,
+            &named,
+            &Err("No specialist could answer.".to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            transcript::read(&file).unwrap(),
+            [
+                Entry::You("Review it with specialists: tests, security.".to_string()),
+                Entry::Agent("Two notes posted.".to_string()),
+                Entry::You("Review it with specialists: tests, security.".to_string()),
+                Entry::Failed("No specialist could answer.".to_string()),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

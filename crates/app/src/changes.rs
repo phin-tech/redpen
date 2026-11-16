@@ -793,17 +793,27 @@ impl ChangesView {
             .dropdown_caret(true)
             .label(t!("Ask").into_owned())
             .dropdown_menu(move |menu: PopupMenu, _, _| {
-                prompts.iter().fold(menu, |menu, prompt| {
-                    let name = prompt.command;
-                    let label = if name.starts_with("ask.own-") {
-                        prompt.name.clone()
-                    } else {
-                        t!(prompt.name.as_str()).into_owned()
-                    };
-                    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let run = |name: &'static str| {
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         window.dispatch_action(Box::new(crate::shortcuts::RunAction { name }), cx);
-                    }))
-                })
+                    }
+                };
+                prompts
+                    .iter()
+                    .fold(menu, |menu, prompt| {
+                        let name = prompt.command;
+                        let label = if name.starts_with("ask.own-") {
+                            prompt.name.clone()
+                        } else {
+                            t!(prompt.name.as_str()).into_owned()
+                        };
+                        menu.item(PopupMenuItem::new(label).on_click(run(name)))
+                    })
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(t!("Review It with Specialists").into_owned())
+                            .on_click(run("ask.specialists")),
+                    )
             })
     }
 

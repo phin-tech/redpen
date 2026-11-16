@@ -74,6 +74,11 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   answer in the panel. `--queue [filter]` asks about each pull request in the Review Queue not yet asked at its head
   (`prompted` in the database), one run at a time, for cron. It refuses to run under an agent (`REDPEN_AGENT`). The
   panel reads a conversation's file once, so an answer added while it's open shows after a relaunch.
+  `--specialists` asks several agents at once (`AT_ONCE` at a time), each about one kind of problem in a copy of the
+  data (`redpen_core::sandbox`), reporting with `report_finding`; a collector checks them and posts the notes, and
+  what they came to is added to the conversation (`record`). Every agent is held to `redpen_core::agent::BAR`.
+- `specialists.rs`: Review It with Specialists (`ask.specialists`, `Space q p`), that run from the app on a thread of
+  its own, one at a time, with `ask.stop-specialists` (`Space q x`) and quitting stopping it (`Reviewer::stop`).
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.

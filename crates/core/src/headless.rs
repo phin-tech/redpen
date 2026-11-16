@@ -9,6 +9,8 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,8 @@ pub enum HeadlessError {
     Stopped(String),
     #[error("the agent took longer than {} minutes, and was stopped", .0.as_secs() / 60)]
     TimedOut(Duration),
+    #[error("it was stopped")]
+    Cancelled,
 }
 
 /// What the agent wrote on stderr last, after a colon, for saying why it stopped.
@@ -72,7 +76,13 @@ pub struct Ask {
     /// What this run of the agent is for, put after its name in what it writes (`oh-my-pi · concurrency`), so its
     /// notes say which it was when several are asked at once.
     pub role: Option<String>,
+    /// Set from elsewhere to stop the agent before it answers, as the app does when its review is stopped or it quits.
+    pub stop: Option<Arc<AtomicBool>>,
 }
+
+/// How often a running agent is checked for having been stopped: often enough to be ended within the moment an app
+/// is given to quit in.
+const STOP_CHECK: Duration = Duration::from_millis(100);
 
 /// What's said to an agent that's used its tool calls, once it's stopped: it answers without them.
 const WRAP_UP: &str = "You've used all the tool calls you're allowed. Don't read or search any more. If you found \
@@ -255,9 +265,17 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
     let mut hearing = Hearing::default();
     let mut limit = Limit::Under;
     let ended = loop {
+        if ask
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+        {
+            break Err(HeadlessError::Cancelled);
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        let line = match heard.recv_timeout(left) {
+        let line = match heard.recv_timeout(left.min(STOP_CHECK)) {
             Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) if left > STOP_CHECK => continue,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 break Err(HeadlessError::TimedOut(ask.timeout));
             }
@@ -371,7 +389,9 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
     use typecase_agent::transcript::{self, Entry};
     use typecase_agent::{AgentKind, Briefing, Chosen, Heard, Server};
 
@@ -456,6 +476,7 @@ mod tests {
             max_tool_calls: None,
             context: None,
             role: None,
+            stop: None,
         }
     }
 
@@ -545,6 +566,23 @@ sleep 30"#,
         let folder = fake_claude("slow", "read message\nsleep 30");
         let ask = asking(&folder, Duration::from_millis(300));
         assert!(matches!(super::ask(&ask), Err(HeadlessError::TimedOut(_))));
+    }
+
+    #[test]
+    fn an_agent_is_stopped_when_asked_to_and_the_conversation_says_so() {
+        let folder = fake_claude("stopping", "read message\nsleep 30");
+        let mut ask = asking(&folder, Duration::from_secs(20));
+        let stop = Arc::new(AtomicBool::new(false));
+        ask.stop = Some(stop.clone());
+        let started = Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::Relaxed);
+        });
+        assert!(matches!(super::ask(&ask), Err(HeadlessError::Cancelled)));
+        stopper.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(matches!(kept(&ask).last(), Some(Entry::Failed(why)) if why.contains("stopped")));
     }
 
     #[test]
