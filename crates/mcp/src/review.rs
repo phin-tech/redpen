@@ -77,7 +77,9 @@ const SPECIALTIES: [(&str, &str); 6] = [
 ];
 
 /// What every specialist is told after its own specialty.
-const SPECIALIST_RULES: &str = "Look only for this. Hold what you find to the bar you were given for notes, except \
+const SPECIALIST_RULES: &str = "Your tools are Red Pen's: diff, search, files, read_file, definitions, checks, \
+notes and report_finding, which your harness may list under another name, such as mcp__redpen__diff. Start with diff. \
+Look only for this. Hold what you find to the bar you were given for notes, except \
 for a fact you couldn't read, below. You can't write notes. Report each problem you find with the report_finding \
 tool: the file and line, a priority, the input or state that breaks it, what goes wrong where, and the lines you read \
 that show it, quoted. Report a problem you think is real even when one fact you couldn't read would decide it: give it \
@@ -502,6 +504,9 @@ fn ask(
             None => failing_checks_context(database, item),
         },
         role: seat.role.clone(),
+        // A specialist or the collector that reads nothing has done nothing; one agent asked plainly may answer from
+        // what's in its conversation already.
+        needs_tools: seat.role.is_some(),
         stop: Some(reviewer.stop.clone()),
     };
     headless::ask(&ask).map_err(|error| error.to_string())

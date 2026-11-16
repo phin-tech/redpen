@@ -37,6 +37,8 @@ pub enum HeadlessError {
     TimedOut(Duration),
     #[error("it was stopped")]
     Cancelled,
+    #[error("the agent answered without using a tool, so it read nothing: {0}")]
+    NoTools(String),
 }
 
 /// What the agent wrote on stderr last, after a colon, for saying why it stopped.
@@ -76,6 +78,9 @@ pub struct Ask {
     /// What this run of the agent is for, put after its name in what it writes (`oh-my-pi · concurrency`), so its
     /// notes say which it was when several are asked at once.
     pub role: Option<String>,
+    /// The answer counts only if the agent used a tool first: one asked to review that reads nothing hasn't, whatever
+    /// it says, as an agent that can't find its tools does.
+    pub needs_tools: bool,
     /// Set from elsewhere to stop the agent before it answers, as the app does when its review is stopped or it quits.
     pub stop: Option<Arc<AtomicBool>>,
 }
@@ -305,6 +310,9 @@ pub fn ask(ask: &Ask) -> Result<String, HeadlessError> {
                     break Err(stopped(error));
                 }
             }
+            (Some(Ok(())), _) if ask.needs_tools && hearing.tools == 0 => {
+                break Err(HeadlessError::NoTools(hearing.answer.trim().to_string()));
+            }
             (Some(Ok(())), _) => break Ok(()),
             (Some(Err(why)), _) => break Err(HeadlessError::Failed(why)),
             // Used its tool calls and still going: stopped, and then asked to answer without them.
@@ -476,6 +484,7 @@ mod tests {
             max_tool_calls: None,
             context: None,
             role: None,
+            needs_tools: false,
             stop: None,
         }
     }
@@ -566,6 +575,24 @@ sleep 30"#,
         let folder = fake_claude("slow", "read message\nsleep 30");
         let ask = asking(&folder, Duration::from_millis(300));
         assert!(matches!(super::ask(&ask), Err(HeadlessError::TimedOut(_))));
+    }
+
+    #[test]
+    fn an_agent_that_must_read_and_answers_without_a_tool_has_not_answered() {
+        let folder = fake_claude(
+            "toolless",
+            r#"read message
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"I have no tools."}}}'
+echo '{"type":"result","is_error":false}'
+sleep 30"#,
+        );
+        let mut ask = asking(&folder, Duration::from_secs(20));
+        ask.needs_tools = true;
+        let error = super::ask(&ask).unwrap_err();
+        assert!(matches!(&error, HeadlessError::NoTools(said) if said == "I have no tools."));
+        assert!(
+            matches!(kept(&ask).last(), Some(Entry::Failed(why)) if why.contains("without using a tool"))
+        );
     }
 
     #[test]
