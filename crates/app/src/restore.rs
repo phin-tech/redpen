@@ -75,16 +75,16 @@ pub fn set_agent_width(width: Option<f32>, cx: &mut App) {
     }
 }
 
-/// The share of the width the lists were dragged to beside the preview, if they were.
-pub fn lists_share(cx: &App) -> Option<f32> {
+/// How wide the queue's column was dragged to, in rems, if it was.
+pub fn queue_width(cx: &App) -> Option<f32> {
     cx.try_global::<Remembered>()
-        .and_then(|remembered| remembered.state.lists_share)
+        .and_then(|remembered| remembered.state.queue_width)
 }
 
-/// Remembers the lists' share beside the preview, or none for their own, to be saved on quitting with the rest.
-pub fn set_lists_share(share: Option<f32>, cx: &mut App) {
+/// Remembers the queue's column's width, or none for its own, to be saved on quitting with the rest.
+pub fn set_queue_width(width: Option<f32>, cx: &mut App) {
     if cx.has_global::<Remembered>() {
-        cx.global_mut::<Remembered>().state.lists_share = share;
+        cx.global_mut::<Remembered>().state.queue_width = width;
     }
 }
 
@@ -98,6 +98,19 @@ pub fn files_width(cx: &App) -> Option<f32> {
 pub fn set_files_width(width: Option<f32>, cx: &mut App) {
     if cx.has_global::<Remembered>() {
         cx.global_mut::<Remembered>().state.files_width = width;
+    }
+}
+
+/// Whether the queue's column was put away.
+pub fn queue_hidden(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.queue_hidden)
+}
+
+/// Remembers whether the queue's column is put away, to be saved on quitting with the rest.
+pub fn set_queue_hidden(hidden: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.queue_hidden = hidden;
     }
 }
 

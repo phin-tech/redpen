@@ -18,6 +18,30 @@ use rust_i18n::t;
 use crate::view::MainView;
 use crate::{agent, settings};
 
+/// The Agent panel's `/` commands for a review by specialists: the name typed after the slash, the Command it runs,
+/// and what the `/` menu calls it, as the Ask menu does. They aren't prompts, which are a message to one agent, so
+/// they're listed beside them rather than among them.
+pub const SLASH: [(&str, &str, &str); 2] = [
+    (
+        "specialists",
+        "ask.specialists",
+        "Review It with Specialists",
+    ),
+    (
+        "stop-specialists",
+        "ask.stop-specialists",
+        "Stop the Specialists",
+    ),
+];
+
+/// The Command `/name` runs, if it's one of [`SLASH`].
+pub fn slash_command(name: &str) -> Option<&'static str> {
+    SLASH
+        .iter()
+        .find(|(slash, _, _)| *slash == name)
+        .map(|(_, command, _)| *command)
+}
+
 /// The review running, if one is, and what watches for it to end.
 #[derive(Default)]
 struct Review(Option<(Running, Task<()>)>);
@@ -54,6 +78,15 @@ pub fn start(item: &Item, from: WeakEntity<MainView>, cx: &mut App) -> Result<()
         return Err(t!(
             "Specialists are already reviewing %{pull}. Stop them first.",
             pull = pull
+        )
+        .into_owned());
+    }
+    // Checked here, so a mistake in the settings file is said at once rather than when the thread gives up.
+    if let Err(wrong) = redpen_core::specialists::plan(&settings::current(cx)) {
+        let first = wrong.first().cloned().unwrap_or_default();
+        return Err(t!(
+            "The specialists in the settings file need fixing: %{first} Settings › Agent shows everything that's wrong.",
+            first = first
         )
         .into_owned());
     }
@@ -206,7 +239,29 @@ fn why(said: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::why;
+    use super::{SLASH, slash_command, why};
+    use crate::commands::COMMANDS;
+
+    #[test]
+    fn slash_specialists_runs_the_review_and_slash_stop_specialists_stops_it() {
+        assert_eq!(slash_command("specialists"), Some("ask.specialists"));
+        assert_eq!(
+            slash_command("stop-specialists"),
+            Some("ask.stop-specialists")
+        );
+        assert_eq!(slash_command("review"), None, "a prompt, not one of these");
+        for (_, command, _) in SLASH {
+            assert!(COMMANDS.contains(&command), "{command} is a Command");
+        }
+    }
+
+    #[test]
+    fn no_built_in_prompt_is_hidden_behind_a_specialists_slash() {
+        for prompt in redpen_core::prompts::all(&[]) {
+            let slash = redpen_core::prompts::slash(&prompt);
+            assert_eq!(slash_command(&slash), None, "/{slash} is taken");
+        }
+    }
 
     #[test]
     fn a_failed_review_is_told_by_its_first_line_of_why() {

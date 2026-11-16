@@ -497,6 +497,21 @@ impl ChangesView {
         &self.name
     }
 
+    /// The pull request these are the changes of; none for Local Changes.
+    pub fn of_pull(&self) -> Option<&Pull> {
+        self.subject.pull()
+    }
+
+    /// The key of the pull request these are the changes of; none for Local Changes.
+    pub fn pull_key(&self) -> Option<String> {
+        self.subject.pull().map(Pull::key)
+    }
+
+    /// Whether a note or a review is being written, which replacing these changes would throw away.
+    pub fn is_writing(&self) -> bool {
+        self.composing.is_some()
+    }
+
     /// Puts the changed files' list away, leaving the diff the whole width, or brings it back.
     pub fn toggle_files(&mut self, cx: &mut Context<Self>) {
         let hidden = crate::restore::files_hidden(cx);
@@ -3587,8 +3602,9 @@ const STOP_WIDE: f32 = 27.;
 const MARK_TALL: f32 = 300.;
 const MARK_WIDE: f32 = 36.;
 
-/// The changed files' list's own width, and how narrow and wide dragging it goes, in rems.
-const FILES_WIDTH: f32 = 18.;
+/// The changed files' list's own width, and how narrow and wide dragging it goes, in rems. Narrow by default, as the
+/// changes share the window with the queue and the Agent panel, and the diff needs the room more.
+const FILES_WIDTH: f32 = 13.;
 const FILES_NARROWEST: f32 = 10.;
 const FILES_WIDEST: f32 = 40.;
 
@@ -3701,7 +3717,8 @@ impl Render for ChangesView {
                 .icon(gpui_kit::component::IconName::Close),
             id: ElementId::from("close-changes-hint"),
             title: t!("Close").into_owned(),
-            detail: t!("Puts the changes away, back to the lists.").into_owned(),
+            detail: t!("Puts the changes away, back to the pull request's description.")
+                .into_owned(),
             key: Some("escape"),
         }
         .on_click(run("queue.changes"));
@@ -3752,9 +3769,11 @@ impl Render for ChangesView {
                 h_flex()
                     .gap_3()
                     .child(
+                        // One line, so the heading keeps its height in a narrow column; the title bar names it too.
                         div()
                             .flex_1()
                             .min_w_0()
+                            .truncate()
                             .text_lg()
                             .font_semibold()
                             .child(self.subject.title()),
@@ -4102,10 +4121,7 @@ impl Render for ChangesView {
             .key_context("Changes")
             .debug_selector(|| "changes".into())
             .size_full()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .shadow_lg()
+            // A column of the window, which draws the edge beside it, not a card over the lists as it once was.
             .bg(theme.background)
             .overflow_hidden()
             .child(heading)

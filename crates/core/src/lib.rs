@@ -21,6 +21,7 @@ pub mod rounds;
 pub mod sandbox;
 pub mod seen;
 mod settings;
+pub mod specialists;
 mod state;
 pub mod tours;
 pub mod tree;

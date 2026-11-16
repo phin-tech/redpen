@@ -107,8 +107,8 @@ fn overview() -> Vec<(Step, Vec<Setup>)> {
             step(
                 t!("The Pull Request"),
                 t!(
-                    "%{preview} shows the selected one beside the lists, and again puts it away. %{changes} \
-                     opens its changes, to leave notes in ink and send them as a review.",
+                    "The selected one shows here, beside the queue; %{preview} puts it away and brings it back. \
+                     %{changes} opens its changes in its place, to leave notes in ink and send them as a review.",
                     preview = key("queue.preview"),
                     changes = key("queue.changes")
                 ),
@@ -216,7 +216,7 @@ fn review() -> Vec<(Step, Vec<Setup>)> {
                 t!("Write the Review"),
                 t!(
                     "%{review}, or this button, puts the promoted notes together as one review. Escape closes \
-                     the changes and goes back to the lists.",
+                     the changes and goes back to the description.",
                     review = key("changes.review")
                 ),
             )
@@ -243,8 +243,8 @@ fn triage() -> Vec<(Step, Vec<Setup>)> {
             step(
                 t!("Move and Look"),
                 t!(
-                    "%{down} and %{up} move through the lists. %{preview} shows the selected one beside them, \
-                     and %{open} opens it in the browser.",
+                    "%{down} and %{up} move through the lists, and the one selected shows beside them. \
+                     %{preview} puts it away and brings it back, and %{open} opens it in the browser.",
                     down = key("queue.down"),
                     up = key("queue.up"),
                     preview = key("queue.preview"),
@@ -388,7 +388,7 @@ fn agent() -> Vec<(Step, Vec<Setup>)> {
             step(
                 t!("The Agent Panel"),
                 t!(
-                    "%{panel} shows it beside the lists, with a conversation for each pull request. It reads \
+                    "%{panel} shows it on the right, with a conversation for each pull request. It reads \
                      the one that's selected. Which agent it is, is in Settings.",
                     panel = key("agent.toggle")
                 ),

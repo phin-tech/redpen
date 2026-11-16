@@ -115,6 +115,7 @@ pub const COMMANDS: &[&str] = &[
     "queue.snooze-tomorrow",
     "queue.snooze-until",
     "queue.switch-pane",
+    "queue.toggle",
     "queue.top",
     "queue.undo",
     "queue.unmark",

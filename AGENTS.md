@@ -10,6 +10,10 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   (`palette.rs`, ⌘K) lists too. Tests hold every menu item and key to `COMMANDS`, and every Command to having a case in
   a `run` and a place in a menu or a key. The palette is Typecase's (`typecase::palette`); in the main window `#`
   lists its pull requests too, from `MainView::palette_pulls`.
+- `view.rs`: the main window, in three columns: the queue (the filter and the lists, its width kept as `queue_width` in
+  `state.toml`), the selected pull request's description or, with `c`, its changes, and the Agent panel. Clicking
+  another row with the changes open shows that one's changes, unless a note is being written in them. A window too
+  narrow for all three (`CHANGES_LEAST`) has the open changes take the queue's place until Escape.
 - `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in `~/.config/redpen`, beside
   the database (`data.sqlite`). The window is Typecase's `SettingsFrame`: a sidebar of `Section`s and a search box,
   each section a page of gpui-kit setting groups. A new setting is a `SettingItem` in `page`, drawn with `draw` from
@@ -79,7 +83,11 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   what they came to is added to the conversation (`record`). Every agent is held to `redpen_core::agent::BAR`.
 - `specialists.rs`: Review It with Specialists (`ask.specialists`, `Space q p`), that run from the app on a thread of
   its own, one at a time across every window (a `Global`), with `ask.stop-specialists` (`Space q x`) and quitting
-  stopping it (`Reviewer::stop`).
+  stopping it (`Reviewer::stop`). The Agent panel's `/` menu has both as well, `/specialists` and `/stop-specialists`
+  (`specialists::SLASH`). Which specialists there are is `redpen_core::specialists`: Red Pen's (`BUILT_IN`), turned off
+  or changed, and yours added, by `[specialists]` and `[[specialist]]` in the settings file, with each one's agent and
+  model and how many run at once. `plan` checks them, since they're read leniently so a mistake can't stop the
+  settings file being read; Settings › Agent lists them, or what's wrong.
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.

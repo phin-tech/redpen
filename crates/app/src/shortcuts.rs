@@ -71,6 +71,9 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-shift-s", "search.save", None),
     ("primary-j", "search.jump", None),
     ("primary-shift-a", "agent.toggle", None),
+    // The columns at either side, as a code editor's sidebars: ⌘B the queue, ⌥⌘B the Agent panel.
+    ("primary-alt-b", "agent.toggle", None),
+    ("primary-b", "queue.toggle", None),
     ("primary-.", "agent.stop", None),
     // The kit's Input takes Escape for itself, so leaving the panel's needs a binding on it.
     ("escape", "agent.leave", Some("AgentPanel > Input")),

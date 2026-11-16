@@ -122,6 +122,7 @@ pub fn tree() -> Binding {
                 group(
                     "view",
                     vec![
+                        ('q', action("the queue", "queue.toggle")),
                         ('p', action("preview", "queue.preview")),
                         ('i', action("into the preview", "queue.switch-pane")),
                         ('b', action("bots' comments", "queue.bots")),

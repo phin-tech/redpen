@@ -234,6 +234,15 @@ pub struct Settings {
         skip_serializing_if = "typecase_agent::discovery::Decisions::is_empty"
     )]
     pub apps: typecase_agent::discovery::Decisions,
+    /// How a review by specialists runs, and which of Red Pen's are turned off, as `[specialists]`.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::specialists::Specialists::is_default"
+    )]
+    pub specialists: crate::specialists::Specialists,
+    /// Specialists of yours, and changes to Red Pen's, as `[[specialist]]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specialist: Vec<crate::specialists::OwnSpecialist>,
 }
 
 /// An MCP server of your own, as the settings file keeps it:
@@ -300,6 +309,8 @@ impl Default for Settings {
             mcp: vec![],
             apps: Default::default(),
             searches: vec![],
+            specialists: Default::default(),
+            specialist: vec![],
         }
     }
 }
@@ -325,7 +336,7 @@ impl Settings {
 }
 
 /// An agent's name as the settings file writes it, as `agent = "claude"` does.
-fn agent_key(agent: AgentKind) -> String {
+pub(crate) fn agent_key(agent: AgentKind) -> String {
     serde_json::to_value(agent)
         .ok()
         .and_then(|name| name.as_str().map(str::to_string))
@@ -581,6 +592,17 @@ mod tests {
                 name: "Failing".to_string(),
                 query: "is:failing -label:\"good first issue\"".to_string(),
             }],
+            specialists: crate::specialists::Specialists {
+                at_once: 2,
+                off: vec!["removed".to_string()],
+                ..Default::default()
+            },
+            specialist: vec![crate::specialists::OwnSpecialist {
+                name: "migrations".to_string(),
+                looks_for: Some("Database migrations.".to_string()),
+                agent: Some("pi".to_string()),
+                ..Default::default()
+            }],
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -614,6 +636,9 @@ mod tests {
                 name: "Platform".to_string(),
                 query: "repo:acme/api repo:acme/web".to_string(),
             }],
+            // Left as they are, so the file says nothing about them.
+            specialists: Default::default(),
+            specialist: vec![],
         };
         let text = toml::to_string(&settings).unwrap();
         insta::assert_snapshot!(text, @r#"

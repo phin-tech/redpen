@@ -19,12 +19,16 @@ pub struct State {
     /// How wide the Agent panel was dragged to, in points; none for its own width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_width: Option<f32>,
-    /// The share of the width the lists were dragged to beside the preview; none for their own.
+    /// How wide the queue's column was dragged to, in rems so it keeps up with the text size; none for its own.
+    /// It was a share of the width once (`lists_share`), which is no longer read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lists_share: Option<f32>,
+    pub queue_width: Option<f32>,
     /// How wide the changes' file list was dragged to, in rems so it keeps up with the text size; none for its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_width: Option<f32>,
+    /// The queue's column was put away (⌘B), leaving the window to the pull request and the Agent panel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_hidden: bool,
     /// The changes' file list was put away, leaving the diff the whole width.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_hidden: bool,
@@ -110,8 +114,9 @@ mod tests {
             window: Some(frame(120.0, 80.0)),
             welcomed: true,
             agent_width: Some(420.0),
-            lists_share: Some(0.6),
+            queue_width: Some(24.0),
             files_width: Some(14.0),
+            queue_hidden: true,
             files_hidden: true,
             settings_section: Some("accounts".to_string()),
         };

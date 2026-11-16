@@ -123,6 +123,13 @@ lists to talk about pull requests: what they change and what's been said on them
 signed in as you are, kept to Red Pen's own tools.
 _Avoid_: assistant, AI, chat, bot (the Forge's word for an account that isn't a person)
 
+**Specialist**:
+An Agent asked to review a pull request for one kind of problem only, such as concurrency or security, beside others
+asked at once about the same pull request. Each reports what it finds; a collector then checks those against the code
+and posts the notes that stand. Red Pen has its own; you can turn them off, change one's agent or model, or add your
+own in the settings file.
+_Avoid_: reviewer (a person on the Forge), sub-agent, expert
+
 **Repository Copy**:
 Red Pen's own copy of a pull request's repository, kept in its caches at the pull request's head, so an Agent can
 search and read the whole repository and not only what changed. Fetched when an Agent first asks, and again when the

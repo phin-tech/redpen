@@ -122,6 +122,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Command Palette…"), "app.palette"),
                 run(t!("Leader Menu"), "app.leader"),
                 MenuItem::separator(),
+                run(t!("Show or Hide the Queue"), "queue.toggle"),
                 run(t!("Show or Hide Agent"), "agent.toggle"),
                 run(t!("Stop the Agent"), "agent.stop"),
                 run(t!("New Conversation with the Agent"), "agent.new"),

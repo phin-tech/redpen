@@ -107,8 +107,9 @@ pub fn open_with(
         .ok()
         .filter(|_| cfg!(feature = "screenshot"))
         .and_then(|width| width.parse().ok())
-        .unwrap_or(900.);
-    let centered = WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(640.)), cx));
+        // Wide enough for the queue, the pull request and the Agent panel side by side.
+        .unwrap_or(1280.);
+    let centered = WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(800.)), cx));
     let restored = remembered && !cfg!(feature = "screenshot");
     let bounds = restored.then(|| restore::bounds(cx)).flatten();
     let options = WindowOptions {
@@ -136,15 +137,32 @@ pub fn open_with(
 /// answers. The theme's own is about 1.6, which packs a long description tightly.
 pub const READING_LINE: f32 = 1.75;
 
-/// The lists' share of the width beside the preview, until it's dragged, and the least either side keeps.
-const LISTS_SHARE: f32 = 0.45;
-const LEAST_SHARE: f32 = 0.2;
+/// The queue's column's width beside the pull request, in rems, until it's dragged, and how far it can be dragged.
+const QUEUE_WIDTH: f32 = 320. / 13.;
+const QUEUE_LEAST: f32 = 240. / 13.;
+const QUEUE_MOST: f32 = 560. / 13.;
 
-/// What dragging the edge between the lists and the preview carries, drawn as nothing.
+/// The least the middle column keeps for the changes, in rems. A window narrower than the queue, this and the Agent
+/// panel puts the queue away while the changes are open, as they once covered it, so the diff isn't squeezed.
+const CHANGES_LEAST: f32 = 560. / 13.;
+
+/// The Agent panel's own width, in rems, as Typecase draws it until it's dragged.
+const AGENT_WIDTH: f32 = 26.;
+
+/// How the selection came to move, which says whether it takes Local Changes' place in the middle column.
+#[derive(Clone, Copy)]
+enum Follow {
+    /// A click on a row, which means to look at that one.
+    Clicked,
+    /// A key or a Command, which leaves Local Changes where they are.
+    Moved,
+}
+
+/// What dragging the edge between the queue and the pull request carries, drawn as nothing.
 #[derive(Clone)]
-struct ResizePreview;
+struct ResizeQueue;
 
-impl Render for ResizePreview {
+impl Render for ResizeQueue {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
@@ -164,6 +182,10 @@ pub struct MainView {
     /// The pull request being read in the preview, noted as seen when you move on from it, so what's changed on it
     /// shows while you're reading.
     looking: Option<String>,
+    /// The selected pull request has been looked at on purpose (clicked, Return, Tab, the sheet, its changes or a scroll
+    /// of its description), so it's noted as seen once you move on. Passing over it with `j` and `k` isn't reading it,
+    /// though the middle column shows it, so what's new on it stays marked.
+    engaged: bool,
     /// Bots' comments shown in the conversation, not folded away.
     show_bots: bool,
     /// The leader menu behind `,`, and where its keys have got to.
@@ -192,8 +214,8 @@ pub struct MainView {
         typecase_agent::discovery::Decisions,
     )>,
     show_agent: bool,
-    /// The lists' share of the width beside the preview.
-    lists_share: f32,
+    /// The queue's column's width beside the pull request, in rems.
+    queue_width: f32,
     /// The selected pull request's changes, over the lists, while they're open.
     changes: Option<Entity<ChangesView>>,
     /// Hears replies to the agent's notes in the changes, to pass them to it.
@@ -259,8 +281,11 @@ impl MainView {
             focus,
             selected: None,
             scroll: ScrollHandle::new(),
-            preview: false,
+            // The selected pull request shows beside the queue from the start: the window is three columns, the queue,
+            // what's selected, and the Agent panel.
+            preview: true,
             in_preview: false,
+            engaged: false,
             full: false,
             looking: None,
             show_bots: false,
@@ -276,7 +301,7 @@ impl MainView {
             agent_told: None,
             servers_told: None,
             show_agent: false,
-            lists_share: restore::lists_share(cx).unwrap_or(LISTS_SHARE),
+            queue_width: restore::queue_width(cx).unwrap_or(QUEUE_WIDTH),
             changes: None,
             _replies: None,
             split: false,
@@ -301,6 +326,8 @@ impl MainView {
                 // The tour held the keys while it ran; the lists have them back.
                 TourEvent::Done | TourEvent::Skipped(_) => {
                     this.tour = None;
+                    // Some steps put the middle column away to point at the queue; it's back once they're done.
+                    this.preview = true;
                     if guide.opens_changes() {
                         this.changes = None;
                     }
@@ -418,6 +445,12 @@ impl MainView {
                 }
                 // One of the prompts, chosen from the panel's `/` menu, sent as the Ask menu sends it.
                 AgentEvent::Slash(name) => {
+                    // `/specialists` and `/stop-specialists` first, as a prompt of yours by either name would only
+                    // be one agent's answer where several were asked for.
+                    if let Some(command) = specialists::slash_command(name) {
+                        this.run(command, window, cx);
+                        return;
+                    }
                     let own = settings::current(cx).prompts;
                     if let Some(prompt) = redpen_core::prompts::by_slash(name, &own) {
                         this.ask_prompt(prompt.command, window, cx);
@@ -498,7 +531,7 @@ impl MainView {
             );
             return None;
         }
-        let item = self.selected_item(cx);
+        let item = self.shown_item(cx);
         if item.is_none() {
             self.say(t!("Select a pull request to ask about.").into_owned(), cx);
         }
@@ -564,6 +597,7 @@ impl MainView {
             .see_changes(&item.pull, cx)
             .filter(|seen| *seen != item.pull.head);
         let changes = cx.new(|cx| ChangesView::new(&item.pull, split, since, notes, cx));
+        self.engaged = true;
         if take_keys {
             changes.read(cx).state.focus_handle(cx).focus(window, cx);
         }
@@ -815,10 +849,12 @@ impl MainView {
         let (Some(changes), Some(queue)) = (self.changes.clone(), self.queue.clone()) else {
             return;
         };
-        let Some(item) = self.selected_item(cx) else {
+        // The changes' own pull request, not the selection's: with the queue beside them, the filter or a refresh can
+        // move the selection while they're open.
+        let Some(pull) = changes.read(cx).of_pull().cloned() else {
             return;
         };
-        let patch = queue.read(cx).patch(&item.pull).cloned();
+        let patch = queue.read(cx).patch(&pull).cloned();
         changes.update(cx, |changes, cx| changes.fill(patch.as_ref(), cx));
     }
 
@@ -952,6 +988,23 @@ impl MainView {
         Some(found.unwrap_or(0))
     }
 
+    /// The pull request the window is about: the one whose changes are open, or else the one selected, if one is.
+    fn shown_item(&self, cx: &App) -> Option<Item> {
+        if let Some(key) = self
+            .changes
+            .as_ref()
+            .and_then(|changes| changes.read(cx).pull_key())
+        {
+            return self
+                .lists(cx)
+                .rows()
+                .find(|item| item.pull.key() == key)
+                .cloned();
+        }
+        self.selected.as_ref()?;
+        self.selected_item(cx)
+    }
+
     pub fn selected_item(&self, cx: &App) -> Option<Item> {
         let lists = self.lists(cx);
         let at = self.position(&lists)?;
@@ -959,13 +1012,51 @@ impl MainView {
     }
 
     /// Moves the selection to row `to`, kept within the rows.
-    /// A click on the `index`th row: it's selected, and shown as Return shows it. A click on the row already
-    /// selected puts the preview away again, as Return does; on another, the preview stays.
+    /// A click on the `index`th row: it's selected and shown beside the queue, its changes in place of the ones open.
+    /// While a note or a review is being written in the changes, the click does nothing but say why, since moving on
+    /// would throw it away.
     fn click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let again = self.position(&self.lists(cx)) == Some(index) && self.selected.is_some();
+        if self
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.read(cx).is_writing())
+        {
+            self.said =
+                Some(t!("Post or cancel what you're writing in the changes first.").into_owned());
+            cx.notify();
+            return;
+        }
         self.select(index as isize, cx);
-        if again || !self.preview {
+        self.engaged = true;
+        if !self.preview {
             self.run("queue.preview", window, cx);
+        }
+        self.follow_selection(Follow::Clicked, window, cx);
+        self.want_talk(cx);
+        self.follow_reading(cx);
+    }
+
+    /// Keeps the open changes on the selected pull request, now that the queue sits beside them and the selection can
+    /// move while they're open. Local Changes belong to no row, so only a click on one replaces them.
+    fn follow_selection(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(changes) = &self.changes else {
+            return;
+        };
+        let changes = changes.read(cx);
+        if changes.is_writing() || self.selected.is_none() {
+            return;
+        }
+        let showing = changes.pull_key();
+        // The new changes take the keys if the old ones had them, or they'd go with the changes thrown away.
+        let had_keys = changes.state.focus_handle(cx).contains_focused(window, cx);
+        let selected = self.selected_item(cx).map(|item| item.pull.key());
+        if selected.is_none() || showing == selected {
+            return;
+        }
+        match (follow, showing) {
+            (Follow::Clicked, _) => self.show_changes(true, window, cx),
+            (Follow::Moved, Some(_)) => self.show_changes(had_keys, window, cx),
+            (Follow::Moved, None) => {}
         }
     }
 
@@ -976,7 +1067,11 @@ impl MainView {
             return;
         }
         let to = to.clamp(0, count as isize - 1) as usize;
-        self.selected = lists.rows().nth(to).map(|item| item.pull.key());
+        let selected = lists.rows().nth(to).map(|item| item.pull.key());
+        if selected != self.selected {
+            self.engaged = false;
+        }
+        self.selected = selected;
         let grouped = settings::current(cx).group_by_repo;
         self.scroll
             .scroll_to_item(to + headings_before(&lists, to, grouped));
@@ -1204,6 +1299,7 @@ impl MainView {
                 if self.selected.is_none() {
                     self.select(0, cx);
                 }
+                self.engaged |= self.in_preview;
                 cx.notify();
             }
             "queue.full" => {
@@ -1213,6 +1309,7 @@ impl MainView {
                     if self.selected.is_none() {
                         self.select(0, cx);
                     }
+                    self.engaged = true;
                     self.preview_scroll.set_offset(point(px(0.), px(0.)));
                 }
                 cx.notify();
@@ -1275,12 +1372,26 @@ impl MainView {
                 settings::set_group_by_repo(on, window, cx);
                 self.selected = None;
             }
-            "queue.preview" => {
-                self.preview = !self.preview;
-                self.in_preview &= self.preview;
-                if self.preview && self.selected.is_none() {
-                    self.select(0, cx);
+            "queue.toggle" => {
+                let hidden = !restore::queue_hidden(cx);
+                restore::set_queue_hidden(hidden, cx);
+                // Without the queue, something has to be shown in its place.
+                if hidden && self.selected.is_some() {
+                    self.preview = true;
                 }
+                cx.notify();
+            }
+            "queue.preview" => {
+                // With nothing selected, the first row is shown in the middle, which shows nothing until then; once
+                // one is, Return puts the middle away, giving the queue the window, and brings it back.
+                if self.selected.is_none() {
+                    self.preview = true;
+                    self.select(0, cx);
+                } else {
+                    self.preview = !self.preview;
+                    self.in_preview &= self.preview;
+                }
+                self.engaged |= self.preview;
                 cx.notify();
             }
             "queue.filter" => {
@@ -1344,10 +1455,12 @@ impl MainView {
 
     /// Notes the pull request you were reading as seen once you've moved on from it, or closed the preview.
     fn follow_reading(&mut self, cx: &mut Context<Self>) {
-        let reading = (self.preview || self.full)
-            .then(|| self.selected_item(cx))
-            .flatten()
-            .map(|item| item.pull.key());
+        let reading = (self.engaged
+            && self.selected.is_some()
+            && (self.preview || self.full || self.changes.is_some()))
+        .then(|| self.selected_item(cx))
+        .flatten()
+        .map(|item| item.pull.key());
         if reading == self.looking {
             return;
         }
@@ -1723,6 +1836,7 @@ impl MainView {
             y = px(0.);
         }
         self.preview_scroll.set_offset(point(offset.x, y));
+        self.engaged = true;
         cx.notify();
     }
 
@@ -1827,7 +1941,12 @@ impl MainView {
                             })
                             .child(format!("{}#{}", pull.repo, pull.number)),
                     )
-                    .child(format!(" · {} · {}", pull.branch, item.status())),
+                    // Free to shrink, so a long branch wraps in a narrow column rather than running off its edge.
+                    .child(div().min_w_0().child(format!(
+                        " · {} · {}",
+                        pull.branch,
+                        item.status()
+                    ))),
             )
             .when(!item.changes.is_empty(), |pane| {
                 pane.child(
@@ -2043,65 +2162,85 @@ impl MainView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
+                    .gap_0p5()
+                    // The title has the line to itself but for the age, so a narrow queue still shows most of it.
                     .child(
                         h_flex()
                             .gap_2()
                             .min_w_0()
                             .child(
                                 div()
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .font_medium()
                                     .child(pull.title.clone()),
                             )
-                            .when(!item.changes.is_empty(), |line| {
-                                line.child(
-                                    // The dot and colour say it's new; weight as well would be one emphasis
-                                    // too many beside the title.
-                                    div()
-                                        .flex_none()
-                                        .text_sm()
-                                        .text_color(theme.primary)
-                                        .child(format!("● {}", changes_said(item))),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(age(pull.activity)),
+                            ),
                     )
+                    // Where it is, which is kept whole before the status gives way.
                     .child(
                         h_flex()
                             .gap_2()
+                            .min_w_0()
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(
                                 div()
-                                    .min_w_0()
+                                    .flex_none()
+                                    .max_w(relative(0.75))
                                     .truncate()
                                     .child(format!("{}#{}", pull.repo, pull.number)),
                             )
-                            .child(div().min_w_0().truncate().child(item.status()))
-                            .children(item.marks.iter().map(|mark| mark_chip(mark, theme)))
-                            .when(findings > 0, |line| {
-                                line.child(div().flex_none().text_color(theme.danger).child(
-                                    if findings == 1 {
-                                        t!("1 Finding").into_owned()
-                                    } else {
-                                        t!("%{count} Findings", count = findings).into_owned()
-                                    },
-                                ))
-                            })
-                            .children(pull.labels.iter().take(4).map(label_chip))
-                            .child(div().flex_1()),
+                            .child(div().flex_1().min_w_0().truncate().child(item.status())),
+                    )
+                    // What's new, marks, findings and labels, wrapping onto lines of their own rather than squeezing
+                    // the title.
+                    .when(
+                        !item.changes.is_empty()
+                            || !item.marks.is_empty()
+                            || findings > 0
+                            || !pull.labels.is_empty(),
+                        |lines| {
+                            lines.child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_x_2()
+                                    .gap_y_1()
+                                    .pt_0p5()
+                                    .text_sm()
+                                    .when(!item.changes.is_empty(), |line| {
+                                        line.child(
+                                            // The dot and colour say it's new; weight as well would be one emphasis
+                                            // too many beside the title.
+                                            div()
+                                                .text_color(theme.primary)
+                                                .child(format!("● {}", changes_said(item))),
+                                        )
+                                    })
+                                    .children(item.marks.iter().map(|mark| mark_chip(mark, theme)))
+                                    .when(findings > 0, |line| {
+                                        line.child(
+                                            div().flex_none().text_color(theme.danger).child(
+                                                if findings == 1 {
+                                                    t!("1 Finding").into_owned()
+                                                } else {
+                                                    t!("%{count} Findings", count = findings)
+                                                        .into_owned()
+                                                },
+                                            ),
+                                        )
+                                    })
+                                    .children(pull.labels.iter().take(4).map(label_chip)),
+                            )
+                        },
                     ),
-            )
-            .child(
-                div()
-                    // In rems, so the column grows with the text size and "20h" never clips.
-                    .w(rems(36. / 13.))
-                    .flex_none()
-                    .text_sm()
-                    .text_right()
-                    .text_color(theme.muted_foreground)
-                    .child(age(pull.activity)),
             )
             .into_any_element()
     }
@@ -2327,10 +2466,10 @@ fn age(at: Timestamp) -> String {
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The Agent panel shows the selected pull request's conversation, told as the window draws.
         if let Some((panel, _)) = &self.agent {
-            let selected = self.selected_item(cx).map(|item| item.pull.clone());
+            let selected = self.shown_item(cx).map(|item| item.pull.clone());
             // Its copy of the repository is made as it's looked at, for the agent to read by the time it's asked. Not
             // for the made-up examples, nor in a frame capture, which fetch nothing.
             if let Some(pull) = selected
@@ -2465,7 +2604,8 @@ impl Render for MainView {
                     }),
             )
         });
-        let preview = (self.preview && !self.full)
+        // Only a row that's selected, so the middle column never shows one the queue doesn't mark.
+        let preview = (self.preview && !self.full && self.selected.is_some())
             .then(|| self.selected_item(cx))
             .flatten()
             .map(|item| self.preview_pane(&item, false, cx));
@@ -2494,6 +2634,142 @@ impl Render for MainView {
             .as_ref()
             .filter(|_| self.show_agent)
             .map(|(panel, _)| panel.clone());
+        let rem = f32::from(window.rem_size());
+        // Too narrow for the queue, the changes and the Agent panel side by side, the open changes take the queue's
+        // place until they're put away, so the diff isn't squeezed to nothing.
+        let agent_width = agent.as_ref().map_or(0., |_| {
+            restore::agent_width(cx).unwrap_or(AGENT_WIDTH * rem)
+        });
+        let cramped = self.changes.is_some()
+            && f32::from(window.viewport_size().width) - agent_width - self.queue_width * rem
+                < CHANGES_LEAST * rem;
+        // The middle column: the open changes, or the selected pull request, or a word on what goes there.
+        // A pull request or its changes, which can stand in for the queue when it's put away; a word on what goes
+        // there can't.
+        let shows_pull = self.changes.is_some() || preview.is_some();
+        let middle = match (&self.changes, preview) {
+            (Some(changes), _) => Some(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when(!cramped, |column| {
+                        column.border_l_1().border_color(theme.border)
+                    })
+                    .child(changes.clone())
+                    .into_any_element(),
+            ),
+            (None, Some(preview)) => Some(preview),
+            (None, None) if self.preview && !self.full && empty.is_none() => Some(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .border_l_1()
+                    .border_color(theme.border)
+                    .text_color(theme.muted_foreground)
+                    .child(t!("Select a pull request to read it here.").into_owned())
+                    .into_any_element(),
+            ),
+            (None, None) => None,
+        };
+        let rows = match empty {
+            // Asking is a wait: rows' worth of placeholders hold the list's place, and the steps say how far.
+            Some((IconName::Loader, empty)) => v_flex()
+                .flex_1()
+                .px_3()
+                .pt_4()
+                .gap_6()
+                .text_color(theme.muted_foreground)
+                .child(skeleton_rows())
+                .child(
+                    v_flex()
+                        .items_start()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .child(Spinner::new().small())
+                                .child(empty),
+                        )
+                        .children(steps_view),
+                )
+                .into_any_element(),
+            Some((icon, empty)) => v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .text_color(theme.muted_foreground)
+                .child(
+                    Empty::new()
+                        .flex_none()
+                        // The kit draws a dashed box round it, which a whole list's worth of nothing doesn't need.
+                        .border_0()
+                        .child(
+                            EmptyHeader::new()
+                                .media(
+                                    EmptyMedia::new()
+                                        .with_variant(EmptyMediaVariant::Icon)
+                                        .child(Icon::new(icon)),
+                                )
+                                .title(EmptyTitle::new().child(empty)),
+                        ),
+                )
+                .children(steps_view)
+                .into_any_element(),
+            None => v_flex()
+                .id("rows")
+                .flex_1()
+                .min_h_0()
+                .px_2()
+                .pb_2()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .tour_target("lists")
+                .children(children)
+                .into_any_element(),
+        };
+        let has_middle = middle.is_some();
+        // Put away with ⌘B, but only while a pull request is shown in its place: with nothing selected it stays.
+        let queue_hidden = restore::queue_hidden(cx);
+        let queue_column = v_flex()
+            .relative()
+            .h_full()
+            .min_w_0()
+            .when_else(
+                has_middle,
+                |column| column.w(rems(self.queue_width)).flex_none(),
+                |column| column.flex_1(),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "filter".into())
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .child(self.filter.clone())
+                    .tour_target("filter"),
+            )
+            .child(rows)
+            .when(has_middle, |column| {
+                column.child(
+                    resize_handle::<ResizeQueue, ResizeQueue>("queue-edge", Axis::Horizontal)
+                        .inside(HandleEdge::Trailing)
+                        .on_drag(ResizeQueue, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        // A double click gives the queue back its own width.
+                        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                            if event.click_count() == 2 {
+                                this.queue_width = QUEUE_WIDTH;
+                                restore::set_queue_width(None, cx);
+                                cx.notify();
+                            }
+                        })),
+                )
+            });
         let main = v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -2513,6 +2789,7 @@ impl Render for MainView {
             .on_action(cx.listener(|this, action: &RunAction, window, cx| {
                 this.said = None;
                 this.run(action.name, window, cx);
+                this.follow_selection(Follow::Moved, window, cx);
             }))
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -2538,143 +2815,30 @@ impl Render for MainView {
                         ),
                 )
             })
-            // The filter narrows the lists, so while the changes or the sheet cover them it would do nothing.
-            .when(self.changes.is_none() && !self.full, |this| {
-                this.child(
-                    div()
-                        .debug_selector(|| "filter".into())
-                        .px_3()
-                        .pt_2()
-                        .child(self.filter.clone())
-                        .tour_target("filter"),
-                )
-            })
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(v_flex().flex_1().min_w_0().h_full().child(match empty {
-                // Asking is a wait: rows' worth of placeholders hold the list's place, and the steps say how far.
-                Some((IconName::Loader, empty)) => v_flex()
-                    .flex_1()
-                    .px_3()
-                    .pt_4()
-                    .gap_6()
-                    .text_color(theme.muted_foreground)
-                    .child(skeleton_rows())
-                    .child(
-                        v_flex()
-                            .items_start()
-                            .gap_1p5()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_sm()
-                                    .child(Spinner::new().small())
-                                    .child(empty),
-                            )
-                            .children(steps_view),
-                    )
-                    .into_any_element(),
-                Some((icon, empty)) => v_flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        Empty::new()
-                            .flex_none()
-                            // The kit draws a dashed box round it, which a whole list's worth of nothing doesn't need.
-                            .border_0()
-                            .child(
-                                EmptyHeader::new()
-                                    .media(
-                                        EmptyMedia::new()
-                                            .with_variant(EmptyMediaVariant::Icon)
-                                            .child(Icon::new(icon)),
-                                    )
-                                    .title(EmptyTitle::new().child(empty)),
-                            ),
-                    )
-                    .children(steps_view)
-                    .into_any_element(),
-                None => h_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .items_start()
-                    // Dragging the edge between the lists and the preview moves it, as a share of the width.
+                    .w_full()
+                    // Dragging the edge between the queue and the pull request sets the queue's width.
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<ResizePreview>, _, cx| {
+                        |this, event: &DragMoveEvent<ResizeQueue>, window, cx| {
+                            let rem = f32::from(window.rem_size());
                             let left = f32::from(event.bounds.left());
-                            let width = f32::from(event.bounds.size.width).max(1.);
-                            let share = (f32::from(event.event.position.x) - left) / width;
-                            this.lists_share = share.clamp(LEAST_SHARE, 1. - LEAST_SHARE);
-                            restore::set_lists_share(Some(this.lists_share), cx);
+                            let width = (f32::from(event.event.position.x) - left) / rem;
+                            this.queue_width = width.clamp(QUEUE_LEAST, QUEUE_MOST);
+                            restore::set_queue_width(Some(this.queue_width), cx);
                             cx.notify();
                         },
                     ))
-                    .child(
-                        div()
-                            .relative()
-                            .h_full()
-                            .when_else(
-                                preview.is_some(),
-                                |rows| rows.w(relative(self.lists_share)).flex_none(),
-                                |rows| rows.flex_1(),
-                            )
-                            .child(
-                                v_flex()
-                                    .id("rows")
-                                    .size_full()
-                                    .px_2()
-                                    .pb_2()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .tour_target("lists")
-                                    .children(children),
-                            )
-                            .when(preview.is_some(), |rows| {
-                                rows.child(
-                                    resize_handle::<ResizePreview, ResizePreview>(
-                                        "preview-edge",
-                                        Axis::Horizontal,
-                                    )
-                                    .inside(HandleEdge::Trailing)
-                                    .on_drag(ResizePreview, |drag, _, _, cx| {
-                                        cx.new(|_| drag.clone())
-                                    })
-                                    // A double click gives the lists back their own share.
-                                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                        if event.click_count() == 2 {
-                                            this.lists_share = LISTS_SHARE;
-                                            restore::set_lists_share(None, cx);
-                                            cx.notify();
-                                        }
-                                    })),
-                                )
-                            }),
-                    )
-                    .children(preview)
-                    .children(sheet)
-                    .when_some(self.changes.clone(), |area, changes| {
-                        area.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                // Clicks stop here, so one on the diff doesn't open the row under it.
-                                .occlude()
-                                .bg(cx.theme().background)
-                                .child(changes),
-                        )
+                    // The sheet covers the queue, so the queue isn't drawn under it, filter and all.
+                    .when(!cramped && !self.full && (!queue_hidden || !shows_pull), |body| {
+                        body.child(queue_column)
                     })
-                    .into_any_element(),
-            }))
-                    .when_some(agent, |row, panel| row.child(panel)),
+                    .children(middle)
+                    .children(sheet)
+                    .when_some(agent, |body, panel| body.child(panel)),
             )
             .children(
                 self.leader
@@ -3106,10 +3270,14 @@ mod tests {
         cx.simulate_keystrokes("f");
         cx.run_until_parked();
         let sheet = cx.debug_bounds("sheet").expect("the sheet is drawn");
-        let row = cx.debug_bounds("1:phin-tech/redpen#1").unwrap();
+        assert_eq!(
+            sheet.left(),
+            gpui_kit::px(0.),
+            "{sheet:?} starts at the window's edge"
+        );
         assert!(
-            sheet.size.width >= row.size.width,
-            "{sheet:?} covers {row:?}"
+            cx.debug_bounds("1:phin-tech/redpen#1").is_none(),
+            "the queue isn't drawn under it"
         );
         cx.simulate_keystrokes("j shift-j");
         assert_eq!(selected(&view, cx), Some(2));
@@ -3120,7 +3288,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_filter_is_hidden_while_a_pull_covers_the_lists_it_narrows(cx: &mut TestAppContext) {
+    fn the_filter_is_hidden_while_the_sheet_covers_the_lists_it_narrows(cx: &mut TestAppContext) {
         let (_view, cx) = showing_three(cx);
         assert!(cx.debug_bounds("filter").is_some());
         cx.simulate_keystrokes("f");
@@ -3131,10 +3299,11 @@ mod tests {
         assert!(cx.debug_bounds("filter").is_some());
     }
 
-    /// A scroll of `dy` points with the pointer at the middle of the window, after a move there, as a trackpad sends.
-    fn scroll_in_the_middle(cx: &mut VisualTestContext, dy: f32) {
+    /// A scroll of `dy` points with the pointer `x` points from the window's left, halfway down, after a move there,
+    /// as a trackpad sends.
+    fn scroll_at(cx: &mut VisualTestContext, x: f32, dy: f32) {
         use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px};
-        let at = point(px(450.), px(320.));
+        let at = point(px(x), px(320.));
         cx.simulate_mouse_move(at, None, Modifiers::default());
         cx.simulate_event(ScrollEvent {
             position: at,
@@ -3147,7 +3316,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_click_on_a_pull_request_selects_and_previews_it_as_return_does(cx: &mut TestAppContext) {
+    fn a_click_on_a_pull_request_selects_and_shows_it_beside_the_queue(cx: &mut TestAppContext) {
         let pulls: Vec<Pull> = (1..=3)
             .map(|number| Pull {
                 number,
@@ -3178,13 +3347,144 @@ mod tests {
         });
         click(cx);
         assert!(
-            !view.read_with(cx, |view, _| view.preview),
-            "a click on it again puts it away, as Return does"
+            view.read_with(cx, |view, _| view.preview),
+            "a click on it again leaves it shown, as the middle column is where it's read"
         );
     }
 
     #[gpui_kit::test]
-    fn a_scroll_over_the_changes_or_the_sheet_leaves_the_lists_under_them_where_they_were(
+    fn a_click_on_another_pull_request_with_the_changes_open_shows_its_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j c");
+        cx.run_until_parked();
+        let showing = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .and_then(|changes| changes.read(cx).pull_key())
+            })
+        };
+        assert_eq!(showing(cx).as_deref(), Some("1:phin-tech/redpen#1"));
+        let row = cx
+            .debug_bounds("1:phin-tech/redpen#2")
+            .expect("the queue is beside the changes");
+        cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(showing(cx).as_deref(), Some("1:phin-tech/redpen#2"));
+    }
+
+    /// Runs Command `name` in the view, as its menu item does.
+    fn run(view: &Entity<MainView>, name: &'static str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| view.update(cx, |view, cx| view.run(name, window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_leaves_the_open_changes_on_their_own_pull_request(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j c");
+        // Run as the menu runs it: with no diff fetched in a test, the changes' keys have nowhere drawn to start from.
+        run(&view, "queue.filter", cx);
+        cx.simulate_input("\"pull 2\"");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (showing, asked) = view.read_with(cx, |view, cx| {
+            (
+                view.changes
+                    .as_ref()
+                    .and_then(|changes| changes.read(cx).pull_key()),
+                view.shown_item(cx).map(|item| item.pull.key()),
+            )
+        });
+        assert_eq!(showing.as_deref(), Some("1:phin-tech/redpen#1"));
+        assert_eq!(
+            asked, None,
+            "#1 is filtered out, so there's nothing to ask about, rather than #2"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn cmd_b_puts_the_queue_away_while_a_pull_request_is_shown(cx: &mut TestAppContext) {
+        cx.update(crate::restore::in_memory);
+        let (_view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("cmd-b");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("filter").is_some(),
+            "with nothing selected, the queue is all there is to show"
+        );
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_none(), "put away");
+        assert!(
+            cx.debug_bounds("preview").is_some(),
+            "the pull request in its place"
+        );
+        cx.simulate_keystrokes("cmd-b");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_some(), "back again");
+    }
+
+    #[gpui_kit::test]
+    fn the_queue_makes_way_for_the_changes_in_a_narrow_window(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        let width = |cx: &mut VisualTestContext, width: f32| {
+            cx.simulate_window_resize(
+                cx.windows()[0],
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(800.)),
+            );
+            cx.run_until_parked();
+        };
+        width(cx, 1280.);
+        cx.simulate_keystrokes("j c");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_some(), "beside the changes");
+        width(cx, 700.);
+        assert!(cx.debug_bounds("filter").is_none(), "under the changes");
+        run(&view, "app.hide", cx);
+        assert!(
+            cx.debug_bounds("filter").is_some(),
+            "back once they're put away"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn passing_over_a_pull_request_leaves_what_changed_on_it_marked(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            database::init(cx);
+            queue::init(cx);
+            let mut earlier = asked(1);
+            earlier.comments = 0;
+            database::look(&earlier, cx);
+            let mut now = asked(1);
+            now.comments = 2;
+            let queue = queue::get(cx).unwrap();
+            queue.update(cx, |queue, cx| queue.show(vec![now, asked(2)], cx));
+        });
+        let (view, cx) = open(cx);
+        cx.simulate_keystrokes("j j");
+        let changed = view.read_with(cx, |view, cx| {
+            view.lists(cx)
+                .rows()
+                .filter(|item| !item.changes.is_empty())
+                .map(|item| item.pull.number)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(changed, [1], "shown in passing isn't read");
+    }
+
+    #[gpui_kit::test]
+    fn a_scroll_over_the_changes_or_the_sheet_leaves_the_queue_where_it_was(
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
@@ -3210,7 +3510,8 @@ mod tests {
         let rows = |view: &Entity<MainView>, cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| view.scroll.offset().y)
         };
-        scroll_in_the_middle(cx, 200.);
+        // Over the queue, which is the left column.
+        scroll_at(cx, 150., 200.);
         assert!(
             rows(&view, cx) < gpui_kit::px(-100.),
             "the lists scroll by themselves"
@@ -3220,7 +3521,8 @@ mod tests {
             cx.simulate_keystrokes(open);
             cx.run_until_parked();
             let before = rows(&view, cx);
-            scroll_in_the_middle(cx, 200.);
+            // Over the middle column, where the changes are, or over the sheet.
+            scroll_at(cx, 600., 200.);
             assert_eq!(rows(&view, cx), before, "after {open}, the lists moved");
             cx.simulate_keystrokes(close);
             cx.run_until_parked();

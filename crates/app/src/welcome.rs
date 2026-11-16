@@ -18,7 +18,10 @@ use crate::{commands, database, login_item, queue, restore, settings, view};
 /// The keys worth knowing first: what they do, and the Commands whose keys they are.
 pub const KEYS: [(&str, &[&str]); 10] = [
     ("Move through the lists", &["queue.down", "queue.up"]),
-    ("Show the pull request beside them", &["queue.preview"]),
+    (
+        "Show or hide the pull request beside them",
+        &["queue.preview"],
+    ),
     ("Open it in the browser", &["queue.open"]),
     (
         "Snooze for 3 hours, until tomorrow or until Monday",

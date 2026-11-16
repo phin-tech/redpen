@@ -1406,6 +1406,113 @@ fn prompts_section(
         .into_any_element()
 }
 
+/// The specialists a review by several asks, as the settings file has them: each one, by which agent and model, and
+/// how many at once; or what's wrong in the file, which stops a review starting until it's fixed. They're set in the
+/// file, as prompts are, so the way to add or change one follows.
+fn specialists_section(
+    settings: &redpen_core::Settings,
+    muted: Hsla,
+    danger: Hsla,
+    mono: SharedString,
+) -> AnyElement {
+    let intro = div().text_sm().text_color(muted).child(
+        t!(
+            "Review It with Specialists (/specialists in the Agent panel) asks several agents at once, each looking \
+             for one kind of problem. One more then checks what they found and posts the notes."
+        )
+        .into_owned(),
+    );
+    let listed = match redpen_core::specialists::plan(settings) {
+        Err(wrong) => v_flex()
+            .gap_1()
+            .text_sm()
+            .text_color(danger)
+            .child(
+                t!("The specialists in the settings file need fixing before a review by them can start:")
+                    .into_owned(),
+            )
+            .children(wrong.into_iter().map(|said| div().pl_3().child(format!("• {said}"))))
+            .into_any_element(),
+        Ok(plan) => v_flex()
+            .gap_1()
+            .children(plan.specialists.iter().map(|one| {
+                let by = one.asked_by();
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .when(!one.on, |row| row.opacity(0.55))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(one.name.clone())
+                                    .when(one.own, |line| {
+                                        line.child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(muted)
+                                                .child(t!("from the settings file").into_owned()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(one.looks_for.clone()),
+                            ),
+                    )
+                    .child(div().flex_none().text_sm().text_color(muted).child(if one.on {
+                        by
+                    } else {
+                        t!("Off").into_owned()
+                    }))
+            }))
+            .child(
+                div().pt_1().text_sm().text_color(muted).child(
+                    t!(
+                        "%{at_once} at a time, each given %{minutes} minutes and %{calls} tool calls.",
+                        at_once = plan.at_once,
+                        minutes = plan.timeout.as_secs() / 60,
+                        calls = plan.max_tool_calls
+                    )
+                    .into_owned(),
+                ),
+            )
+            .into_any_element(),
+    };
+    v_flex()
+        .gap_2()
+        .child(intro)
+        .child(listed)
+        .child(
+            div().text_sm().text_color(muted).child(
+                t!("Turn them off, change one's agent, model or instructions, or add your own, in the settings file:")
+                    .into_owned(),
+            ),
+        )
+        .child(
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .border_1()
+                .border_color(muted.opacity(0.4))
+                .text_sm()
+                .font_family(mono)
+                .child(
+                    "[specialists]\nat_once = 3\ntimeout_minutes = 30\nmax_tool_calls = 30\noff = [\"removed\"]\n\n\
+                     [[specialist]]\nname = \"migrations\"\nlooks_for = \"Database migrations: …\"\nagent = \"pi\"\n\n\
+                     [[specialist]]\nname = \"tests\"\nmodel = \"haiku\"",
+                ),
+        )
+        .into_any_element()
+}
+
 fn searches_section(searches: &[redpen_core::SavedSearch], muted: Hsla) -> AnyElement {
     if searches.is_empty() {
         return div()
@@ -1948,6 +2055,26 @@ fn page(
                         )
                     }))
                     .keywords(["prompt", "prompts", "ask", "review", "summarize", "own"]),
+                ),
+            )
+            .group(
+                SettingGroup::new().title(t!("Specialists").into_owned()).item(
+                    SettingItem::render(draw(view, s, |_, _, cx| {
+                        specialists_section(
+                            &current(cx),
+                            cx.theme().muted_foreground,
+                            cx.theme().danger,
+                            cx.theme().mono_font_family.clone(),
+                        )
+                    }))
+                    .keywords([
+                        "specialist",
+                        "specialists",
+                        "review",
+                        "agents",
+                        "model",
+                        "collector",
+                    ]),
                 ),
             )
             .group(

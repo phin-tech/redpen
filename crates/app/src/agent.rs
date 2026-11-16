@@ -69,6 +69,12 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
                 };
                 SlashCommand::new(redpen_core::prompts::slash(prompt), name)
             })
+            // A review by several agents at once, and stopping it, after the prompts.
+            .chain(
+                crate::specialists::SLASH
+                    .iter()
+                    .map(|(slash, _, name)| SlashCommand::new(*slash, t!(*name).into_owned())),
+            )
             .collect()
     })
     .line_height(READING_LINE)
