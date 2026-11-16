@@ -749,7 +749,9 @@ fn outcome(said: String, answered: usize, collected: Collected) -> Result<String
     }
     match collected {
         Collected::Nothing | Collected::Posted => Ok(said),
-        Collected::Failed => Err(said),
+        Collected::Failed => Err(format!(
+            "The collector couldn't check and post what the specialists found.\n\n{said}"
+        )),
     }
 }
 
@@ -942,7 +944,11 @@ mod tests {
         assert_eq!(outcome("s".into(), 2, Collected::Posted), Ok("s".into()));
         assert_eq!(outcome("s".into(), 1, Collected::Nothing), Ok("s".into()));
         assert!(outcome("s".into(), 0, Collected::Nothing).is_err());
-        assert_eq!(outcome("s".into(), 3, Collected::Failed), Err("s".into()));
+        assert!(
+            outcome("s".into(), 3, Collected::Failed).is_err_and(|said| said
+                .starts_with("The collector couldn't")
+                && said.ends_with('s'))
+        );
     }
 
     #[test]

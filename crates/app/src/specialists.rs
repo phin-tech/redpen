@@ -1,31 +1,113 @@
 //! Review It with Specialists (`ask.specialists`): `redpen review --specialists all` run from the app, on a thread of
 //! its own, about the selected pull request. Several agents each look for one kind of problem in a copy of the data,
 //! a collector checks what they found and posts the notes, which the open changes read as they arrive, and what they
-//! came to is kept in the pull request's conversation. One runs at a time, since each is several agents.
+//! came to is kept in the pull request's conversation. One runs at a time in the whole app, since each is several
+//! agents, and it goes on whichever window is open; quitting stops it.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::Duration;
 
-use gpui_kit::App;
+use gpui_kit::{App, Global, Task, WeakEntity};
 use redpen_core::Item;
 use redpen_core::database::Database;
 use rust_i18n::t;
 
+use crate::view::MainView;
 use crate::{agent, settings};
 
+/// The review running, if one is, and what watches for it to end.
+#[derive(Default)]
+struct Review(Option<(Running, Task<()>)>);
+
+impl Global for Review {}
+
+/// Stops a review still running when the app quits, so its agents don't go on writing notes.
+pub fn init(cx: &mut App) {
+    cx.set_global(Review::default());
+    cx.on_app_quit(|cx| {
+        let wait = match &cx.global::<Review>().0 {
+            Some((running, _)) => {
+                running.stop();
+                // Each agent is checked for being stopped ten times a second, and ended when it is; GPUI waits only
+                // so long for the app to quit.
+                Duration::from_millis(150)
+            }
+            None => Duration::ZERO,
+        };
+        cx.background_executor().timer(wait)
+    })
+    .detach();
+}
+
+/// The pull request being reviewed, as `owner/repo#12`, and whether it's being stopped.
+pub fn running(cx: &App) -> Option<(String, bool)> {
+    let (running, _) = cx.try_global::<Review>()?.0.as_ref()?;
+    Some((running.topic.clone(), running.stopping()))
+}
+
+/// Starts the specialists on `item`, telling `from` how it went when it's over, or says why they can't start.
+pub fn start(item: &Item, from: WeakEntity<MainView>, cx: &mut App) -> Result<(), String> {
+    if let Some((pull, _)) = running(cx) {
+        return Err(t!(
+            "Specialists are already reviewing %{pull}. Stop them first.",
+            pull = pull
+        )
+        .into_owned());
+    }
+    let running = Running::start(item, cx)?;
+    let watching = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let said = cx.update(|cx| {
+                let review = cx.try_global::<Review>()?;
+                let said = review.0.as_ref()?.0.finished()?;
+                Some(said)
+            });
+            let Some(said) = said else { continue };
+            tracing::info!("specialists: {said}");
+            cx.update(|cx| {
+                // Taken out and dropped after this returns, since it holds this very task.
+                let ended = cx.global_mut::<Review>().0.take();
+                if from.update(cx, |view, cx| view.say(said, cx)).is_err() {
+                    cx.refresh_windows();
+                }
+                cx.defer(move |_| drop(ended));
+            });
+            return;
+        }
+    });
+    cx.global_mut::<Review>().0 = Some((running, watching));
+    cx.refresh_windows();
+    Ok(())
+}
+
+/// Stops the review running, if there is one.
+pub fn stop(cx: &mut App) -> bool {
+    let Some((running, _)) = cx
+        .try_global::<Review>()
+        .and_then(|review| review.0.as_ref())
+    else {
+        return false;
+    };
+    running.stop();
+    cx.refresh_windows();
+    true
+}
+
 /// A review by specialists, running.
-pub struct Running {
+struct Running {
     /// The pull request, as `owner/repo#12`.
-    pub topic: String,
+    topic: String,
     stop: Arc<AtomicBool>,
     done: mpsc::Receiver<Result<(String, i32), String>>,
 }
 
 impl Running {
     /// Starts the specialists on `item`, or says why they can't be.
-    pub fn start(item: &Item, cx: &App) -> Result<Self, String> {
+    fn start(item: &Item, cx: &App) -> Result<Self, String> {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| t!("There's no home folder for the agents to work in.").into_owned())?;
@@ -61,16 +143,16 @@ impl Running {
     }
 
     /// Stops each agent running, and starts no more. What it found so far isn't posted.
-    pub fn stop(&self) {
+    fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 
-    pub fn stopping(&self) -> bool {
+    fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 
     /// What to say once the review is over, or none while it's still running.
-    pub fn finished(&self) -> Option<String> {
+    fn finished(&self) -> Option<String> {
         let answer = match self.done.try_recv() {
             Ok(answer) => answer,
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -130,6 +212,12 @@ mod tests {
     fn a_failed_review_is_told_by_its_first_line_of_why() {
         let said = "## acme/api#1: Pools\n\nIt couldn't be reviewed: No specialist could answer.\n\n### tests\n\n…";
         assert_eq!(why(said), "No specialist could answer.");
+        let said = "## acme/api#1: Pools\n\nIt couldn't be reviewed: The collector couldn't check and post what the \
+                    specialists found.\n\n### tests\n\nI found one problem.";
+        assert_eq!(
+            why(said),
+            "The collector couldn't check and post what the specialists found."
+        );
         assert_eq!(
             why("Red Pen isn't tracking acme/api#1."),
             "Red Pen isn't tracking acme/api#1."

@@ -1,7 +1,6 @@
 //! The window: the Review Queue and Your Pulls, a section at a time, driven from the keyboard.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -203,10 +202,6 @@ pub struct MainView {
     split: bool,
     /// The tour, while there's one to draw: it's made for the window opened by `open_tour`.
     tour: Option<(Entity<Tour>, Subscription)>,
-    /// Review It with Specialists, while it runs, and what watches for it to end.
-    specialists: Option<(specialists::Running, Task<()>)>,
-    /// Stops the specialists when the app quits, so their agents don't go on writing notes.
-    _quit: Subscription,
 }
 
 impl MainView {
@@ -286,19 +281,6 @@ impl MainView {
             _replies: None,
             split: false,
             tour: None,
-            specialists: None,
-            _quit: cx.on_app_quit(|this: &mut Self, cx| {
-                let wait = match &this.specialists {
-                    Some((running, _)) => {
-                        running.stop();
-                        // Each agent is checked for being stopped ten times a second, and ended when it is; GPUI
-                        // waits only so long for the app to quit.
-                        Duration::from_millis(150)
-                    }
-                    None => Duration::ZERO,
-                };
-                cx.background_executor().timer(wait)
-            }),
         }
     }
 
@@ -532,52 +514,19 @@ impl MainView {
                 cx,
             );
         }
-        if let Some((running, _)) = &self.specialists {
-            let said = t!(
-                "Specialists are already reviewing %{pull}. Stop them first.",
-                pull = running.topic
-            );
-            return self.say(said.into_owned(), cx);
-        }
         let Some(item) = self.pull_to_ask(cx) else {
             return;
         };
-        let running = match specialists::Running::start(&item, cx) {
-            Ok(running) => running,
-            Err(why) => return self.say(why, cx),
-        };
-        let watching = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let over = this.update(cx, |this, cx| {
-                    let said = this.specialists.as_ref()?.0.finished()?;
-                    // Taken out of the field and dropped after, since it's this very task.
-                    let ended = this.specialists.take();
-                    this.say(said, cx);
-                    Some(ended)
-                });
-                match over {
-                    Ok(None) => {}
-                    Ok(Some(ended)) => {
-                        drop(ended);
-                        return;
-                    }
-                    Err(_) => return,
-                }
-            }
-        });
-        self.specialists = Some((running, watching));
-        self.said = None;
+        match specialists::start(&item, cx.entity().downgrade(), cx) {
+            Ok(()) => self.said = None,
+            Err(why) => self.said = Some(why),
+        }
         cx.notify();
     }
 
     fn stop_specialists(&mut self, cx: &mut Context<Self>) {
-        match &self.specialists {
-            Some((running, _)) => {
-                running.stop();
-                cx.notify();
-            }
-            None => self.say(t!("No specialists are reviewing.").into_owned(), cx),
+        if !specialists::stop(cx) {
+            self.say(t!("No specialists are reviewing.").into_owned(), cx);
         }
     }
 
@@ -1519,7 +1468,7 @@ impl MainView {
         self.say(search.name, cx);
     }
 
-    fn say(&mut self, said: String, cx: &mut Context<Self>) {
+    pub fn say(&mut self, said: String, cx: &mut Context<Self>) {
         self.said = Some(said);
         cx.notify();
     }
@@ -2174,11 +2123,11 @@ impl MainView {
             None => (false, None, vec![], 0, None, 0),
         };
         let mut said: Vec<String> = self.said.iter().cloned().collect();
-        if let Some((running, _)) = &self.specialists {
-            said.push(if running.stopping() {
+        if let Some((pull, stopping)) = specialists::running(cx) {
+            said.push(if stopping {
                 t!("Stopping the specialists…").into_owned()
             } else {
-                t!("Specialists are reviewing %{pull}…", pull = running.topic).into_owned()
+                t!("Specialists are reviewing %{pull}…", pull = pull).into_owned()
             });
         }
         if refreshing {

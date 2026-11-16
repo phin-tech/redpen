@@ -78,7 +78,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   data (`redpen_core::sandbox`), reporting with `report_finding`; a collector checks them and posts the notes, and
   what they came to is added to the conversation (`record`). Every agent is held to `redpen_core::agent::BAR`.
 - `specialists.rs`: Review It with Specialists (`ask.specialists`, `Space q p`), that run from the app on a thread of
-  its own, one at a time, with `ask.stop-specialists` (`Space q x`) and quitting stopping it (`Reviewer::stop`).
+  its own, one at a time across every window (a `Global`), with `ask.stop-specialists` (`Space q x`) and quitting
+  stopping it (`Reviewer::stop`).
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.

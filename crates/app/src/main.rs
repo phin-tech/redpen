@@ -78,6 +78,7 @@ fn main() {
         database::init(cx);
         queue::init(cx);
         apps::init(cx);
+        specialists::init(cx);
         cx.bind_keys(shortcuts::bindings());
         // The element inspector (⌥⌘I), in `just inspect` builds only.
         #[cfg(feature = "devtools")]

@@ -12,7 +12,8 @@ say which. Don't report: style, naming or formatting a linter or formatter would
 caller reaches; problems in lines the pull request doesn't touch and doesn't make reachable; a missing test or doc, \
 unless the change breaks what one promises; anything the notes, House notes or the forge's comments already say. Rank \
 by what happens if it ships: lost or wrong data, a security hole or a crash first; a wrong result, a hang or a \
-misleading error next; anything less is a consider at most. A few sure notes are worth more than many.";
+misleading error next; anything less is a consider at most. A few sure notes are worth more than many. When you're asked to look for something this list leaves out, such as \
+the tests a change wants, look for it: the ask comes first.";
 
 /// What every Agent is told about Red Pen, and about the pull request being looked at, if one is.
 pub fn prompt(command: &str) -> String {
