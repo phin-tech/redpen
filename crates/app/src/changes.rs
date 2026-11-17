@@ -51,6 +51,8 @@ const READ_NOTES_EVERY: Duration = Duration::from_millis(1500);
 enum Target {
     Lines(Lines, String),
     Reply(i64),
+    /// New words, or a new ink, for the note with this id, yours or an agent's, which keeps who wrote it.
+    Edit(i64),
     /// An answer to a review comment on the Forge, kept as a note of yours on its lines, since Red Pen doesn't post to
     /// the Forge; `about` says what it answers, to tell the agent.
     Answer {
@@ -1438,13 +1440,23 @@ impl ChangesView {
                     .into_owned(),
                 )
         });
+        let editing = match target {
+            Target::Edit(id) => self.notes.iter().find(|note| note.id == id).cloned(),
+            _ => None,
+        };
+        if let Some(note) = &editing {
+            input.update(cx, |input, cx| {
+                input.set_value(note.body.clone(), window, cx)
+            });
+        }
         let typed = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.keep(window, cx);
             }
         });
-        // A reply is in pencil; a new note starts as a Finding to consider, the commonest.
+        // A reply is in pencil; a new note starts as a Finding to consider, the commonest; an edited one keeps its own.
         let ink = match target {
+            Target::Edit(_) => editing.map_or(Ink::Note, |note| note.ink),
             Target::Reply(_) | Target::Answer { .. } | Target::Review => Ink::Note,
             Target::Lines(..) => Ink::Consider,
         };
@@ -1501,6 +1513,15 @@ impl ChangesView {
         if body.is_empty() {
             return;
         }
+        if let Target::Edit(id) = composing.target {
+            let ink = composing.ink;
+            self.queue
+                .read(cx)
+                .edit_note(id, &body, ink, &self.subject.key(), cx);
+            self.cancel_note(window, cx);
+            self.read_notes(true, cx);
+            return;
+        }
         let (path, lines, code, reply_to) = match &composing.target {
             Target::Lines(lines, path) | Target::Answer { lines, path, .. } => {
                 let lines = (lines.start > 0).then_some(*lines);
@@ -1513,7 +1534,7 @@ impl ChangesView {
                 (path.clone(), lines, code, None)
             }
             Target::Reply(id) => (String::new(), None, String::new(), Some(*id)),
-            Target::Review => return,
+            Target::Edit(_) | Target::Review => return,
         };
         let ink = composing.ink;
         let note = NewNote {
@@ -2196,6 +2217,15 @@ impl ChangesView {
         }
     }
 
+    /// Edits the current note's words and ink, unless it's gone to the Forge or the agent already.
+    pub fn edit_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Mark::Note(shown)) = self.current_mark(cx)
+            && editable(&shown.root)
+        {
+            self.compose(Target::Edit(shown.root.id), window, cx);
+        }
+    }
+
     /// Resolves the current note, or opens it again if it's resolved.
     pub fn resolve_current(&mut self, cx: &mut Context<Self>) {
         if let Some(Mark::Note(shown)) = self.current_mark(cx) {
@@ -2623,6 +2653,7 @@ impl ChangesView {
             )
             .into_owned(),
             Target::Reply(id) => t!("A reply to #%{id}", id = id).into_owned(),
+            Target::Edit(id) => t!("Editing #%{id}", id = id).into_owned(),
             Target::Answer { .. } => {
                 t!("Your answer, kept here and told to the agent").into_owned()
             }
@@ -3245,7 +3276,9 @@ fn thread(
             detail,
             key,
         };
-    let (reply, resolve, delete, promote) = (view.clone(), view.clone(), view.clone(), view);
+    let (reply, resolve, delete, edit, promote) =
+        (view.clone(), view.clone(), view.clone(), view.clone(), view);
+    let editing = editable(root);
     let promotable = root.ink != Ink::House && root.posted.is_none();
     let promoted = root.promoted;
     let posted = root.posted.clone();
@@ -3278,6 +3311,13 @@ fn thread(
                         div()
                             .text_color(theme.muted_foreground)
                             .child(t!("· its code has changed since").into_owned()),
+                    )
+                })
+                .when(root.edited, |head| {
+                    head.child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("· edited").into_owned()),
                     )
                 })
                 .when(resolved, |head| {
@@ -3380,6 +3420,22 @@ fn thread(
                         }),
                     )
                 })
+                .when(editing, |head| {
+                    head.child(
+                        button(
+                            "note-edit",
+                            t!("Edit").into_owned(),
+                            (
+                                t!("Changes its words or ink, keeping who wrote it, so you can promote an agent's note as you'd put it.").into_owned(),
+                                Some("shift-e"),
+                            ),
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = edit
+                                .update(cx, |this, cx| this.compose(Target::Edit(id), window, cx));
+                        }),
+                    )
+                })
                 .child(button(
                     "note-reply",
                     t!("Reply").into_owned(),
@@ -3456,6 +3512,11 @@ fn thread(
                 )
         }))
         .into_any_element()
+}
+
+/// Whether `note`'s words can still be changed: not once they've gone to the Forge or to the agent in a round.
+fn editable(note: &Note) -> bool {
+    note.posted.is_none()
 }
 
 /// A House note from its file in the repository: blue, read-only, saying which file, since it's changed by changing

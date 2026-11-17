@@ -1147,6 +1147,9 @@ impl MainView {
                 "changes.reply" => {
                     return changes.update(cx, |changes, cx| changes.reply_current(window, cx));
                 }
+                "changes.edit-note" => {
+                    return changes.update(cx, |changes, cx| changes.edit_current(window, cx));
+                }
                 "changes.resolve" => {
                     return changes.update(cx, |changes, cx| changes.resolve_current(cx));
                 }

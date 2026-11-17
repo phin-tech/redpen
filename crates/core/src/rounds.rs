@@ -95,6 +95,7 @@ mod tests {
             posted: None,
             suggestion: None,
             answers: None,
+            edited: false,
         }
     }
 

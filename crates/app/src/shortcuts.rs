@@ -136,6 +136,7 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("[", "changes.previous-note", Some(CHANGES)),
     ("r", "changes.reply", Some(CHANGES)),
     ("e", "changes.resolve", Some(CHANGES)),
+    ("shift-e", "changes.edit-note", Some(CHANGES)),
     ("shift-d", "changes.delete-note", Some(CHANGES)),
     ("p", "changes.promote", Some(CHANGES)),
     ("shift-p", "changes.propose", Some(CHANGES)),

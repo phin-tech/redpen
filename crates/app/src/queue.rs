@@ -11,7 +11,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use redpen_core::database::{Database, DatabaseError};
 use redpen_core::house::HouseNote;
-use redpen_core::notes::{NewNote, Note, Review};
+use redpen_core::notes::{Ink, NewNote, Note, Review};
 use redpen_core::{
     Account, Comment, Event, Excluded, Forge, Hold, Item, Lists, Pull, TokenSource, Watch,
 };
@@ -320,6 +320,13 @@ impl Queue {
     pub fn resolve_note(&self, id: i64, resolved: bool, cx: &App) {
         self.data(cx, "note not resolved", |database| {
             database.resolve_note(id, resolved)
+        });
+    }
+
+    /// Rewords the note with `id`, in `ink`, on the changes `pull` names, keeping who wrote it.
+    pub fn edit_note(&self, id: i64, body: &str, ink: Ink, pull: &str, cx: &App) {
+        self.data(cx, "note not edited", |database| {
+            database.edit_note(id, body, ink, pull)
         });
     }
 

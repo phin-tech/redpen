@@ -1828,8 +1828,16 @@ fn notes_said(database: &Database, on: &On) -> Result<String, String> {
         } else {
             ""
         };
+        // Reworded in Red Pen, an agent's note no longer says only what the agent wrote.
+        let edited = if note.edited && note.by != "you" {
+            " · edited by you"
+        } else if note.edited {
+            " · edited"
+        } else {
+            ""
+        };
         text.push_str(&format!(
-            "#{} {} · {at} · by {}{resolved}\n",
+            "#{} {} · {at} · by {}{edited}{resolved}\n",
             note.id,
             note.ink.key(),
             note.by
@@ -2368,6 +2376,30 @@ diff --git a/README.md b/README.md
           suggests replacing those lines with:
           | let lease = queue.lease(30)?;
           | lease.release();
+        ");
+    }
+
+    #[test]
+    fn an_agents_note_you_reworded_reads_back_saying_you_edited_it() {
+        let database = database();
+        let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+        command(
+            &database,
+            &words("note acme/api#1 src/pool.rs consider The lease might leak."),
+        )
+        .unwrap();
+        let pull = database.note(1).unwrap().unwrap().pull.unwrap();
+        database
+            .edit_note(
+                1,
+                "The lease leaks on every early return.",
+                Ink::Wrong,
+                &pull,
+            )
+            .unwrap();
+        insta::assert_snapshot!(command(&database, &words("notes acme/api#1")).unwrap(), @"
+        #1 wrong · src/pool.rs · by an agent · edited by you
+          The lease leaks on every early return.
         ");
     }
 

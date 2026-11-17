@@ -155,6 +155,9 @@ const MIGRATIONS: &[&str] = &[
         at TEXT NOT NULL,
         PRIMARY KEY (pull, prompt)
     );",
+    // 19: how many times a note's words have been changed since it was written, so an agent's note you've reworded
+    // says so, and every change moves `notes_changed`.
+    "ALTER TABLE notes ADD COLUMN edits INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -551,7 +554,7 @@ impl Database {
     ) -> Result<Vec<Note>, DatabaseError> {
         let mut statement = self.connection.prepare(&format!(
             "SELECT id, repo, pull, head, path, side, start, end, code, ink, body, by, at, reply_to, resolved,
-                    promoted, posted, suggestion, answers
+                    promoted, posted, suggestion, answers, edits
              FROM notes WHERE {condition} ORDER BY id"
         ))?;
         let rows = statement.query_map(values, |row| {
@@ -583,6 +586,7 @@ impl Database {
                 posted: row.get(16)?,
                 suggestion: row.get(17)?,
                 answers: row.get::<_, Option<i64>>(18)?.map(|id| id as u64),
+                edited: row.get::<_, i64>(19)? > 0,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -594,6 +598,23 @@ impl Database {
         self.connection.execute(
             "UPDATE notes SET resolved = ?2 WHERE id = ?1",
             params![id, at],
+        )?;
+        Ok(())
+    }
+
+    /// Puts `body` and `ink` in place of the words and ink of the note with `id`, keeping who wrote it. A House note
+    /// belongs to the repository's code rather than to `pull` (by `Pull::key`), so the ink decides which it's kept on.
+    pub fn edit_note(
+        &self,
+        id: i64,
+        body: &str,
+        ink: Ink,
+        pull: &str,
+    ) -> Result<(), DatabaseError> {
+        let pull = (ink != Ink::House).then_some(pull);
+        self.connection.execute(
+            "UPDATE notes SET body = ?2, ink = ?3, pull = ?4, edits = edits + 1 WHERE id = ?1",
+            params![id, body, ink.key(), pull],
         )?;
         Ok(())
     }
@@ -737,12 +758,13 @@ impl Database {
         Ok(())
     }
 
-    /// A number that changes whenever a note is added, resolved or deleted, or a tour made or ended, so a view can tell
-    /// when to read them again.
+    /// A number that changes whenever a note is added, edited, resolved or deleted, or a tour made or ended, so a view
+    /// can tell when to read them again.
     pub fn notes_changed(&self) -> Result<i64, DatabaseError> {
         Ok(self.connection.query_row(
             "SELECT COUNT(*) * 1000003 + COALESCE(MAX(id), 0) * 31 + COUNT(resolved)
                     + COALESCE(SUM(promoted), 0) * 7919 + COUNT(posted) * 104729
+                    + COALESCE(SUM(edits), 0) * 179424673
                     + (SELECT COALESCE(MAX(id), 0) * 1299709 + COUNT(*) * 15485863 FROM tours)
                     + (SELECT COALESCE(MAX(id), 0) * 32452843 + COUNT(*) * 49979687 FROM tour_thread)
              FROM notes",
@@ -1102,6 +1124,59 @@ mod tests {
             suggestion: None,
             answers: None,
         }
+    }
+
+    #[test]
+    fn an_agents_note_can_be_reworded_keeping_its_writer_and_moving_between_the_pull_request_and_the_house()
+     {
+        let database = Database::in_memory().unwrap();
+        let mut agents = new_note(Some("one"), Ink::Note, "This might leak.");
+        agents.by = "Claude Code".into();
+        agents.suggestion = Some("let lease = pool.lease()?;".into());
+        let id = database.add_note(&agents).unwrap();
+        let before = database.notes_changed().unwrap();
+
+        database
+            .edit_note(
+                id,
+                "This leaks a lease on every early return.",
+                Ink::Wrong,
+                "one",
+            )
+            .unwrap();
+        let edited = database.note(id).unwrap().unwrap();
+        assert_eq!(edited.body, "This leaks a lease on every early return.");
+        assert_eq!(edited.ink, Ink::Wrong);
+        assert_eq!(edited.by, "Claude Code");
+        assert!(edited.edited);
+        assert_eq!(
+            edited.suggestion.as_deref(),
+            Some("let lease = pool.lease()?;")
+        );
+        let once = database.notes_changed().unwrap();
+        assert_ne!(once, before);
+
+        // Same words again still counts, so another window reads it again.
+        database
+            .edit_note(
+                id,
+                "This leaks a lease on every early return.",
+                Ink::Wrong,
+                "one",
+            )
+            .unwrap();
+        assert_ne!(database.notes_changed().unwrap(), once);
+
+        // In House ink it belongs to the repository's code, and shows on every pull request there; back out, only on its own.
+        database
+            .edit_note(id, "Leases go back on drop.", Ink::House, "one")
+            .unwrap();
+        assert_eq!(database.notes("two", "acme/api").unwrap().len(), 1);
+        database
+            .edit_note(id, "Leases go back on drop.", Ink::Consider, "one")
+            .unwrap();
+        assert!(database.notes("two", "acme/api").unwrap().is_empty());
+        assert_eq!(database.notes("one", "acme/api").unwrap().len(), 1);
     }
 
     #[test]

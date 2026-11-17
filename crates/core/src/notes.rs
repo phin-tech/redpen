@@ -114,6 +114,8 @@ pub struct Note {
     pub suggestion: Option<String>,
     /// The Forge's number for the review comment this is a draft answer to, which goes there once you post it.
     pub answers: Option<u64>,
+    /// Whether its words have been changed since it was written, as you may an agent's before promoting it.
+    pub edited: bool,
 }
 
 /// A note to keep, before it has an id.
@@ -558,6 +560,7 @@ diff --git a/README.md b/README.md
             posted: None,
             suggestion: None,
             answers: None,
+            edited: false,
         }
     }
 
