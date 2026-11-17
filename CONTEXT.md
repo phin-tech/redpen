@@ -63,9 +63,14 @@ Pen; the Forge never knows. A pull request can have several. Unlike a Snooze or 
 _Avoid_: status (Red Pen's word for where a pull request stands), tag, label (the Forge's)
 
 **Saved Search**:
-A filter you've kept under a name of your own, such as "Failing" for `is:failing`, to jump back to from the View
-menu, ⌘1 to ⌘9 or the picker. Kept in Settings, as the text the filter bar reads.
+A filter you've kept under a name of your own, such as "Failing" for `is:failing`, to jump back to from the sidebar,
+the View menu, ⌘1 to ⌘9 or the picker. Kept in Settings, as the text the filter bar reads.
 _Avoid_: view, smart list, bookmark
+
+**Place**:
+A row in the sidebar that shows one of the lists, or Everything: the Review Queue, Team Requests, Your Pulls, Following,
+Picked. A Place is only a filter, as a Saved Search is, so typing the same filter lights it.
+_Avoid_: folder, inbox, smart list, view
 
 **Stack**:
 Open pull requests built on one another: each one's base is the branch of the one below, down to the one that merges
@@ -95,7 +100,8 @@ _Avoid_: review (what goes to a Forge), batch, message
 
 **Tab**:
 A pull request or Local Changes open in the strip over the main window's middle column, keeping its own place:
-description or changes, notes being written, the Agent panel. The one tab not kept follows the queue's selection.
+description or changes, notes being written, the Agent panel. Opened on purpose, with a double click, ⌘-click or
+⌘Return on a row; a click only shows the pull request, with no tab.
 Not the Tab key, which moves the keys into the description.
 _Avoid_: page, document, pane
 

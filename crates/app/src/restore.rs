@@ -114,6 +114,19 @@ pub fn set_queue_hidden(hidden: bool, cx: &mut App) {
     }
 }
 
+/// Whether the sidebar of places was put away.
+pub fn sidebar_hidden(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.sidebar_hidden)
+}
+
+/// Remembers whether the sidebar is put away, to be saved on quitting with the rest.
+pub fn set_sidebar_hidden(hidden: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.sidebar_hidden = hidden;
+    }
+}
+
 /// Whether the changes' file list was put away.
 pub fn files_hidden(cx: &App) -> bool {
     cx.try_global::<Remembered>()

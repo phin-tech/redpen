@@ -7,9 +7,9 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab as GpuiTab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
@@ -22,7 +22,10 @@ use redpen_core::{
     SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
-use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
+use typecase::{
+    Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters, SavedSearches,
+    SavedSearchesEvent,
+};
 
 use crate::changes::{ChangesView, Layer, Replied, Wrote};
 use crate::commands::{self, COMMANDS};
@@ -30,6 +33,7 @@ use crate::guides::{Guide, Setup};
 use crate::palette::{self, Palette, Target};
 use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
+use crate::sidebar::{self, Place};
 use crate::{leader, marks, queue, restore, searches, settings, specialists, theme, when};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
@@ -159,6 +163,14 @@ const CHANGES_LEAST: f32 = 560. / 13.;
 /// The Agent panel's own width, in rems, as Typecase draws it until it's dragged.
 const AGENT_WIDTH: f32 = 26.;
 
+/// The sidebar's width, in rems, and the narrowest window it shows in: below that, the lists need the room more.
+const SIDEBAR_WIDTH: f32 = 13.;
+const SIDEBAR_LEAST: f32 = 1000. / 13.;
+
+/// The room round the queue and the pull request, which sit as rounded panels on the sidebar's colour, as Corkboard's
+/// do.
+const GUTTER: f32 = 6.;
+
 /// How the selection came to move, which says whether it takes Local Changes' place in the middle column.
 #[derive(Clone, Copy)]
 enum Follow {
@@ -240,8 +252,6 @@ pub struct MainView {
     tab_scroll: ScrollHandle,
     /// The tab that was showing when the app quit, to show once it's back.
     reopening: Option<redpen_core::OpenTab>,
-    /// Watches the Agent panel for a message sent, which keeps the tab it's about.
-    _sent: Option<Subscription>,
     /// The pull request a key in the palette acts on, while its Command runs, over the tab showing.
     palette_target: Option<String>,
     /// This window's kept tabs are the ones remembered for the next launch: the window the app opened with.
@@ -272,6 +282,9 @@ pub struct MainView {
     said: Option<String>,
     preview_scroll: ScrollHandle,
     filter: Entity<FilterBar>,
+    /// The Saved Searches in the sidebar, Typecase's list over the ones in the settings.
+    saved: Entity<SavedSearches>,
+    _saved: Subscription,
     /// What the filter bar narrows the lists to.
     narrow: Narrow,
     _filter: Subscription,
@@ -343,8 +356,23 @@ impl MainView {
                 FilterBarEvent::Changed(filters) => {
                     this.narrow = Narrow::from_filters(filters);
                     this.selected = None;
+                    this.saved
+                        .update(cx, |saved, cx| saved.show_filters(filters, cx));
                 }
                 FilterBarEvent::Dismissed => this.focus.focus(window, cx),
+            }
+            cx.notify();
+        });
+        let kept = sidebar::to_typecase(&settings::current(cx).searches);
+        let saved = cx.new(|_| SavedSearches::new(kept, redpen_core::filter_kinds()));
+        let saved_events = cx.subscribe_in(&saved, window, |this, _, event, window, cx| {
+            match event {
+                SavedSearchesEvent::Chosen(filters) => {
+                    this.show_filters(filters.clone(), window, cx)
+                }
+                SavedSearchesEvent::Changed(searches) => {
+                    settings::set_searches(sidebar::from_typecase(searches), window, cx);
+                }
             }
             cx.notify();
         });
@@ -352,6 +380,8 @@ impl MainView {
         focus.focus(window, cx);
         Self {
             filter,
+            saved,
+            _saved: saved_events,
             narrow: Narrow::default(),
             _filter: filter_events,
             focus,
@@ -360,7 +390,6 @@ impl MainView {
             synced: None,
             keeps_tabs: false,
             palette_target: None,
-            _sent: None,
             reopening: None,
             tab_scroll: ScrollHandle::new(),
             selected: None,
@@ -450,7 +479,7 @@ impl MainView {
                     self.select(0, cx);
                 }
                 if self.changes.is_none() {
-                    self.show_changes(false, false, window, cx);
+                    self.show_changes(false, window, cx);
                 }
             }
         }
@@ -553,16 +582,7 @@ impl MainView {
                 }
             },
         );
-        // A message typed in the panel itself keeps the tab it's about, as one sent from a menu does: the panel's
-        // conversation turns busy as it's sent.
-        let sent = cx.observe(&panel, |this: &mut MainView, panel, cx| {
-            let panel = panel.read(cx);
-            if this.show_agent && panel.busy() && !panel.on_general() {
-                this.keep_active(cx);
-            }
-        });
         self.agent = Some((panel.clone(), heard));
-        self._sent = Some(sent);
         Some(panel)
     }
 
@@ -578,7 +598,6 @@ impl MainView {
         self.set_show_agent(true, cx);
         match asking {
             Some(text) => {
-                self.keep_active(cx);
                 panel.update(cx, |panel, cx| panel.draft(&text, window, cx));
             }
             None => panel.read(cx).input.focus_handle(cx).focus(window, cx),
@@ -603,7 +622,6 @@ impl MainView {
                 let Some(item) = self.pull_to_ask(cx) else {
                     return;
                 };
-                self.keep_active(cx);
                 Some(format!("{}#{}", item.pull.repo, item.pull.number))
             }
         };
@@ -670,7 +688,6 @@ impl MainView {
         let Some(panel) = self.agent_panel(window, cx) else {
             return;
         };
-        self.keep_active(cx);
         let (pull, message) = (replied.pull.clone(), replied.message.clone());
         panel.update(cx, |panel, cx| panel.send_in(Some(pull), message, cx));
         self.set_show_agent(true, cx);
@@ -679,25 +696,16 @@ impl MainView {
 
     /// Opens the selected pull request's changes over the lists, and asks the Forge for them if they're not to hand.
     fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_changes(true, true, window, cx);
+        self.show_changes(true, window, cx);
     }
 
-    /// Opens the showing tab's changes with the keys in them or, for a tour, which keeps them, where they were. With
-    /// `keep`, opened on purpose, the tab is kept.
-    fn show_changes(
-        &mut self,
-        take_keys: bool,
-        keep: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Opens the showing tab's changes with the keys in them or, for a tour, which keeps them, where they were. A tab
+    /// is opened only when asked for, so opening the changes doesn't keep one.
+    fn show_changes(&mut self, take_keys: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_tab(None, window, cx);
         let (Some(item), Some(queue)) = (self.active_item(cx), self.queue.clone()) else {
             return;
         };
-        if keep {
-            self.keep_active(cx);
-        }
         let split = self.split;
         let notes = queue.clone();
         // What's new since you last looked, if they've been looked at before and there are new commits.
@@ -1273,7 +1281,7 @@ impl MainView {
             .is_some_and(|changes| changes.read(cx).pull_key().as_deref() != Some(key.as_str()));
         match carry {
             Some(take_keys) if stale || self.changes.is_none() => {
-                self.show_changes(take_keys, false, window, cx);
+                self.show_changes(take_keys, window, cx);
             }
             _ if stale => {
                 self.changes = None;
@@ -1434,7 +1442,7 @@ impl MainView {
             && self.active_item(cx).is_some()
         {
             self.tabs[at].reopen_changes = false;
-            self.show_changes(true, true, window, cx);
+            self.show_changes(true, window, cx);
         }
     }
 
@@ -1529,102 +1537,114 @@ impl MainView {
     fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let theme = cx.theme();
-        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
-        // The tab showing is the page, joined to what's under it; the rest sit back on a darker strip, with a line of
-        // the accent along the top of the one showing, so it's seen at a glance in either appearance.
+        let (foreground, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
         let page = theme.background;
-        // A shade apart from the page: darker in light, and lighter in dark, where a page near black, as Nightbrew
-        // Cove's is, leaves no darker shade to see.
-        let strip = if theme.is_dark() {
-            page.blend(gpui_kit::white().opacity(0.06))
-        } else {
-            page.blend(gpui_kit::black().opacity(0.05))
-        };
+        // The tab showing is a rounded chip in the accent, softly filled and outlined, so it's told from the rest at a
+        // glance in every theme; the rest are only their labels until pointed at, when they're raised a shade off the
+        // page: darker in light and lighter in dark, where a page near black, as Nightbrew Cove's is, leaves no darker
+        // shade to see.
         let accent = theme.primary;
-        let tabs = self.tabs.iter().enumerate().map(|(at, tab)| {
-            let (label, tip) = match &tab.item {
-                Some(item) => (
-                    format!("#{} {}", item.pull.number, item.pull.title),
-                    format!(
-                        "{}#{}: {}",
-                        item.pull.repo, item.pull.number, item.pull.title
+        let raised = if theme.is_dark() {
+            page.blend(gpui_kit::white().opacity(0.08))
+        } else {
+            page.blend(gpui_kit::black().opacity(0.06))
+        };
+        // Only the tabs opened on purpose: the one following the selection is the middle column itself.
+        let tabs = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.kept)
+            .map(|(at, tab)| {
+                let (label, tip) = match &tab.item {
+                    Some(item) => (
+                        format!("#{} {}", item.pull.number, item.pull.title),
+                        format!(
+                            "{}#{}: {}",
+                            item.pull.repo, item.pull.number, item.pull.title
+                        ),
                     ),
-                ),
-                None => {
-                    let changes = if self.active == Some(at) {
-                        self.changes.as_ref()
-                    } else {
-                        tab.parked.changes.as_ref()
-                    };
-                    let name = changes.map_or_else(
-                        || tab.key.rsplit(':').next().unwrap_or(&tab.key).to_string(),
-                        |changes| changes.read(cx).name().to_string(),
-                    );
-                    (name.clone(), name)
-                }
-            };
-            let clicked = view.clone();
-            let closed = view.clone();
-            let showing = self.active == Some(at);
-            GpuiTab::new()
-                .debug_selector(move || format!("tab-{at}"))
-                .relative()
-                .when(showing, |tab| {
-                    tab.bg(page).child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(2.))
-                            .bg(accent),
+                    None => {
+                        let changes = if self.active == Some(at) {
+                            self.changes.as_ref()
+                        } else {
+                            tab.parked.changes.as_ref()
+                        };
+                        let name = changes.map_or_else(
+                            || tab.key.rsplit(':').next().unwrap_or(&tab.key).to_string(),
+                            |changes| changes.read(cx).name().to_string(),
+                        );
+                        (name.clone(), name)
+                    }
+                };
+                let clicked = view.clone();
+                let closed = view.clone();
+                let showing = self.active == Some(at);
+                h_flex()
+                    .id(("tab", at))
+                    .debug_selector(move || format!("tab-{at}"))
+                    .flex_none()
+                    .gap_1()
+                    .pl_2p5()
+                    .pr_1()
+                    .py_0p5()
+                    .rounded(px(8.))
+                    .border_1()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when_else(
+                        showing,
+                        |chip| {
+                            chip.bg(page.blend(accent.opacity(0.16)))
+                                .border_color(accent.opacity(0.6))
+                                .text_color(foreground)
+                        },
+                        |chip| {
+                            chip.border_color(gpui_kit::transparent_black())
+                                .text_color(muted)
+                                .hover(|chip| chip.bg(raised.opacity(0.6)).text_color(foreground))
+                        },
                     )
-                })
-                .child(
-                    div()
-                        .max_w(rems(16.))
-                        .truncate()
-                        .when(showing, |label| label.font_medium())
-                        .when(!tab.kept, |label| label.italic())
-                        // The themes draw the tab showing much like the rest in dark, so the others' labels are
-                        // dimmed as well.
-                        .when_else(
-                            self.active == Some(at),
-                            |label| label.text_color(foreground),
-                            |label| label.text_color(muted),
-                        )
-                        .child(label),
-                )
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .suffix(
-                    gpui_kit::component::button::Button::new(("close-tab", at))
-                        .icon(IconName::Close)
-                        .ghost()
-                        .xsmall()
-                        .tooltip(t!("Close Tab").into_owned())
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            let _ = closed.update(cx, |this, cx| this.close_tab(at, window, cx));
-                        }),
-                )
-                .on_click(move |event, window, cx| {
-                    let _ = clicked.update(cx, |this, cx| {
-                        this.activate(at, window, cx);
-                        this.engaged = this.selected.is_some();
-                        this.focus_tab(window, cx);
-                        this.want_talk(cx);
-                        this.follow_reading(cx);
-                        // A double click keeps it, as Keep Tab Open does.
-                        if event.click_count() == 2 {
-                            this.keep_active(cx);
-                        }
-                    });
-                })
-        });
-        TabBar::new("tabs")
-            .bg(strip)
+                    .child(
+                        div()
+                            .max_w(rems(16.))
+                            .truncate()
+                            .when(showing, |label| label.font_medium())
+                            .child(label),
+                    )
+                    .child(
+                        gpui_kit::component::button::Button::new(("close-tab", at))
+                            .icon(IconName::Close)
+                            .ghost()
+                            .xsmall()
+                            .tooltip(t!("Close Tab").into_owned())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ =
+                                    closed.update(cx, |this, cx| this.close_tab(at, window, cx));
+                            }),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(move |_, window, cx| {
+                        let _ = clicked.update(cx, |this, cx| {
+                            this.activate(at, window, cx);
+                            this.engaged = this.selected.is_some();
+                            this.focus_tab(window, cx);
+                            this.want_talk(cx);
+                            this.follow_reading(cx);
+                        });
+                    })
+            });
+        h_flex()
+            .id("tabs-strip")
+            .w_full()
+            .gap_1()
+            .px_2()
+            .py_1p5()
+            .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
-            .selected_index(self.active.unwrap_or(usize::MAX))
+            .border_b_1()
+            .border_color(border)
             .children(tabs)
             .into_any_element()
     }
@@ -1795,6 +1815,13 @@ impl MainView {
         self.follow_reading(cx);
     }
 
+    /// Opens the `index`th row in a tab of its own, which stays when the selection moves on: a double click, a ⌘-click,
+    /// ⌘Return or the row's menu.
+    fn open_row_in_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.click_row(index, window, cx);
+        self.keep_active(cx);
+    }
+
     /// Keeps the open changes on the selected pull request, now that the queue sits beside them and the selection can
     /// move while they're open. Local Changes belong to no row, so only a click on one replaces them.
     fn follow_selection(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
@@ -1875,7 +1902,6 @@ impl MainView {
                 cx,
             );
         };
-        self.keep_active(cx);
         crate::validate::ask(item, claim, verdict, cx.entity().downgrade(), window, cx);
     }
 
@@ -2010,7 +2036,14 @@ impl MainView {
             "view.back" => {}
             "tab.next" => self.step_tab(1, window, cx),
             "tab.previous" => self.step_tab(-1, window, cx),
-            "tab.keep" => self.keep_active(cx),
+            "tab.keep" => {
+                // The selected row, which the middle column shows, gets a tab of its own.
+                if !self.preview && self.selected.is_some() {
+                    self.preview = true;
+                }
+                self.follow_tab(None, window, cx);
+                self.keep_active(cx);
+            }
             // ⌘W closes the tab showing, and the window once there are none; Close Window (⇧⌘W) always the window.
             "tab.close" if self.active.is_some() => {
                 if let Some(at) = self.active {
@@ -2164,6 +2197,17 @@ impl MainView {
                 settings::set_group_by_repo(on, window, cx);
                 self.selected = None;
             }
+            "view.sidebar" => {
+                let hidden = !restore::sidebar_hidden(cx);
+                restore::set_sidebar_hidden(hidden, cx);
+                cx.notify();
+            }
+            "place.all" => self.show_filters(Place::All.filters(), window, cx),
+            "place.review" => self.show_filters(Place::Review.filters(), window, cx),
+            "place.team" => self.show_filters(Place::Team.filters(), window, cx),
+            "place.mine" => self.show_filters(Place::Mine.filters(), window, cx),
+            "place.following" => self.show_filters(Place::Following.filters(), window, cx),
+            "place.picked" => self.show_filters(Place::Picked.filters(), window, cx),
             "queue.toggle" => {
                 let hidden = !restore::queue_hidden(cx);
                 restore::set_queue_hidden(hidden, cx);
@@ -2366,13 +2410,21 @@ impl MainView {
             );
         };
         let filters = Filters::from_query(&search.query, &redpen_core::filter_kinds());
-        // The bar says nothing back when it's set, so the lists are narrowed here.
+        self.show_filters(filters, window, cx);
+        self.say(search.name, cx);
+    }
+
+    /// Filters the lists with `filters`, as a place or a Saved Search does, and goes back to them.
+    fn show_filters(&mut self, filters: Filters, window: &mut Window, cx: &mut Context<Self>) {
+        // The bar says nothing back when it's set, so the lists are narrowed here, and the sidebar told.
         self.filter
             .update(cx, |bar, cx| bar.set_filters(filters.clone(), window, cx));
+        self.saved
+            .update(cx, |saved, cx| saved.show_filters(&filters, cx));
         self.narrow = Narrow::from_filters(&filters);
         self.selected = None;
         self.focus.focus(window, cx);
-        self.say(search.name, cx);
+        cx.notify();
     }
 
     pub fn say(&mut self, said: String, cx: &mut Context<Self>) {
@@ -2700,14 +2752,8 @@ impl MainView {
                     pane.flex_1()
                         .min_w_0()
                         .h_full()
+                        // The panel it's in is outlined while the keys are in it, so it needs no edge of its own.
                         .p_4()
-                        // A brighter edge says the keys are in it.
-                        .border_l_2()
-                        .border_color(if self.in_preview {
-                            theme.ring
-                        } else {
-                            theme.border
-                        })
                 },
             )
             .when(!full, |pane| pane.tour_target("preview"))
@@ -2928,8 +2974,23 @@ impl MainView {
                     .tour_target("selected")
             })
             .hover(|row| row.bg(theme.list_hover))
-            .on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.click_row(index, window, cx));
+            .on_click({
+                let view = view.clone();
+                move |event, window, cx| {
+                    // A double click or a ⌘-click opens it in a tab; a click only shows it.
+                    let in_tab = event.click_count() == 2 || event.modifiers().platform;
+                    let _ = view.update(cx, |this, cx| {
+                        if in_tab {
+                            this.open_row_in_tab(index, window, cx);
+                        } else {
+                            this.click_row(index, window, cx);
+                        }
+                    });
+                }
+            })
+            .context_menu({
+                let view = view.clone();
+                move |menu, _, _| row_menu(menu, &view, index)
             })
             // A lane of its own, kept when there are no checks, so every title starts at the same place.
             .child(
@@ -3037,6 +3098,94 @@ impl MainView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The sidebar: Everything and each of the lists, with how many are in each before any filter, then the Saved
+    /// Searches, and what the footer would say at its foot. The place the filter bar's filter is, is lit.
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let places: Vec<(Place, usize)> = self.queue.as_ref().map_or_else(
+            || vec![(Place::All, 0), (Place::Review, 0), (Place::Mine, 0)],
+            |queue| {
+                let lists = &queue.read(cx).lists;
+                Place::ALL
+                    .into_iter()
+                    .filter(|place| place.listed(lists))
+                    .map(|place| (place, place.count(lists)))
+                    .collect()
+            },
+        );
+        let here = Place::of(self.filter.read(cx).filters());
+        let theme = cx.theme();
+        let rows = places.into_iter().map(|(place, count)| {
+            let shown = here == Some(place);
+            // Its own height always, so a long list scrolls rather than squeezing its rows.
+            h_flex()
+                .id(place.command())
+                .debug_selector(move || format!("place {}", place.title()))
+                .flex_none()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(if shown {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .when(shown, |row| row.bg(theme.list_active))
+                .hover(|row| row.bg(theme.list_hover).text_color(theme.foreground))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run(place.command(), window, cx);
+                }))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_2()
+                        .child(
+                            Icon::new(place.icon())
+                                .small()
+                                .when(shown, |icon| icon.text_color(theme.primary)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(t!(place.title()).into_owned()),
+                        ),
+                )
+                .when(count > 0, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(count.to_string()),
+                    )
+                })
+        });
+        v_flex()
+            .debug_selector(|| "sidebar".into())
+            .w(rems(SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .child(
+                // Scrolls when there are more Saved Searches than fit, above the footer.
+                v_flex()
+                    .id("places")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pb_2()
+                    .gap_0p5()
+                    .children(rows)
+                    // Typecase's list has its own heading, with + to save what's shown.
+                    .child(div().pt_4())
+                    .child(self.saved.clone()),
+            )
+            .child(self.footer(cx))
     }
 
     fn footer(&self, cx: &App) -> impl IntoElement {
@@ -3259,10 +3408,54 @@ fn age(at: Timestamp) -> String {
     }
 }
 
+/// A row's menu: what a click, a double click and the keys on it do, for the mouse.
+fn row_menu(menu: PopupMenu, view: &WeakEntity<MainView>, index: usize) -> PopupMenu {
+    let item = |label: String, command: &'static str| {
+        let view = view.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.click_row(index, window, cx);
+                // The changes carry over to the row clicked, and their Command would put them away again.
+                if command != "queue.changes" || this.changes.is_none() {
+                    this.run(command, window, cx);
+                }
+            });
+        })
+    };
+    menu.item(item(t!("Open in New Tab").into_owned(), "tab.keep"))
+        .item(item(t!("Review Changes").into_owned(), "queue.changes"))
+        .separator()
+        .item(item(t!("Open in Browser").into_owned(), "queue.open"))
+}
+
+/// The queue, or the pull request with its tabs and the Agent panel: rounded, on the window's background, and outlined
+/// in the accent while it has the keys, as Corkboard's panels are.
+fn panel(active: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .min_w_0()
+        .h_full()
+        .rounded(px(10.))
+        .overflow_hidden()
+        .bg(theme.background)
+        .border_1()
+        .border_color(if active {
+            theme.ring.opacity(0.7)
+        } else {
+            theme.border
+        })
+}
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Whatever moved the selection, the tabs follow it before anything's drawn.
         self.follow_tab(None, window, cx);
+        // Saved Searches kept from the menu's dialog, or changed in the settings file, reach the sidebar's list.
+        let kept = sidebar::to_typecase(&settings::current(cx).searches);
+        if self.saved.read(cx).searches() != kept.as_slice() {
+            self.saved
+                .update(cx, |saved, cx| saved.set_searches(kept, cx));
+        }
         self.finish_reopening(window, cx);
         // Each tab remembers its pull request as last listed, to show if it leaves the lists.
         let listed: Vec<Option<Item>> = self
@@ -3448,9 +3641,18 @@ impl Render for MainView {
         let agent_width = agent.as_ref().map_or(0., |_| {
             restore::agent_width(cx).unwrap_or(AGENT_WIDTH * rem)
         });
-        let cramped = self.changes.is_some()
-            && f32::from(window.viewport_size().width) - agent_width - self.queue_width * rem
-                < CHANGES_LEAST * rem;
+        let width = f32::from(window.viewport_size().width);
+        let sidebar_room = SIDEBAR_WIDTH * rem + GUTTER;
+        let cramped_by = |taken: f32| {
+            self.changes.is_some()
+                && width - agent_width - self.queue_width * rem - taken < CHANGES_LEAST * rem
+        };
+        // The sidebar gives way first: in a narrow window, or when keeping it would squeeze the open changes.
+        let show_sidebar = !restore::sidebar_hidden(cx)
+            && !self.examples(cx)
+            && width >= SIDEBAR_LEAST * rem
+            && !cramped_by(sidebar_room);
+        let cramped = cramped_by(if show_sidebar { sidebar_room } else { 0. });
         // The middle column: the open changes, or the selected pull request, or a word on what goes there.
         // A pull request or its changes, which can stand in for the queue when it's put away; a word on what goes
         // there can't.
@@ -3461,9 +3663,6 @@ impl Render for MainView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when(!cramped, |column| {
-                        column.border_l_1().border_color(theme.border)
-                    })
                     .child(changes.clone())
                     .into_any_element(),
             ),
@@ -3475,8 +3674,6 @@ impl Render for MainView {
                     .h_full()
                     .items_center()
                     .justify_center()
-                    .border_l_1()
-                    .border_color(theme.border)
                     .text_color(theme.muted_foreground)
                     .child(t!("Select a pull request to read it here.").into_owned())
                     .into_any_element(),
@@ -3542,21 +3739,25 @@ impl Render for MainView {
                 .into_any_element(),
         };
         let has_middle = middle.is_some();
-        let border = theme.border;
-        let strip = (has_middle && !self.tabs.is_empty()).then(|| {
+        let has_agent = agent.is_some();
+        let strip = (has_middle && self.tabs.iter().any(|tab| tab.kept)).then(|| {
             div()
                 .debug_selector(|| "tabs".into())
                 .w_full()
-                .when(!cramped, |strip| strip.border_l_1().border_color(border))
                 .child(self.tab_strip(cx))
         });
+        // The panel with the keys is outlined: the queue's, unless they're in the pull request, its changes or the
+        // Agent panel.
+        // The Agent panel says nothing of its focus, so the queue is the one with the keys when they're the lists' own
+        // or the filter bar's.
+        let queue_active = !self.in_preview
+            && self.changes.is_none()
+            && (self.focus.is_focused(window) || self.filter.read(cx).is_focused(window, cx));
         let theme = cx.theme();
         // Put away with ⌘B, but only while a pull request is shown in its place: with nothing selected it stays.
         let queue_hidden = restore::queue_hidden(cx);
-        let queue_column = v_flex()
+        let queue_column = panel(queue_active, cx)
             .relative()
-            .h_full()
-            .min_w_0()
             .when_else(
                 has_middle,
                 |column| column.w(rems(self.queue_width)).flex_none(),
@@ -3608,10 +3809,11 @@ impl Render for MainView {
                 this.run(action.name, window, cx);
                 this.follow_selection(Follow::Moved, window, cx);
             }))
-            .bg(theme.background)
+            .bg(theme.sidebar)
             .text_color(theme.foreground)
-            // With the changes open, which pull request they're of, so their heading needn't say.
-            .child(TitleBar::new().child(match (&self.changes, examples) {
+            // With the changes open, which pull request they're of, so their heading needn't say. On the sidebar's
+            // colour, so the sidebar runs up into it.
+            .child(TitleBar::new().bg(theme.sidebar).border_b_0().child(match (&self.changes, examples) {
                 (Some(changes), _) => changes.read(cx).name().to_string(),
                 (None, true) => t!("Red Pen: Made-Up Pull Requests").into_owned(),
                 (None, false) => "Red Pen".to_string(),
@@ -3638,11 +3840,17 @@ impl Render for MainView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .pb(px(GUTTER))
+                    .pr(px(GUTTER))
+                    .gap(px(GUTTER))
+                    .when(!show_sidebar, |body| body.pl(px(GUTTER)))
                     // Dragging the edge between the queue and the pull request sets the queue's width.
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<ResizeQueue>, window, cx| {
+                        move |this, event: &DragMoveEvent<ResizeQueue>, window, cx| {
                             let rem = f32::from(window.rem_size());
-                            let left = f32::from(event.bounds.left());
+                            // The queue starts past the sidebar, or the gutter where it would be.
+                            let lead = if show_sidebar { sidebar_room } else { GUTTER };
+                            let left = f32::from(event.bounds.left()) + lead;
                             let width = (f32::from(event.event.position.x) - left) / rem;
                             this.queue_width = width.clamp(QUEUE_LEAST, QUEUE_MOST);
                             restore::set_queue_width(Some(this.queue_width), cx);
@@ -3650,16 +3858,16 @@ impl Render for MainView {
                         },
                     ))
                     // The sheet covers the queue, so the queue isn't drawn under it, filter and all.
+                    .when(show_sidebar, |body| body.child(self.sidebar(cx)))
                     .when(!cramped && !self.full && (!queue_hidden || !shows_pull), |body| {
                         body.child(queue_column)
                     })
                     // The tabs run across the pull request and the Agent panel beside it, which are theirs; the queue
-                    // is the window's.
-                    .child(
-                        v_flex()
+                    // is the window's. A panel of their own, unless there's nothing in it.
+                    .when(has_middle || has_agent, |body| {
+                        body.child(
+                        panel(!queue_active, cx)
                             .when_else(has_middle, |side| side.flex_1(), |side| side.flex_none())
-                            .min_w_0()
-                            .h_full()
                             .children(strip)
                             .child(
                                 h_flex()
@@ -3669,7 +3877,8 @@ impl Render for MainView {
                                     .children(middle)
                                     .when_some(agent, |body, panel| body.child(panel)),
                             ),
-                    )
+                        )
+                    })
                     .children(sheet),
             )
             .children(
@@ -3677,7 +3886,8 @@ impl Render for MainView {
                     .menu()
                     .map(|menu| which_key_for(leader::KEY, &menu, Placement::Bottom, cx)),
             )
-            .child(self.footer(cx))
+            // With the sidebar, what the footer says is at its foot.
+            .when(!show_sidebar, |main| main.child(self.footer(cx)))
             // Last, so it's over the rest, and inside `main` so the keys it doesn't use reach the lists' context.
             .children(self.tour.as_ref().map(|(tour, _)| tour.clone()));
         // The date prompt is beside the list, not in it, so the list's keys (f, s, Escape) don't reach past it.
@@ -4218,13 +4428,13 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_filter_leaves_the_open_changes_on_their_own_pull_request(cx: &mut TestAppContext) {
+    fn the_filter_leaves_a_tabs_open_changes_on_their_own_pull_request(cx: &mut TestAppContext) {
         let (view, cx) = showing_three(cx);
         cx.simulate_window_resize(
             cx.windows()[0],
             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
         );
-        cx.simulate_keystrokes("j c");
+        cx.simulate_keystrokes("j cmd-enter c");
         // Run as the menu runs it: with no diff fetched in a test, the changes' keys have nowhere drawn to start from.
         run(&view, "queue.filter", cx);
         cx.simulate_input("\"pull 2\"");
@@ -4277,13 +4487,54 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn opening_the_changes_keeps_the_tab_and_each_tab_keeps_its_own(cx: &mut TestAppContext) {
+    fn opening_the_changes_alone_opens_no_tab(cx: &mut TestAppContext) {
         let (view, cx) = showing_three(cx);
         cx.simulate_window_resize(
             cx.windows()[0],
             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
         );
         cx.simulate_keystrokes("j c");
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, false)], Some(0)));
+        assert!(
+            cx.debug_bounds("tabs").is_none(),
+            "the tab following the selection isn't drawn, so there's no strip"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_cmd_click_on_a_row_opens_it_in_a_tab_and_a_click_only_shows_it(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        let row = cx.debug_bounds("1:phin-tech/redpen#1").expect("its row");
+        cx.simulate_click(row.center(), gpui_kit::Modifiers::command());
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, true)], Some(0)));
+        assert!(
+            cx.debug_bounds("tabs").is_some(),
+            "a tab opened shows the strip"
+        );
+        let row = cx.debug_bounds("1:phin-tech/redpen#2").expect("its row");
+        cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            tabs(&view, cx),
+            (vec![(1, true), (2, false)], Some(1)),
+            "a click only shows it"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn each_tab_keeps_its_own_changes(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j cmd-enter c");
         cx.run_until_parked();
         assert_eq!(tabs(&view, cx), (vec![(1, true)], Some(0)));
         // On to #2, as the palette's `#` or a link goes, which opens a tab of its own beside #1's, its description
@@ -4336,7 +4587,7 @@ mod tests {
             cx.windows()[0],
             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
         );
-        cx.simulate_keystrokes("j c");
+        cx.simulate_keystrokes("j cmd-enter c");
         run(&view, "queue.filter", cx);
         cx.simulate_input("\"pull 2\"");
         cx.simulate_keystrokes("enter");
@@ -4408,13 +4659,13 @@ mod tests {
         let row = cx.debug_bounds("1:phin-tech/redpen#2").expect("its row");
         cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
         cx.run_until_parked();
-        assert_eq!(tabs(&view, cx), (vec![(1, true), (2, false)], Some(1)));
+        assert_eq!(tabs(&view, cx), (vec![(2, false)], Some(0)));
         view.update(cx, |view, cx| {
             let changes = view.changes.clone().expect("#2's changes");
             changes.update(cx, |_, cx| cx.emit(crate::changes::Wrote));
         });
         cx.run_until_parked();
-        assert_eq!(tabs(&view, cx), (vec![(1, true), (2, true)], Some(1)));
+        assert_eq!(tabs(&view, cx), (vec![(2, true)], Some(0)));
     }
 
     #[gpui_kit::test]

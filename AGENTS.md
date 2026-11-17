@@ -10,13 +10,16 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   (`palette.rs`, ⌘K) lists too. Tests hold every menu item and key to `COMMANDS`, and every Command to having a case in
   a `run` and a place in a menu or a key. The palette is Typecase's (`typecase::palette`); in the main window `#`
   lists its pull requests too, from `MainView::palette_pulls`.
-- `view.rs`: the main window, in three columns: the queue (the filter and the lists, its width kept as `queue_width` in
+- `view.rs`: the main window: a sidebar of Places and Saved Searches (`sidebar.rs`; ⌥⌘S, `sidebar_hidden` in
+  `state.toml`, giving way in a narrow window or to the open changes), then three columns as rounded panels on the
+  sidebar's colour, as Corkboard has them: the queue (the filter and the lists, its width kept as `queue_width` in
   `state.toml`), the selected pull request's description or, with `c`, its changes, and the Agent panel. Clicking
   another row with the changes open shows that one's changes; a note being written keeps its tab. A window too
   narrow for all three (`CHANGES_LEAST`) has the open changes take the queue's place until Escape. The pull request
   and the Agent panel are under a strip of Tabs (`Tab`), each with its own description or changes, scroll and panel;
   the active one's are in `MainView`'s own fields, the rest `Parked`. One tab isn't kept and follows the selection
-  (`follow_tab`); opening its changes, writing in them, asking the agent or `tab.keep` keeps it. Kept tabs are in
+  (`follow_tab`), and isn't drawn: the strip shows only tabs opened on purpose, with a double click, ⌘-click, ⌘Return,
+  the row's menu (`row_menu`) or `tab.keep`. Writing a note in its changes keeps it too, so nothing's lost. Kept tabs are in
   `state.toml` (`OpenTab`). Escape and `q` step back (`view.back`) and do nothing with nothing open; ⌘H hides.
 - `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in `~/.config/redpen`, beside
   the database (`data.sqlite`). The window is Typecase's `SettingsFrame`: a sidebar of `Section`s and a search box,
@@ -33,7 +36,7 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `about.rs`: About, and Keys (⌘/), which lists every key by its menu. `logging.rs`: `tracing`, to stderr and
   `~/Library/Logs/tech.phin.redpen/`; `crash.rs` writes a report there on a panic and says so at the next launch.
 - `opened.rs`: `redpen:` links. Each target is something a web page may ask for, since one can.
-  `theme.rs` and `assets/theme.json`: the look, which follows the appearance and text size set there.
+  `theme.rs`, over Typecase's shared themes: the look, which follows the appearance and text size set there.
 - `welcome.rs`: Welcome, shown once at a first launch with no Accounts (`welcomed` in `state.toml`) and from the Help
   menu. The window, stepper and key list are Typecase's `welcome`; the steps' words are here. Its examples are
   `view::open_examples`: a window over `queue::examples`, made-up pull requests with a database of their own in memory,
@@ -183,7 +186,7 @@ foreground.
   shows more.
 - Unsafe code is denied in the workspace (`Cargo.toml`'s lints); a module that needs the Objective-C runtime says so
   with `#![expect(unsafe_code, reason = …)]`, as `update.rs` does, and each block with a `// SAFETY:` comment.
-- Colours live in `crates/app/assets/theme.json`. Views take them from `cx.theme()`, and text sizes from the theme or
+- Colours are Typecase's shared themes. Views take them from `cx.theme()`, and text sizes from the theme or
   rems, so the text size in Settings reaches them; a fixed width that holds text should grow with it too.
 - A window of a new kind hands the Commands it doesn't run to `commands::run`, as Settings does, or the menus do
   nothing while it has focus.

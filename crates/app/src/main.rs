@@ -28,6 +28,7 @@ mod screenshot;
 mod searches;
 mod settings;
 mod shortcuts;
+mod sidebar;
 mod specialists;
 mod theme;
 mod update;

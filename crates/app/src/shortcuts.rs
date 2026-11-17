@@ -80,6 +80,7 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     // The columns at either side, as a code editor's sidebars: ⌘B the queue, ⌥⌘B the Agent panel.
     ("primary-alt-b", "agent.toggle", None),
     ("primary-b", "queue.toggle", None),
+    ("primary-alt-s", "view.sidebar", None),
     ("primary-.", "agent.stop", None),
     // The kit's Input takes Escape for itself, so leaving the panel's needs a binding on it.
     ("escape", "agent.leave", Some("AgentPanel > Input")),
@@ -97,6 +98,7 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("shift-g", "queue.bottom", Some(LIST)),
     ("o", "queue.open", Some(LIST)),
     ("enter", "queue.preview", Some(LIST)),
+    ("primary-enter", "tab.keep", Some(LIST)),
     ("g o", "queue.open", Some(LIST)),
     ("g r", "queue.repo", Some(LIST)),
     ("y", "queue.copy", Some(LIST)),

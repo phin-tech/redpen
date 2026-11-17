@@ -29,6 +29,9 @@ pub struct State {
     /// The queue's column was put away (⌘B), leaving the window to the pull request and the Agent panel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queue_hidden: bool,
+    /// The sidebar of places was put away (⌥⌘S), leaving the window to the queue and the pull request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_hidden: bool,
     /// The changes' file list was put away, leaving the diff the whole width.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_hidden: bool,
@@ -159,6 +162,7 @@ mod tests {
             queue_width: Some(24.0),
             files_width: Some(14.0),
             queue_hidden: true,
+            sidebar_hidden: true,
             files_hidden: true,
             settings_section: Some("accounts".to_string()),
             tabs: vec![

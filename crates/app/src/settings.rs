@@ -307,6 +307,12 @@ pub fn remove_search(index: usize, window: &mut Window, cx: &mut App) {
     menus_again(cx);
 }
 
+/// Keeps `searches` as every Saved Search, in order, as the sidebar has them after one's renamed, moved or removed.
+pub fn set_searches(searches: Vec<redpen_core::SavedSearch>, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.searches = searches);
+    menus_again(cx);
+}
+
 /// The menus name each Saved Search, so they're built again when one changes.
 fn menus_again(cx: &mut App) {
     cx.set_menus(crate::menus::menus(&current(cx)));
