@@ -31,6 +31,7 @@ mod shortcuts;
 mod specialists;
 mod theme;
 mod update;
+mod validate;
 mod view;
 mod welcome;
 mod when;
@@ -79,6 +80,7 @@ fn main() {
         queue::init(cx);
         apps::init(cx);
         specialists::init(cx);
+        validate::init(cx);
         cx.bind_keys(shortcuts::bindings());
         // The element inspector (⌥⌘I), in `just inspect` builds only.
         #[cfg(feature = "devtools")]

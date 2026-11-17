@@ -408,6 +408,58 @@ fn waiting(
     Ok(items)
 }
 
+/// How long a validator is given, and how many tool calls it makes, to check one comment.
+const VALIDATE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const VALIDATE_TOOL_CALLS: usize = 30;
+
+/// Asks `agent` whether `claim`, a comment on `item`'s diff, is right, and gives its answer. It works in a copy of the
+/// data, so whatever it writes there is thrown away; the answer is the app's to keep. What it said is added to the pull
+/// request's conversation too, so the Agent panel has it.
+pub fn validate(
+    database: &Database,
+    reviewer: &Reviewer,
+    item: &Item,
+    claim: &redpen_core::validate::Claim,
+    agent: (AgentKind, Chosen),
+) -> Result<String, String> {
+    // Each its own copy, since several comments may be validated at once.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("validator-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let sandbox = Sandbox::make(database, &reviewer.folder.join("sandboxes"), &name)?;
+    let by = redpen_core::validate::by(agent.0, &agent.1);
+    let seat = Seat {
+        role: Some("validator".to_string()),
+        message: Some(redpen_core::validate::RULES.to_string()),
+        context: Some(redpen_core::validate::context(claim)),
+        sandbox: Some(sandbox),
+        agent: Some(agent),
+        ..Seat::default()
+    };
+    let prompt = prompts::find("ask.review", &[]).ok_or("Red Pen's review prompt is missing")?;
+    let own = seat.sandbox.as_ref().ok_or("no copy of the data")?.open()?;
+    let answer = ask(
+        &own,
+        reviewer,
+        item,
+        &prompt,
+        VALIDATE_TIMEOUT,
+        VALIDATE_TOOL_CALLS,
+        &seat,
+    );
+    if let Some(folder) = &reviewer.conversations {
+        let topic = format!("{}#{}", item.pull.repo, item.pull.number);
+        let file = transcript::file(folder, Some(&topic));
+        let asked = Entry::You(format!("Validate the comment on {} with {by}.", claim.at));
+        let answered = match &answer {
+            Ok(said) => Entry::Agent(said.clone()),
+            Err(why) => Entry::Failed(why.clone()),
+        };
+        // The verdict is kept on the diff whatever happens here; the conversation only has it as well.
+        let _ = transcript::append(&file, &[asked, answered]);
+    }
+    answer
+}
+
 /// Asks the agent `prompt` about `item`, as the Agent panel would, with the pull request's Repository Copy to read.
 fn ask(
     database: &Database,

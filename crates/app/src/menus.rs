@@ -159,6 +159,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Reply to the Note"), "changes.reply"),
                 run(t!("Edit the Note"), "changes.edit-note"),
                 run(t!("Resolve the Note or Open It Again"), "changes.resolve"),
+                run(t!("Validate the Comment…"), "changes.validate"),
                 run(t!("Delete the Note"), "changes.delete-note"),
                 run(t!("Promote the Note to Your Review"), "changes.promote"),
                 run(t!("Write Your Review…"), "changes.review"),

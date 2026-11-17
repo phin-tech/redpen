@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 mod findings;
 mod review;
-pub use review::{Reviewer, review_command, track_command};
+pub use review::{Reviewer, review_command, track_command, validate};
 
 /// What names the changes notes are on.
 const PULL_OR_FOLDER: &str = "owner/name#number, or its address; or a folder in a clone, such as `.`, for its Local \

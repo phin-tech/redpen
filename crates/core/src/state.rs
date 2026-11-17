@@ -41,6 +41,17 @@ pub struct State {
     /// Which of `tabs` was showing, by its place among them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tab: Option<usize>,
+    /// The agent, model and effort last chosen to validate a comment with, offered first the next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validator: Option<Validator>,
+}
+
+/// An agent chosen to validate comments: which, and its model and effort.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Validator {
+    pub agent: typecase_agent::AgentKind,
+    #[serde(default, flatten)]
+    pub chosen: typecase_agent::Chosen,
 }
 
 /// A tab kept open in the main window.
@@ -119,7 +130,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, OpenTab, Screen, State};
+    use super::{Frame, OpenTab, Screen, State, Validator};
 
     const LAPTOP: Screen = Screen {
         x: 0.0,
@@ -160,6 +171,13 @@ mod tests {
                 },
             ],
             active_tab: Some(1),
+            validator: Some(Validator {
+                agent: typecase_agent::AgentKind::Pi,
+                chosen: typecase_agent::Chosen::new(
+                    Some("openai/gpt-5".into()),
+                    Some("high".into()),
+                ),
+            }),
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 
-use redpen_core::{Frame, OpenTab, Screen, State};
+use redpen_core::{Frame, OpenTab, Screen, State, Validator};
 
 use crate::settings;
 
@@ -201,5 +201,18 @@ pub fn remember(window: &Window, cx: &mut App) {
             height: bounds.size.height.into(),
             maximized,
         });
+    }
+}
+
+/// The agent last chosen to validate a comment with, if one has been.
+pub fn validator(cx: &App) -> Option<Validator> {
+    cx.try_global::<Remembered>()
+        .and_then(|remembered| remembered.state.validator.clone())
+}
+
+/// Remembers the agent chosen to validate with, to offer first the next time.
+pub fn set_validator(validator: Validator, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.validator = Some(validator);
     }
 }

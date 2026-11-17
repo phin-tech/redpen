@@ -33,6 +33,7 @@ use redpen_core::notes::{
 };
 use redpen_core::rounds;
 use redpen_core::tours::{self, Tour};
+use redpen_core::validate::Claim;
 use redpen_core::{Cards, Comment, CommentKind, NoteFont, NoteSize, Pull, Verdict};
 use rust_i18n::t;
 
@@ -2208,6 +2209,14 @@ impl ChangesView {
         self.go_to(index, &path, lines, cx);
     }
 
+    /// Makes the note or review comment `id` the current one, and validates it, as `⇧V` does there.
+    fn validate_mark(&mut self, id: ElementId, window: &mut Window, cx: &mut Context<Self>) {
+        self.current = Some(id);
+        cx.notify();
+        let name = "changes.validate";
+        window.dispatch_action(Box::new(crate::shortcuts::RunAction { name }), cx);
+    }
+
     /// The current note or review comment, if it's still shown.
     fn current_mark(&self, cx: &App) -> Option<Mark> {
         let current = self.current.as_ref()?;
@@ -2237,6 +2246,77 @@ impl ChangesView {
     pub fn resolve_current(&mut self, cx: &mut Context<Self>) {
         if let Some(Mark::Note(shown)) = self.current_mark(cx) {
             self.resolve(shown.root.id, shown.root.resolved.is_none(), cx);
+        }
+    }
+
+    /// The current note or review comment as a validator is given it, and the note its verdict is kept as, with no
+    /// words yet: a reply to a note, or a note of yours on a review comment's lines, which, like any, stays in Red Pen
+    /// unless it's promoted. None for Local Changes, whose agent is the one writing them, or a House note.
+    pub fn claim(&self, cx: &App) -> Option<(Claim, NewNote)> {
+        self.subject.pull()?;
+        let at = |path: &str, lines: Option<Lines>| match lines {
+            Some(lines) if lines.start == lines.end => format!("{path}:{}", lines.start),
+            Some(lines) => format!("{path}:{}-{}", lines.start, lines.end),
+            None => path.to_string(),
+        };
+        let mut verdict = NewNote {
+            repo: self.subject.repo().to_string(),
+            pull: Some(self.subject.key()),
+            head: self.subject.head().to_string(),
+            path: String::new(),
+            lines: None,
+            code: String::new(),
+            ink: Ink::Note,
+            body: String::new(),
+            by: String::new(),
+            reply_to: None,
+            suggestion: None,
+            answers: None,
+        };
+        match self.current_mark(cx)? {
+            Mark::Note(shown) => {
+                let root = &shown.root;
+                let said = std::iter::once(root)
+                    .chain(&shown.replies)
+                    .map(|note| (note.by.clone(), note.body.clone()))
+                    .collect();
+                verdict.reply_to = Some(root.id);
+                Some((
+                    Claim {
+                        at: at(&root.path, shown.at.or(root.lines)),
+                        code: root.code.clone(),
+                        said,
+                    },
+                    verdict,
+                ))
+            }
+            Mark::Comments(commented) => {
+                let code = match (&self.diff, commented.lines) {
+                    (Some(diff), Some(lines)) => code_at(
+                        &lines_of(diff, &commented.path, lines.side),
+                        lines.start,
+                        lines.end,
+                    ),
+                    _ => String::new(),
+                };
+                let said = commented
+                    .comments
+                    .iter()
+                    .map(|comment| (comment.author.clone(), comment.body.clone()))
+                    .collect();
+                verdict.path = commented.path.clone();
+                verdict.lines = commented.lines;
+                verdict.code = code.clone();
+                Some((
+                    Claim {
+                        at: at(&commented.path, commented.lines),
+                        code,
+                        said,
+                    },
+                    verdict,
+                ))
+            }
+            Mark::House(..) => None,
         }
     }
 
@@ -3284,8 +3364,14 @@ fn thread(
             detail,
             key,
         };
-    let (reply, resolve, delete, edit, promote) =
-        (view.clone(), view.clone(), view.clone(), view.clone(), view);
+    let (reply, resolve, delete, edit, validate) = (
+        view.clone(),
+        view.clone(),
+        view.clone(),
+        view.clone(),
+        view.clone(),
+    );
+    let promote = view;
     let editing = editable(root);
     let promotable = root.ink != Ink::House && root.posted.is_none();
     let promoted = root.promoted;
@@ -3458,6 +3544,24 @@ fn thread(
                             .update(cx, |this, cx| this.compose(Target::Reply(id), window, cx));
                     },
                 ))
+                .when(forge, |head| {
+                    head.child(
+                        button(
+                            "note-validate",
+                            t!("Validate").into_owned(),
+                            (
+                                t!("Asks an agent you choose whether this note is right. Its verdict goes under it.")
+                                    .into_owned(),
+                                Some("shift-v"),
+                            ),
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = validate.update(cx, |this, cx| {
+                                this.validate_mark(note_id(id), window, cx)
+                            });
+                        }),
+                    )
+                })
                 .child(
                     button(
                         "note-resolve",
@@ -3593,6 +3697,28 @@ fn forge_thread(
     let key = SharedString::from(format!("{id}"));
     margin_note(color, current, card, cx)
         .children(said.comments.iter().enumerate().map(|(index, comment)| {
+            let validate = (index == 0).then(|| {
+                let (view, id) = (view.clone(), id.clone());
+                Hinted {
+                    button: Button::new(SharedString::from(format!("validate {key}")))
+                        .outline()
+                        .xsmall()
+                        .not_italic()
+                        .label(t!("Validate").into_owned())
+                        .on_click(move |_, window, cx| {
+                            let id = id.clone();
+                            let _ = view.update(cx, |this, cx| this.validate_mark(id, window, cx));
+                        }),
+                    id: ElementId::from(SharedString::from(format!("validate-hint {key}"))),
+                    title: t!("Validate").into_owned(),
+                    detail: t!(
+                        "Asks an agent you choose whether this comment is right. Its verdict is a note of yours, \
+                         posted only if you promote it."
+                    )
+                    .into_owned(),
+                    key: Some("shift-v"),
+                }
+            });
             let answer = (index == 0).then(|| {
                 let (view, marks, id) = (view.clone(), marks.clone(), id.clone());
                 Hinted {
@@ -3638,6 +3764,7 @@ fn forge_thread(
                             )
                         })
                         .child(div().flex_1())
+                        .children(validate)
                         .children(answer),
                 )
                 .child(note_body(

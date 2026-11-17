@@ -77,6 +77,7 @@ pub const COMMANDS: &[&str] = &[
     "changes.tour",
     "changes.tour-back",
     "changes.tour-end",
+    "changes.validate",
     "file.close",
     "file.new",
     "guide.agent",

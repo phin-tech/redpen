@@ -92,6 +92,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   or changed, and yours added, by `[specialists]` and `[[specialist]]` in the settings file, with each one's agent and
   model and how many run at once. `plan` checks them, since they're read leniently so a mistake can't stop the
   settings file being read; Settings › Agent lists them, or what's wrong.
+- `validate.rs`: Validate the Comment… (`changes.validate`, `⇧V`, and a button on each note and review comment), for a
+  pull request's changes. A dialog chooses the agent, model and effort (what `typecase_agent::offered` says it has;
+  the last choice is `validator` in `state.toml`), and `redpen_mcp::validate` asks it, in a copy of the data, whether
+  the comment is right (`redpen_core::validate`: Confirmed, Doubtful or Wrong). Its verdict is a note under the
+  comment, which stays in Red Pen unless promoted, and is added to the pull request's conversation. Not for made-up
+  pull requests (`Queue::made_up`), whose data the agent can't read.
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.

@@ -1,0 +1,15 @@
+---
+source: crates/core/src/validate.rs
+expression: context(&claim)
+---
+The comment, on src/pool.rs:11-12:
+```
+let a = 1;
+let b = 2;
+```
+
+claude said:
+> This races.
+> Twice.
+you said:
+> Does it?

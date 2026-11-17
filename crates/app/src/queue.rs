@@ -256,7 +256,7 @@ impl Queue {
     }
 
     /// Whether the pull requests are made up, as the examples' and the captures' are.
-    fn made_up(&self) -> bool {
+    pub fn made_up(&self) -> bool {
         self.is_examples() || showing_sample()
     }
 

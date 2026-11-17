@@ -1847,6 +1847,38 @@ impl MainView {
         self.select(at, cx);
     }
 
+    /// Asks which agent to validate the note or review comment moved to last with, and starts it.
+    fn validate_current(
+        &mut self,
+        changes: &Entity<ChangesView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Made-up pull requests, the examples' or a sample's, aren't in the data the agent reads.
+        if self
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.read(cx).made_up())
+        {
+            return self.say(
+                t!("Comments are validated in your own window, not the examples'.").into_owned(),
+                cx,
+            );
+        }
+        let Some(item) = self.active_item(cx) else {
+            return;
+        };
+        let Some((claim, verdict)) = changes.read(cx).claim(cx) else {
+            return self.say(
+                t!("Move to a note or a review comment first, with ] or [, to validate it.")
+                    .into_owned(),
+                cx,
+            );
+        };
+        self.keep_active(cx);
+        crate::validate::ask(item, claim, verdict, cx.entity().downgrade(), window, cx);
+    }
+
     /// Does what a menu item or a shortcut named: the Commands that are this view's own, then the rest.
     fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // With the changes open, the list's keys move through them, and Escape (or q) closes them.
@@ -1888,6 +1920,7 @@ impl MainView {
                 "changes.reply" => {
                     return changes.update(cx, |changes, cx| changes.reply_current(window, cx));
                 }
+                "changes.validate" => return self.validate_current(&changes, window, cx),
                 "changes.edit-note" => {
                     return changes.update(cx, |changes, cx| changes.edit_current(window, cx));
                 }
@@ -2018,6 +2051,7 @@ impl MainView {
             | "changes.next-note"
             | "changes.previous-note"
             | "changes.reply"
+            | "changes.validate"
             | "changes.resolve"
             | "changes.delete-note"
             | "changes.promote"
