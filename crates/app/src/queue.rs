@@ -42,6 +42,8 @@ pub struct Queue {
     conversations: HashMap<String, (Timestamp, Talk)>,
     /// What each pull request changes, by `Pull::key`, as of its head commit then.
     patches: HashMap<String, (String, Patch)>,
+    /// Each pull request's checks, by `Pull::key`.
+    checks: HashMap<String, CheckList>,
     /// The House note files in each pull request's repository, by `Pull::key`, as of its head commit then; none while
     /// they're asked for.
     house: HashMap<String, (String, Option<Vec<HouseNote>>)>,
@@ -68,6 +70,15 @@ pub enum Patch {
     Loading,
     Loaded(Arc<str>),
     Failed(String),
+}
+
+/// Each check on a pull request's head commit, as last asked. Asked again whenever they're shown, since a check
+/// finishes without a new commit; what was had stays on screen meanwhile.
+#[derive(Clone, Default)]
+pub struct CheckList {
+    pub head: String,
+    pub got: Option<Result<Vec<redpen_forges::Check>, String>>,
+    pub asking: bool,
 }
 
 /// A pull request's conversation, as far as it's been fetched.
@@ -106,6 +117,7 @@ pub fn init(cx: &mut App) {
         examples_excluded: vec![],
         conversations: HashMap::new(),
         patches: HashMap::new(),
+        checks: HashMap::new(),
         house: HashMap::new(),
         watch: Watch::default(),
         examples: None,
@@ -182,6 +194,7 @@ pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
         examples_excluded: vec![],
         conversations: HashMap::new(),
         patches: HashMap::new(),
+        checks: HashMap::new(),
         house: HashMap::new(),
         watch: Watch::default(),
         examples: Some(database),
@@ -278,6 +291,18 @@ impl Queue {
     /// The notes kept under `key`, a pull request's or Local Changes', and `repo`'s House notes.
     pub fn notes_on(&self, key: &str, repo: &str, cx: &App) -> Vec<Note> {
         self.data(cx, "no notes", |database| database.notes(key, repo))
+    }
+
+    /// The files of the changes `key` names marked Viewed, by path, with the fingerprint of their changes then.
+    pub fn viewed(&self, key: &str, cx: &App) -> HashMap<String, String> {
+        self.data(cx, "no files viewed", |database| database.viewed(key))
+    }
+
+    /// Marks `path` in the changes `key` names Viewed with its changes as `fingerprint` says, or, with None, not.
+    pub fn set_viewed(&self, key: &str, path: &str, fingerprint: Option<&str>, cx: &App) {
+        self.data(cx, "file not marked viewed", |database| {
+            database.set_viewed(key, path, fingerprint)
+        })
     }
 
     /// The tour an agent made of the changes `key` names, a pull request's or Local Changes', if there is one made on
@@ -953,6 +978,73 @@ impl Queue {
         .detach();
     }
 
+    /// `pull`'s checks as last asked at its head commit, if they have been.
+    pub fn checks(&self, pull: &Pull) -> Option<&CheckList> {
+        self.checks
+            .get(&pull.key())
+            .filter(|list| list.head == pull.head)
+    }
+
+    /// Asks the Forge for each check on `pull`'s head commit, unless it's being asked already. The made-up pull
+    /// requests have made-up checks, matching what their rows say.
+    pub fn want_checks(&mut self, pull: &Pull, cx: &mut Context<Self>) {
+        let key = pull.key();
+        if self.checks(pull).is_some_and(|list| list.asking) {
+            return;
+        }
+        if self.made_up() {
+            let list = CheckList {
+                head: pull.head.clone(),
+                got: Some(Ok(sample::checks(pull))),
+                asking: false,
+            };
+            self.checks.insert(key, list);
+            cx.notify();
+            return;
+        }
+        let account = self
+            .accounts
+            .iter()
+            .find(|account| account.id == pull.account)
+            .cloned();
+        let had = self.checks(pull).and_then(|list| list.got.clone());
+        let Some(account) = account else {
+            let list = CheckList {
+                head: pull.head.clone(),
+                got: Some(Err(t!("Its account isn't set up in Red Pen.").into_owned())),
+                asking: false,
+            };
+            self.checks.insert(key, list);
+            cx.notify();
+            return;
+        };
+        let head = pull.head.clone();
+        self.checks.insert(
+            key.clone(),
+            CheckList {
+                head: head.clone(),
+                got: had,
+                asking: true,
+            },
+        );
+        cx.notify();
+        let pull = pull.clone();
+        let task = cx.background_spawn(async move { redpen_forges::checks(&account, &pull) });
+        cx.spawn(async move |this, cx| {
+            let got = task.await.map_err(|error| format!("{error:#}"));
+            let _ = this.update(cx, |queue, cx| {
+                let list = CheckList {
+                    head,
+                    got: Some(got),
+                    asking: false,
+                };
+                queue.checks.insert(key, list);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Asks for what's been said on `pull`, unless it's been asked for already.
     pub fn want_talk(&mut self, pull: &Pull, cx: &mut Context<Self>) {
         if self.talk(pull).is_some() {
@@ -1091,6 +1183,35 @@ mod sample {
         rate.checks = Checks::Passing;
         rate.head = "a".to_string();
         vec![retry, rate]
+    }
+
+    /// Made-up checks that come to what `pull`'s row says: a build, its tests and a lint, the tests failing or
+    /// still running when the row says so.
+    pub fn checks(pull: &Pull) -> Vec<redpen_forges::Check> {
+        let check = |name: &str, state: Checks, said: &str, output: &str| redpen_forges::Check {
+            name: name.to_string(),
+            state,
+            said: said.to_string(),
+            url: Some(format!("https://github.com/{}/actions", pull.repo)),
+            output: output.to_string(),
+            job: None,
+        };
+        let tests = match pull.checks {
+            Checks::None => return vec![],
+            Checks::Failing => check(
+                "test",
+                Checks::Failing,
+                "failure",
+                "2 tests failed: pool::tests::drops_wait_for_tasks, pool::tests::retries_stop",
+            ),
+            Checks::Pending => check("test", Checks::Pending, "in_progress", ""),
+            Checks::Passing => check("test", Checks::Passing, "success", "212 passed"),
+        };
+        vec![
+            tests,
+            check("build", Checks::Passing, "success", ""),
+            check("clippy", Checks::Passing, "success", "No warnings"),
+        ]
     }
 
     /// A made-up diff: a change to some Rust, its manifest, and a new page of documentation that names the pull

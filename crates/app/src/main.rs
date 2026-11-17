@@ -5,6 +5,7 @@ mod agent;
 mod apps;
 mod changes;
 mod cli;
+mod clones;
 mod commands;
 mod copies;
 mod crash;

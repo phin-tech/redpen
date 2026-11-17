@@ -283,6 +283,10 @@ pub fn set_agent(kind: redpen_core::AgentKind, window: &mut Window, cx: &mut App
     change(window, cx, |settings| settings.agent = kind);
 }
 
+pub fn set_agent_floating(on: bool, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.agent_floating = on);
+}
+
 pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.appearance = appearance);
 }
@@ -488,6 +492,8 @@ pub struct SettingsView {
     hotkey_said: Option<String>,
     /// A repository to exclude for good, as typed.
     exclude: Entity<InputState>,
+    /// The folders your clones are in, as typed: commas between them.
+    clones: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
     orgs: std::collections::HashMap<i64, Entity<InputState>>,
     /// Whether Red Pen opens at login, and whether macOS wants that allowed first. Asking macOS is a call to a system
@@ -537,6 +543,11 @@ impl SettingsView {
         let exclude = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
         });
+        let clones = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(redpen_core::clones::USUAL.join(", "))
+                .default_value(current(cx).clones.join(", "))
+        });
         let mut inputs = vec![
             cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -548,6 +559,24 @@ impl SettingsView {
                     this.follow(window, cx);
                 }
             }),
+            // Kept as it's left, or with Return.
+            cx.subscribe_in(
+                &clones,
+                window,
+                |_, state, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        return;
+                    }
+                    let folders: Vec<String> = state
+                        .read(cx)
+                        .value()
+                        .split(',')
+                        .map(|folder| folder.trim().to_string())
+                        .filter(|folder| !folder.is_empty())
+                        .collect();
+                    change(window, cx, |settings| settings.clones = folders);
+                },
+            ),
             cx.subscribe_in(
                 &exclude,
                 window,
@@ -629,6 +658,7 @@ impl SettingsView {
             hotkey_said: None,
             orgs: std::collections::HashMap::new(),
             exclude,
+            clones,
             agent_settings,
             agent_told: None,
             _inputs: inputs,
@@ -1861,6 +1891,24 @@ fn page(
             ),
         Section::Reviewing => page
             .group(
+                SettingGroup::new()
+                    .title(t!("Whole Files").into_owned())
+                    .description(
+                        t!(
+                            "A pull request's changes show the whole of each file, to see more around a change, when a \
+                             clone of yours under these folders has its head commit. Nothing is fetched. Commas between \
+                             them; none for the usual places."
+                        )
+                        .into_owned(),
+                    )
+                    .item(
+                        SettingItem::render(draw(view, s, |this, _, _| {
+                            Input::new(&this.clones).small().h(rems(1.75))
+                        }))
+                        .keywords(["clone", "clones", "folders", "whole files", "context", "repository"]),
+                    ),
+            )
+            .group(
             SettingGroup::new()
                 .title(t!("On a Diff").into_owned())
                 .item(
@@ -2050,6 +2098,31 @@ fn page(
                 AgentSettings::items(agent, cx)
                     .into_iter()
                     .fold(SettingGroup::new(), SettingGroup::item),
+            )
+            .group(
+                SettingGroup::new().title(t!("Panel").into_owned()).item(
+                    item(
+                        t!("The Agent panel"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let options = [
+                                    t!("Beside the pull request").into_owned(),
+                                    t!("Floating over it").into_owned(),
+                                ];
+                                let chosen = Some(usize::from(current(cx).agent_floating));
+                                Choice::new("agent-place", options, chosen)
+                                    .on_choose(|ix, window, cx| set_agent_floating(ix == 1, window, cx))
+                            })),
+                            |now, default| now.agent_floating != default.agent_floating,
+                            |window, cx| set_agent_floating(Settings::default().agent_floating, window, cx),
+                        ),
+                    )
+                    .description(
+                        t!("Floating, it leaves the diff the window's width and covers its right side while it's open.")
+                            .into_owned(),
+                    )
+                    .keywords(["agent", "panel", "float", "floating", "dock", "docked", "beside", "overlay"]),
+                ),
             )
             .group(
                 SettingGroup::new().title(t!("Prompts").into_owned()).item(

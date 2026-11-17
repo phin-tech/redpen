@@ -1,0 +1,13 @@
+---
+source: crates/core/src/diffs.rs
+expression: ignore_whitespace(patch)
+---
+diff --git a/a.rs b/a.rs
+--- a/a.rs
++++ b/a.rs
+@@ -1,4 +1,4 @@
+ fn a() {
+     let x = 1;
+-  let y = 2;
++    let y = 3;
+ }

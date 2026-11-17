@@ -35,6 +35,9 @@ pub struct State {
     /// The changes' file list was put away, leaving the diff the whole width.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_hidden: bool,
+    /// The changes leave out what only changes whitespace, as `git diff -w` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whitespace_hidden: bool,
     /// The section of Settings shown last, by its key, which Settings opens on again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_section: Option<String>,
@@ -164,6 +167,7 @@ mod tests {
             queue_hidden: true,
             sidebar_hidden: true,
             files_hidden: true,
+            whitespace_hidden: true,
             settings_section: Some("accounts".to_string()),
             tabs: vec![
                 OpenTab::Pull {

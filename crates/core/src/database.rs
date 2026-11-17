@@ -158,6 +158,14 @@ const MIGRATIONS: &[&str] = &[
     // 19: how many times a note's words have been changed since it was written, so an agent's note you've reworded
     // says so, and every change moves `notes_changed`.
     "ALTER TABLE notes ADD COLUMN edits INTEGER NOT NULL DEFAULT 0;",
+    // 20: files of a pull request's or Local Changes' diff (by their key) marked Viewed, each with the fingerprint of
+    // its part of the diff then (`diffs::fingerprint`), so a file whose changes change is no longer Viewed.
+    "CREATE TABLE viewed (
+        subject TEXT NOT NULL,
+        path TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        PRIMARY KEY (subject, path)
+    );",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -663,6 +671,36 @@ impl Database {
         Ok(())
     }
 
+    /// The files of `subject`'s diff marked Viewed, by path, each with the fingerprint of its changes then.
+    pub fn viewed(&self, subject: &str) -> Result<HashMap<String, String>, DatabaseError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT path, fingerprint FROM viewed WHERE subject = ?1")?;
+        let rows = statement.query_map(params![subject], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Marks `path` in `subject`'s diff Viewed with its changes as `fingerprint` names them, or, with None, not.
+    pub fn set_viewed(
+        &self,
+        subject: &str,
+        path: &str,
+        fingerprint: Option<&str>,
+    ) -> Result<(), DatabaseError> {
+        match fingerprint {
+            Some(fingerprint) => self.connection.execute(
+                "INSERT INTO viewed (subject, path, fingerprint) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (subject, path) DO UPDATE SET fingerprint = ?3",
+                params![subject, path, fingerprint],
+            )?,
+            None => self.connection.execute(
+                "DELETE FROM viewed WHERE subject = ?1 AND path = ?2",
+                params![subject, path],
+            )?,
+        };
+        Ok(())
+    }
+
     /// How many open Findings each pull request has, by `Pull::key`: notes in red ink not yet resolved, not replies.
     pub fn open_findings(&self) -> Result<HashMap<String, usize>, DatabaseError> {
         let mut statement = self.connection.prepare(
@@ -994,6 +1032,27 @@ mod tests {
     use crate::notes::{Ink, Lines, NewNote, Side};
     use crate::{Forge, Hold, TokenSource};
     use jiff::Timestamp;
+
+    #[test]
+    fn a_file_marked_viewed_is_kept_with_its_fingerprint_until_unmarked() {
+        let database = Database::in_memory().unwrap();
+        database
+            .set_viewed("1:acme/api#1", "src/a.rs", Some("aaa"))
+            .unwrap();
+        database
+            .set_viewed("1:acme/api#1", "src/a.rs", Some("bbb"))
+            .unwrap();
+        database
+            .set_viewed("1:acme/api#2", "src/a.rs", Some("ccc"))
+            .unwrap();
+        let viewed = database.viewed("1:acme/api#1").unwrap();
+        assert_eq!(viewed.get("src/a.rs").map(String::as_str), Some("bbb"));
+        assert_eq!(viewed.len(), 1);
+        database
+            .set_viewed("1:acme/api#1", "src/a.rs", None)
+            .unwrap();
+        assert!(database.viewed("1:acme/api#1").unwrap().is_empty());
+    }
 
     #[test]
     fn a_prompt_answered_is_kept_by_pull_request_and_prompt_at_the_latest_head() {

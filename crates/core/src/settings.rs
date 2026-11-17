@@ -208,6 +208,13 @@ pub struct Settings {
     pub note_in_ink: bool,
     /// The coding agent of your own that the Agent panel talks to.
     pub agent: AgentKind,
+    /// The Agent panel floats over the right of the pull request, leaving the diff its width, rather than taking a
+    /// column of the window beside it.
+    pub agent_floating: bool,
+    /// The folders your clones are in, to read a pull request's whole files from when one has its head commit, as
+    /// `clones::folders` reads them; none for the usual ones (`clones::USUAL`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clones: Vec<String>,
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
     /// are still fetched and kept, so including one again shows them at once.
     pub excluded: Vec<Excluded>,
@@ -302,6 +309,8 @@ impl Default for Settings {
             note_size: NoteSize::default(),
             note_in_ink: false,
             agent: AgentKind::default(),
+            agent_floating: false,
+            clones: vec![],
             excluded: vec![],
             acp: None,
             chosen: BTreeMap::new(),
@@ -576,6 +585,8 @@ mod tests {
             note_size: NoteSize::Larger,
             note_in_ink: true,
             agent: AgentKind::Acp,
+            agent_floating: true,
+            clones: vec!["~/src".to_string()],
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
                 until: Some("2026-12-01T09:00:00Z".parse().unwrap()),
@@ -626,6 +637,8 @@ mod tests {
             note_size: NoteSize::Same,
             note_in_ink: false,
             agent: AgentKind::Claude,
+            agent_floating: false,
+            clones: vec![],
             excluded: vec![],
             acp: None,
             chosen: BTreeMap::new(),
@@ -657,6 +670,7 @@ mod tests {
         note_size = "same"
         note_in_ink = false
         agent = "claude"
+        agent_floating = false
         excluded = []
 
         [[searches]]

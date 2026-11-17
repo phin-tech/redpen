@@ -2,12 +2,15 @@
 //! and the notes on it in ink beneath their lines. The diff is the kit's, which scrolls, highlights and selects lines
 //! itself; this lays it out, moves through it, and puts the notes on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffFileStatus, DiffGutterMarker,
@@ -26,6 +29,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use redpen_core::diffs;
 use redpen_core::house::{self, HouseNote};
 use redpen_core::local::Checkout;
 use redpen_core::notes::{
@@ -332,8 +336,6 @@ pub struct ChangesView {
     said: Option<String>,
     /// Posting a review, which isn't done twice at once.
     posting: bool,
-    /// The pull request's description shown under the heading, to read what it says it does beside what it does.
-    describing: bool,
     /// Whether the Agent panel is beside the changes, which the main view says, for the Agent button's state.
     agent_shown: bool,
     /// The head commit when the changes were last looked at, if there have been new commits since.
@@ -346,6 +348,20 @@ pub struct ChangesView {
     local_house: Vec<HouseNote>,
     /// Reading Local Changes again, which isn't done twice at once.
     rereading: Option<Task<()>>,
+    /// The diff shown with the whole of each file around its changes, read from the head's files, once it's been made.
+    wide: Option<Arc<str>>,
+    /// Making `wide`, or having made it for the diff showing, so it's done once.
+    widening: Option<Task<()>>,
+    /// Files marked Viewed, by path, each with the fingerprint of its changes when it was.
+    viewed: HashMap<String, String>,
+    /// Each file's fingerprint in the whole diff now, by path, to tell whether it's still as it was when Viewed.
+    fingerprints: HashMap<String, String>,
+    /// Folders folded away in the file list.
+    folded: HashSet<String>,
+    /// Every unchanged line is shown, not only those around the changes.
+    whole_files: bool,
+    /// The Agent panel, when it floats: over the diff, below the heading, so the heading's buttons stay in reach.
+    floating_agent: Option<Entity<typecase::agent::AgentPanel>>,
     _activation: Option<Subscription>,
     _reading: Task<()>,
 }
@@ -446,13 +462,19 @@ impl ChangesView {
                 .into_owned()
             }),
             posting: false,
-            describing: false,
             agent_shown: false,
             since,
             only_since: false,
             whole: None,
             local_house: vec![],
             rereading: None,
+            wide: None,
+            widening: None,
+            viewed: HashMap::new(),
+            fingerprints: HashMap::new(),
+            folded: HashSet::new(),
+            whole_files: false,
+            floating_agent: None,
             _activation: None,
             _reading: reading,
         }
@@ -533,19 +555,6 @@ impl ChangesView {
             self.agent_shown = shown;
             cx.notify();
         }
-    }
-
-    /// Shows or hides the pull request's description. Local Changes have none.
-    pub fn toggle_description(&mut self, cx: &mut Context<Self>) {
-        if self.subject.pull().is_some() {
-            self.describing = !self.describing;
-            cx.notify();
-        }
-    }
-
-    /// The description's first line that says something, for the heading while the description is hidden.
-    fn description_gist(&self) -> Option<String> {
-        gist(&self.subject.pull()?.body)
     }
 
     /// Shows every kind again.
@@ -1900,9 +1909,38 @@ impl ChangesView {
 
     /// Shows `text`, a diff: the pull request's, or what's changed in it since it was last looked at.
     fn show(&mut self, text: Arc<str>, cx: &mut Context<Self>) {
+        self.diff = Some(text);
+        self.wide = None;
+        self.widening = None;
+        self.file = 0;
+        if self.display(false, cx) {
+            self.read_viewed(cx);
+            self.read_notes(true, cx);
+            self.show_revealing(cx);
+            self.widen(cx);
+        }
+        cx.notify();
+    }
+
+    /// Lays out the diff showing: with the whole files once they've been read, and without changes to whitespace
+    /// alone if they're hidden. `in_place` keeps the line at the top where it is, for the same diff shown another way.
+    /// False if it couldn't be read.
+    fn display(&mut self, in_place: bool, cx: &mut Context<Self>) -> bool {
+        let Some(diff) = self.diff.clone() else {
+            return false;
+        };
+        let text = self.wide.clone().unwrap_or(diff);
+        let text: Arc<str> = if crate::restore::whitespace_hidden(cx) {
+            diffs::ignore_whitespace(&text).into()
+        } else {
+            text
+        };
         match DiffFile::parse(&text) {
-            Ok(files) => {
-                self.diff = Some(text);
+            Ok(mut files) => {
+                // By folder, so the list shows each folder once, and the diff in the same order as the list.
+                files.sort_by(|a, b| {
+                    (folder_of(a.path()), a.path()).cmp(&(folder_of(b.path()), b.path()))
+                });
                 self.showing = Showing::Files(
                     files
                         .iter()
@@ -1914,18 +1952,264 @@ impl ChangesView {
                         })
                         .collect(),
                 );
-                self.file = 0;
-                self.state
-                    .update(cx, |state, cx| state.set_files(files, cx));
-                self.read_notes(true, cx);
-                self.show_revealing(cx);
+                self.file = self.file.min(files.len().saturating_sub(1));
+                // Laid out again, each file shows only what's around its changes.
+                self.whole_files = false;
+                self.state.update(cx, |state, cx| {
+                    if in_place {
+                        state.replace_files_in_place(files, cx);
+                    } else {
+                        state.set_files(files, cx);
+                    }
+                });
+                true
+            }
+            // Widened wrongly, it's shown as it came.
+            Err(_) if self.wide.is_some() => {
+                self.wide = None;
+                self.display(in_place, cx)
             }
             Err(error) => {
                 self.showing =
                     Showing::Failed(format!("{}: {error}", t!("The diff couldn't be read")));
+                false
+            }
+        }
+    }
+
+    /// Lays the diff out again, keeping your place, as whitespace is hidden or shown.
+    pub fn redisplay(&mut self, cx: &mut Context<Self>) {
+        if self.display(true, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Reads the whole of each changed file as it is at the head, to show more of it around the changes: Local
+    /// Changes' from their clone, a pull request's from a clone of yours with its head commit. Nothing is fetched, so
+    /// without such a clone the diff stays as the Forge gave it.
+    fn widen(&mut self, cx: &mut Context<Self>) {
+        if self.wide.is_some() || self.widening.is_some() {
+            return;
+        }
+        let Some(diff) = self.diff.clone() else {
+            return;
+        };
+        // Where to read the files from, and the commit to read them at: Local Changes' clone as it is on the disk, or
+        // a clone of yours that has the pull request's head commit, so nothing need be fetched.
+        let (roots, head) = match &self.subject {
+            Subject::Local(checkout) => (vec![checkout.root.clone()], None),
+            // Neither the made-up pull requests nor tests have clones to read.
+            Subject::Pull(_)
+                if self.queue.read(cx).made_up() || cfg!(feature = "screenshot") || cfg!(test) =>
+            {
+                return;
+            }
+            Subject::Pull(pull) => {
+                // Asked again as the changes draw, since the clones are found in the background.
+                let Some(roots) =
+                    crate::clones::of(&pull.repo, cx).filter(|roots| !roots.is_empty())
+                else {
+                    return;
+                };
+                (roots, Some(pull.head.clone()))
+            }
+        };
+        let read = diff.clone();
+        let wide = cx.background_spawn(async move {
+            match head {
+                None => diffs::widen(&read, |path| read_head_file(&roots[0], path)),
+                Some(head) => {
+                    let Some(root) = roots
+                        .iter()
+                        .find(|root| redpen_core::clones::has_commit(root, &head))
+                    else {
+                        return read.to_string();
+                    };
+                    diffs::widen(&read, |path| {
+                        let inside = Path::new(path)
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_)));
+                        inside
+                            .then(|| redpen_core::clones::read_at(root, &head, path))
+                            .flatten()
+                            .filter(|text| text.len() as u64 <= WHOLE_FILE_MOST)
+                    })
+                }
+            }
+        });
+        self.widening = Some(cx.spawn(async move |this, cx| {
+            let wide = wide.await;
+            let _ = this.update(cx, |this, cx| {
+                // Another diff came while it was read, which is widened in its turn.
+                if this.diff.as_ref() != Some(&diff) {
+                    return;
+                }
+                if wide.as_str() != &*diff {
+                    this.wide = Some(wide.into());
+                    this.display(true, cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Floats `agent` over the diff, or none.
+    pub fn set_floating_agent(
+        &mut self,
+        agent: Option<Entity<typecase::agent::AgentPanel>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.floating_agent != agent {
+            self.floating_agent = agent;
+            cx.notify();
+        }
+    }
+
+    /// Shows the whole of every file, or only the lines around the changes again.
+    pub fn toggle_whole_files(&mut self, cx: &mut Context<Self>) {
+        if self.wide.is_none() {
+            return self.tell(
+                t!("The whole files aren't here yet: they're read from a copy of the repository.")
+                    .into_owned(),
+                cx,
+            );
+        }
+        self.whole_files = !self.whole_files;
+        let whole = self.whole_files;
+        self.state.update(cx, |state, cx| {
+            if whole {
+                state.expand_unchanged(cx);
+            } else {
+                state.collapse_unchanged(cx);
+            }
+        });
+    }
+
+    /// Says `said` over the changes.
+    fn tell(&mut self, said: String, cx: &mut Context<Self>) {
+        self.said = Some(said);
+        cx.notify();
+    }
+
+    /// Reads which files are marked Viewed and, of them, folds away those whose changes are as they were.
+    fn read_viewed(&mut self, cx: &mut Context<Self>) {
+        let whole = self.whole.clone().or_else(|| self.diff.clone());
+        self.fingerprints = whole
+            .map(|whole| {
+                diffs::sections(&whole)
+                    .into_iter()
+                    .map(|section| (section.path, diffs::fingerprint(section.text)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.viewed = self.queue.read(cx).viewed(&self.subject.key(), cx);
+        // Those whose changes have changed since are unfolded, as they've something new to read.
+        let folds: Vec<(String, bool)> = self
+            .fingerprints
+            .keys()
+            .filter(|path| self.viewed.contains_key(*path))
+            .map(|path| (path.clone(), self.is_viewed(path)))
+            .collect();
+        self.state.update(cx, |state, cx| {
+            for (path, viewed) in &folds {
+                state.set_file_collapsed(path, *viewed, cx);
+            }
+        });
+    }
+
+    /// Whether `path` is marked Viewed now, and folded in the diff: for tests.
+    #[cfg(test)]
+    pub fn viewed_and_folded(&self, path: &str, cx: &App) -> (bool, bool) {
+        (
+            self.is_viewed(path),
+            self.state.read(cx).is_file_collapsed(path),
+        )
+    }
+
+    /// Whether `path` is marked Viewed and its changes are still the ones it was marked with.
+    fn is_viewed(&self, path: &str) -> bool {
+        self.fingerprints
+            .get(path)
+            .is_some_and(|now| self.viewed.get(path) == Some(now))
+    }
+
+    /// The file being read, by its index in the list: the one at the top of the diff, which may have been scrolled
+    /// to since the last moved to with the list or the keys.
+    fn on_screen(&self, cx: &App) -> Option<usize> {
+        let Showing::Files(files) = &self.showing else {
+            return None;
+        };
+        let top = self.state.read(cx).top_file();
+        top.and_then(|top| files.iter().position(|file| file.path == top))
+            .or_else(|| (self.file < files.len()).then_some(self.file))
+    }
+
+    /// The path of the file being read.
+    fn current_path(&self, cx: &App) -> Option<String> {
+        match &self.showing {
+            Showing::Files(files) => self
+                .on_screen(cx)
+                .and_then(|at| files.get(at))
+                .map(|file| file.path.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Marks `path`, or the file last moved to, Viewed and folds it away, or marks it not and unfolds it. Marking the
+    /// file you're on moves on to the next, as you'd read on.
+    pub fn toggle_viewed(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        let on_screen = self.on_screen(cx);
+        let current = self.current_path(cx);
+        let Some(path) = path.or_else(|| current.clone()) else {
+            return;
+        };
+        let viewed = !self.is_viewed(&path);
+        let fingerprint = self.fingerprints.get(&path).cloned();
+        if viewed && fingerprint.is_none() {
+            return;
+        }
+        let fingerprint = fingerprint.filter(|_| viewed);
+        self.queue
+            .read(cx)
+            .set_viewed(&self.subject.key(), &path, fingerprint.as_deref(), cx);
+        match fingerprint {
+            Some(fingerprint) => self.viewed.insert(path.clone(), fingerprint),
+            None => self.viewed.remove(&path),
+        };
+        self.state
+            .update(cx, |state, cx| state.set_file_collapsed(&path, viewed, cx));
+        if viewed && current.as_deref() == Some(path.as_str()) {
+            let count = match &self.showing {
+                Showing::Files(files) => files.len(),
+                _ => 0,
+            };
+            if let Some(at) = on_screen.filter(|at| at + 1 < count) {
+                self.show_file(at + 1, cx);
             }
         }
         cx.notify();
+    }
+
+    /// Folds the folder of the file last moved to away in the list, or unfolds it.
+    pub fn fold_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.current_path(cx) {
+            self.toggle_folder(folder_of(&path).to_string(), cx);
+        }
+    }
+
+    fn toggle_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        if !self.folded.remove(&folder) {
+            self.folded.insert(folder);
+        }
+        cx.notify();
+    }
+
+    /// Copies `path`, or the path of the file last moved to.
+    pub fn copy_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if let Some(path) = path.or_else(|| self.current_path(cx)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+            self.tell(t!("Copied “%{path}”.", path = path).into_owned(), cx);
+        }
     }
 
     /// Shows only what's changed since the changes were last looked at, or everything again.
@@ -2714,6 +2998,8 @@ impl ChangesView {
         };
         let path = file.path.clone();
         self.file = index;
+        // Moving to a file in a folded folder unfolds it, so the list shows where you are.
+        self.folded.remove(folder_of(&path));
         self.state
             .update(cx, |state, cx| state.scroll_to_file(&path, cx));
         cx.notify();
@@ -3781,17 +4067,6 @@ fn forge_thread(
         .into_any_element()
 }
 
-/// The first line of a description that says something. Headings ("## Summary"), a template's comments and rules
-/// don't, and quote and list marks are left off.
-fn gist(body: &str) -> Option<String> {
-    body.lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#') && !line.starts_with("<!--"))
-        .map(|line| line.trim_start_matches(['>', '-', '*', ' ']).trim())
-        .find(|line| !line.is_empty() && !line.chars().all(|c| "-*_=".contains(c)))
-        .map(str::to_string)
-}
-
 /// About how tall, in points, and how wide, in rems, the tour's card and a note's card are, to find room for them.
 const STOP_TALL: f32 = 380.;
 const STOP_WIDE: f32 = 27.;
@@ -3812,6 +4087,48 @@ impl Render for ResizeFiles {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
+}
+
+/// How far in from the diff's edges the floating Agent panel sits.
+pub const FLOAT_INSET: f32 = 12.;
+
+/// The folder `path` is in, empty for the top of the repository.
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// The changed files under their folders, in the diff's order: each run of files in one folder, by index, after the
+/// folder's path. The diff is in path order, so a folder's files come together, after those of its subfolders.
+fn grouped<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<(String, Vec<usize>)> {
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        let folder = folder_of(path);
+        match groups.last_mut() {
+            Some((last, files)) if last == folder => files.push(index),
+            _ => groups.push((folder.to_string(), vec![index])),
+        }
+    }
+    groups
+}
+
+/// The largest file read whole to show around its changes; past it, the patch's own lines are enough.
+const WHOLE_FILE_MOST: u64 = 2_000_000;
+
+/// A changed file as it is at the head, from `folder`, a clone or a Repository Copy. Only paths inside it, which a
+/// diff can name otherwise.
+fn read_head_file(folder: &Path, path: &str) -> Option<String> {
+    let path = Path::new(path);
+    if !path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = folder.join(path);
+    if std::fs::metadata(&path).ok()?.len() > WHOLE_FILE_MOST {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
 }
 
 fn mode(split: bool) -> DiffMode {
@@ -3874,19 +4191,6 @@ impl Render for ChangesView {
         let show_menu = self.show_menu(cx);
         let ask_menu = self.subject.pull().is_some().then(|| self.ask_menu(cx));
         let forge = self.subject.pull().is_some();
-        let description_button = forge.then(|| Hinted {
-            button: Button::new("description")
-                .small()
-                // Selected while open, so the one filled button is still Review.
-                .selected(self.describing)
-                .toggled(self.describing)
-                .label(t!("Description").into_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_description(cx))),
-            id: ElementId::from("description-hint"),
-            title: t!("Description").into_owned(),
-            detail: t!("Shows or hides what the pull request says it does.").into_owned(),
-            key: Some("i"),
-        });
         // The Agent panel beside the changes, and back to the lists, as their keys do.
         let run = |name: &'static str| {
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -3906,55 +4210,131 @@ impl Render for ChangesView {
             key: Some("cmd-shift-a"),
         }
         .on_click(run("agent.toggle"));
-        let close_button = Hinted {
-            button: Button::new("close-changes")
-                .small()
-                .ghost()
-                .icon(gpui_kit::component::IconName::Close),
-            id: ElementId::from("close-changes-hint"),
-            title: t!("Close").into_owned(),
-            detail: t!("Puts the changes away, back to the pull request's description.")
-                .into_owned(),
-            key: Some("escape"),
-        }
-        .on_click(run("queue.changes"));
-        let gist = (!self.describing)
-            .then(|| self.description_gist())
-            .flatten();
+        // Local Changes have nothing to switch to over them, so they close here; a pull request's changes switch to
+        // its description or checks over the column.
+        let close_button = (!forge).then(|| {
+            Hinted {
+                button: Button::new("close-changes")
+                    .small()
+                    .ghost()
+                    .icon(gpui_kit::component::IconName::Close),
+                id: ElementId::from("close-changes-hint"),
+                title: t!("Close").into_owned(),
+                detail: t!("Closes the local changes.").into_owned(),
+                key: Some("escape"),
+            }
+            .on_click(run("queue.changes"))
+        });
+        // A pull request's Repository Copy may have been made since, to read the whole files from.
+        self.widen(cx);
+        // Over each file in the diff: whether it's Viewed, its path to copy, and how the diff is shown.
+        let viewed_paths: Rc<HashSet<String>> = Rc::new(
+            self.fingerprints
+                .keys()
+                .filter(|path| self.is_viewed(path))
+                .cloned()
+                .collect(),
+        );
+        let split = self.state.read(cx).mode() == DiffMode::Split;
+        let whitespace_hidden = crate::restore::whitespace_hidden(cx);
+        let header_view = view.clone();
+        let file_controls = move |file: &DiffFile, _: &mut Window, cx: &mut App| {
+            let path = file.path().to_string();
+            let viewed = viewed_paths.contains(&path);
+            let (view, copying) = (header_view.clone(), header_view.clone());
+            let (marking, copied) = (path.clone(), path.clone());
+            let control = |id: &'static str, icon: IconName, tip: String| {
+                Button::new(SharedString::from(format!("{id}-{path}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(icon)
+                    .tooltip(tip)
+            };
+            h_flex()
+                .gap_0p5()
+                .ml_2()
+                .child(
+                    Button::new(SharedString::from(format!("viewed-{path}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(if viewed {
+                            IconName::SquareCheck
+                        } else {
+                            IconName::Square
+                        })
+                        .label(t!("Viewed").into_owned())
+                        .selected(viewed)
+                        .text_color(if viewed {
+                            cx.theme().success
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.toggle_viewed(Some(marking.clone()), cx)
+                            });
+                        }),
+                )
+                .child(
+                    control(
+                        "copy-path",
+                        IconName::Copy,
+                        t!("Copy the File's Path").into_owned(),
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ =
+                            copying.update(cx, |this, cx| this.copy_path(Some(copied.clone()), cx));
+                    }),
+                )
+                .child(
+                    control(
+                        "split",
+                        if split {
+                            IconName::Rows2
+                        } else {
+                            IconName::Columns2
+                        },
+                        if split {
+                            t!("Show in One Column")
+                        } else {
+                            t!("Show Side by Side")
+                        }
+                        .into_owned(),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(
+                            Box::new(crate::shortcuts::RunAction {
+                                name: "changes.split",
+                            }),
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    control(
+                        "whitespace",
+                        IconName::Space,
+                        if whitespace_hidden {
+                            t!("Show Whitespace Changes")
+                        } else {
+                            t!("Hide Whitespace Changes")
+                        }
+                        .into_owned(),
+                    )
+                    .selected(whitespace_hidden)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(
+                            Box::new(crate::shortcuts::RunAction {
+                                name: "changes.whitespace",
+                            }),
+                            cx,
+                        );
+                    }),
+                )
+        };
         let files_hidden = crate::restore::files_hidden(cx);
         let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
         let theme = cx.theme();
-        // The description over the diff, kept short enough to leave the diff most of the room, and scrolled if longer.
-        let description = self.subject.pull().filter(|_| self.describing).map(|pull| {
-            let body = pull.body.trim();
-            div()
-                .id("description")
-                .debug_selector(|| "description".into())
-                .max_h(rems(16.))
-                .overflow_y_scroll()
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(if body.is_empty() {
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("No description.").into_owned())
-                        .into_any_element()
-                } else {
-                    div()
-                        .max_w(rems(46.))
-                        .child(
-                            TextView::markdown(
-                                SharedString::from(format!("{} description", pull.key())),
-                                body.to_string(),
-                            )
-                            .line_height(relative(crate::view::READING_LINE))
-                            .selectable(true),
-                        )
-                        .into_any_element()
-                })
-        });
         let heading = v_flex()
             .px_4()
             .py_3()
@@ -3974,7 +4354,6 @@ impl Render for ChangesView {
                             .font_semibold()
                             .child(self.subject.title()),
                     )
-                    .children(description_button)
                     .children(ask_menu)
                     .child(show_menu)
                     .children(tour_button)
@@ -4000,18 +4379,7 @@ impl Render for ChangesView {
                         ),
                     )
                     .child(agent_button)
-                    .child(close_button),
-            )
-            // While the description's hidden, its first line, which says what it's meant to do. Where it is goes in
-            // the title bar. The keys are in Keys (⌘/) and the menus, so they needn't take room here.
-            .child(
-                h_flex()
-                    .gap_1()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .when_some(gist, |line, gist| {
-                        line.child(div().flex_1().min_w_0().truncate().child(gist))
-                    }),
+                    .children(close_button),
             )
             .when_some(self.said.clone(), |heading, said| {
                 heading.child(div().text_sm().text_color(theme.primary).child(said))
@@ -4054,18 +4422,116 @@ impl Render for ChangesView {
                 let (added, taken) = files
                     .iter()
                     .fold((0, 0), |(a, t), file| (a + file.added, t + file.taken));
+                let viewed_count = files
+                    .iter()
+                    .filter(|file| self.is_viewed(&file.path))
+                    .count();
+                let groups = grouped(files.iter().map(|file| file.path.as_ref()));
+                let file_row = |index: usize, file: &File, indented: bool| {
+                    let (letter, color) = match file.status {
+                        DiffFileStatus::Added => ("A", theme.success),
+                        DiffFileStatus::Deleted => ("D", theme.danger),
+                        DiffFileStatus::Renamed => ("R", theme.info),
+                        DiffFileStatus::Copied => ("C", theme.info),
+                        _ => ("M", theme.warning),
+                    };
+                    let name = file
+                        .path
+                        .rsplit_once('/')
+                        .map_or(file.path.to_string(), |(_, name)| name.to_string());
+                    let viewed = self.is_viewed(&file.path);
+                    let path = file.path.to_string();
+                    h_flex()
+                        .id(("changed-file", index))
+                        .pr_2()
+                        .when_else(indented, |row| row.pl_6(), |row| row.pl_3())
+                        .py_1()
+                        .gap_2()
+                        .text_sm()
+                        .cursor_pointer()
+                        .when(index == self.file, |row| row.bg(theme.list_active))
+                        .hover(|row| row.bg(theme.list_hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_file(index, cx)))
+                        .child(
+                            div()
+                                .w(rems(0.75))
+                                .flex_none()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(color)
+                                .child(letter),
+                        )
+                        // Read files fade, so what's left to read stands out.
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when(viewed, |name| name.text_color(theme.muted_foreground))
+                                .child(name),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .text_xs()
+                                .when(viewed, |counts| counts.opacity(0.6))
+                                .when(file.added > 0, |counts| {
+                                    counts.child(
+                                        div()
+                                            .text_color(theme.success)
+                                            .child(format!("+{}", file.added)),
+                                    )
+                                })
+                                .when(file.taken > 0, |counts| {
+                                    counts.child(
+                                        div()
+                                            .text_color(theme.danger)
+                                            .child(format!("−{}", file.taken)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(("viewed-box", index))
+                                .flex_none()
+                                .cursor_pointer()
+                                .text_color(if viewed {
+                                    theme.success
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(t!("Mark the File Viewed or Not").into_owned())
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_viewed(Some(path.clone()), cx);
+                                }))
+                                .child(
+                                    Icon::new(if viewed {
+                                        IconName::SquareCheck
+                                    } else {
+                                        IconName::Square
+                                    })
+                                    .small(),
+                                ),
+                        )
+                };
                 let list = v_flex()
                     .id("changed-files")
                     .tour_target("changed-files")
                     .size_full()
                     .overflow_y_scroll()
+                    // A step back from the diff, toward the window's colour, with only a hairline between.
+                    .bg(theme.sidebar.opacity(0.45))
                     .border_r_1()
-                    .border_color(theme.border)
+                    .border_color(theme.border.opacity(0.6))
                     .py_2()
                     .child(
                         h_flex()
                             .px_3()
-                            .pb_2()
                             .gap_2()
                             .text_sm()
                             .text_color(theme.muted_foreground)
@@ -4082,72 +4548,81 @@ impl Render for ChangesView {
                                 )
                             }),
                     )
-                    .children(files.iter().enumerate().map(|(index, file)| {
-                        let (letter, color) = match file.status {
-                            DiffFileStatus::Added => ("A", theme.success),
-                            DiffFileStatus::Deleted => ("D", theme.danger),
-                            DiffFileStatus::Renamed => ("R", theme.info),
-                            DiffFileStatus::Copied => ("C", theme.info),
-                            _ => ("M", theme.warning),
-                        };
-                        // The name first, where it's read, and the folder after it, quieter.
-                        let (folder, name) = match file.path.rsplit_once('/') {
-                            Some((folder, name)) => (folder.to_string(), name.to_string()),
-                            None => (String::new(), file.path.to_string()),
-                        };
-                        h_flex()
-                            .id(("changed-file", index))
+                    // How far through them you are, as a count and a bar.
+                    .child(
+                        v_flex()
                             .px_3()
-                            .py_1()
-                            .gap_2()
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(index == self.file, |row| row.bg(theme.list_active))
-                            .hover(|row| row.bg(theme.list_hover))
-                            .on_click(cx.listener(move |this, _, _, cx| this.show_file(index, cx)))
+                            .pt_1()
+                            .pb_2()
+                            .gap_1()
+                            .debug_selector(|| "viewed-progress".into())
                             .child(
-                                div()
-                                    .w(rems(1.))
-                                    .flex_none()
-                                    .font_semibold()
-                                    .text_color(color)
-                                    .child(letter),
+                                div().text_xs().text_color(theme.muted_foreground).child(
+                                    t!(
+                                        "%{viewed} of %{count} viewed",
+                                        viewed = viewed_count,
+                                        count = files.len()
+                                    )
+                                    .into_owned(),
+                                ),
                             )
                             .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().truncate().child(name))
-                                    .when(!folder.is_empty(), |file| {
-                                        file.child(
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(folder),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_1()
-                                    .text_xs()
-                                    .when(file.added > 0, |counts| {
-                                        counts.child(
-                                            div()
-                                                .text_color(theme.success)
-                                                .child(format!("+{}", file.added)),
-                                        )
+                                div().h_1().w_full().rounded_full().bg(theme.muted).child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(theme.success)
+                                        .w(relative(viewed_count as f32 / files.len() as f32)),
+                                ),
+                            ),
+                    )
+                    .children(groups.into_iter().flat_map(|(folder, indices)| {
+                        let folded = !folder.is_empty() && self.folded.contains(&folder);
+                        let heading = (!folder.is_empty()).then(|| {
+                            let named = folder.clone();
+                            h_flex()
+                                .id(SharedString::from(format!("folder-{folder}")))
+                                .px_3()
+                                .pt_1p5()
+                                .pb_0p5()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .cursor_pointer()
+                                .hover(|row| row.text_color(theme.foreground))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_folder(named.clone(), cx)
+                                }))
+                                .child(
+                                    Icon::new(if folded {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
                                     })
-                                    .when(file.taken > 0, |counts| {
-                                        counts.child(
-                                            div()
-                                                .text_color(theme.danger)
-                                                .child(format!("−{}", file.taken)),
-                                        )
-                                    }),
-                            )
+                                    .xsmall()
+                                    .flex_none(),
+                                )
+                                .child(Icon::new(IconName::Folder).xsmall().flex_none())
+                                .child(div().min_w_0().truncate().child(folder.clone()))
+                                .when(folded, |row| {
+                                    row.child(
+                                        div().flex_none().child(format!("· {}", indices.len())),
+                                    )
+                                })
+                                .into_any_element()
+                        });
+                        let indented = !folder.is_empty();
+                        let rows: Vec<AnyElement> = if folded {
+                            vec![]
+                        } else {
+                            indices
+                                .into_iter()
+                                .map(|index| {
+                                    file_row(index, &files[index], indented).into_any_element()
+                                })
+                                .collect()
+                        };
+                        heading.into_iter().chain(rows)
                     }));
                 h_flex()
                     .flex_1()
@@ -4213,6 +4688,7 @@ impl Render for ChangesView {
                                     .child(
                                         Diff::new(&self.state)
                                             .soft_wrap(true)
+                                            .render_header_suffix(file_controls)
                                             .annotations(annotations)
                                             .decorations(decorations)
                                             .gutter_markers(markers)
@@ -4304,7 +4780,17 @@ impl Render for ChangesView {
                                             .size_full(),
                                     )
                                     .children(tour_card)
-                                    .children(mark_card),
+                                    .children(mark_card)
+                                    // Inset from the diff's edges, so it reads as over the code, not part of it.
+                                    .children(self.floating_agent.clone().map(|agent| {
+                                        div()
+                                            .absolute()
+                                            .top(px(FLOAT_INSET))
+                                            .right(px(FLOAT_INSET))
+                                            .bottom(px(FLOAT_INSET))
+                                            .flex()
+                                            .child(agent)
+                                    })),
                             )
                             .children(composer),
                     )
@@ -4322,23 +4808,32 @@ impl Render for ChangesView {
             .overflow_hidden()
             .child(heading)
             .children(tour_offer)
-            .children(description)
             .child(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::gist;
+    use super::{folder_of, grouped};
 
     #[test]
-    fn the_heading_shows_the_first_line_of_the_description_that_says_something() {
-        let body = "<!-- Say what this changes -->\n\n## Summary\n\nMoves the pool onto tokio.\n";
-        assert_eq!(gist(body).as_deref(), Some("Moves the pool onto tokio."));
+    fn the_file_list_puts_each_folders_files_under_it_in_the_diffs_order() {
+        let paths = [
+            "Cargo.toml",
+            "src/a.rs",
+            "src/b.rs",
+            "src/net/c.rs",
+            "docs/d.md",
+        ];
         assert_eq!(
-            gist("---\n\n> Moves the pool.").as_deref(),
-            Some("Moves the pool.")
+            grouped(paths),
+            vec![
+                (String::new(), vec![0]),
+                ("src".to_string(), vec![1, 2]),
+                ("src/net".to_string(), vec![3]),
+                ("docs".to_string(), vec![4]),
+            ]
         );
-        assert_eq!(gist("  \n<!-- nothing -->\n"), None);
+        assert_eq!(folder_of("Cargo.toml"), "");
     }
 }

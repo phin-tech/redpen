@@ -1,0 +1,27 @@
+---
+source: crates/core/src/diffs.rs
+expression: wide
+---
+diff --git a/src/pool.rs b/src/pool.rs
+index 1111111..2222222 100644
+--- a/src/pool.rs
++++ b/src/pool.rs
+@@ -1,10 +1,11 @@
+ one
+ two
+-three
++THREE
+ four
+ five
+ six
+ seven
+ eight
++eight and a half
+ nine
+ ten
+diff --git a/docs/new.md b/docs/new.md
+new file mode 100644
+--- /dev/null
++++ b/docs/new.md
+@@ -0,0 +1,1 @@
++hello

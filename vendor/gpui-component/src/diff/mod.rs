@@ -1021,10 +1021,42 @@ fn render_hunk_separator(
         .text_xs()
         .text_color(cx.theme().muted_foreground);
     match code.hunk_separator {
-        DiffHunkSeparator::Metadata => row
-            .h_6()
-            .child(hunks[hunk].label().clone())
-            .into_any_element(),
+        // REDPEN: the line ranges quiet and in the code's font, and the enclosing scope Git names after them in the
+        // text colour, on a tint with an edge in the accent, so a hunk's start reads as a place in the file, not a line
+        // of it.
+        DiffHunkSeparator::Metadata => {
+            let label = hunks[hunk].label().clone();
+            let (ranges, scope) = match label.rfind("@@") {
+                Some(end) if end > 0 => (
+                    label[..end + 2].to_string(),
+                    label[end + 2..].trim().to_string(),
+                ),
+                _ => (label.to_string(), String::new()),
+            };
+            row.h_7()
+                .gap_3()
+                .border_l_2()
+                .border_color(cx.theme().accent_foreground.opacity(0.5))
+                .bg(cx.theme().accent.opacity(0.5))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(ranges),
+                )
+                .when(!scope.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .font_medium()
+                            .text_color(cx.theme().foreground)
+                            .child(scope),
+                    )
+                })
+                .into_any_element()
+        }
         DiffHunkSeparator::LineInfo => {
             let hidden = hunks[hunk].hidden_lines_before(hunk.checked_sub(1).map(|ix| &hunks[ix]));
             if hidden == 0 {

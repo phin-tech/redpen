@@ -136,7 +136,12 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     // Away until the shortcut or the menu bar brings it back.
     ("a", "agent.toggle", Some(LIST)),
     ("c", "queue.changes", Some(LIST)),
+    ("i", "queue.description", Some(LIST)),
+    ("shift-c", "queue.checks", Some(LIST)),
     ("v", "changes.split", Some(LIST)),
+    ("w", "changes.whitespace", Some(LIST)),
+    ("x", "changes.viewed", Some(CHANGES)),
+    ("z", "changes.folder", Some(CHANGES)),
     ("n", "changes.note", Some(LIST)),
     ("alt-i", "changes.ink", Some("Composer")),
     // In the changes, on the note or review comment last moved to.
@@ -151,7 +156,6 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("shift-p", "changes.propose", Some(CHANGES)),
     ("a", "changes.ask", Some(CHANGES)),
     ("shift-s", "changes.since", Some(CHANGES)),
-    ("i", "changes.description", Some(CHANGES)),
     // ⌃⌘S is the Mac's key for a sidebar, which the changed files are, and works with a note being written too.
     ("ctrl-primary-s", "changes.files", Some("Changes")),
     ("shift-f", "changes.files", Some(CHANGES)),

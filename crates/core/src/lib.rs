@@ -2,10 +2,12 @@
 
 pub mod agent;
 pub mod cli;
+pub mod clones;
 pub mod copies;
 pub mod crash;
 pub mod database;
 pub mod definitions;
+pub mod diffs;
 mod files;
 pub mod headless;
 pub mod hooks;

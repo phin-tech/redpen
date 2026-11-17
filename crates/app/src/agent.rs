@@ -79,8 +79,12 @@ pub fn setup(cx: &App) -> Option<AgentSetup> {
     })
     .line_height(READING_LINE)
     .width(restore::agent_width(cx))
-    // Docked on the right, as it's always been.
-    .place(Place::default());
+    // Docked on the right unless floating is chosen, which the header's button switches and Settings keeps.
+    .place(Place::new(
+        typecase::agent::Side::Right,
+        settings::current(cx).agent_floating,
+    ))
+    .on_place(|place, window, cx| settings::set_agent_floating(place.floating, window, cx));
     if let Some(folder) = settings::file("conversations") {
         setup = setup.conversations(folder);
     }

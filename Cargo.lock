@@ -8579,8 +8579,8 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.28.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.3#ab65266e7d9e9a75eaf52047acbf693f35b18a87"
+version = "0.28.7"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.7#616f95d8961f56edeb29ae4061ec6fc0d30b2de4"
 dependencies = [
  "futures",
  "gpui-kit",
@@ -8592,8 +8592,8 @@ dependencies = [
 
 [[package]]
 name = "typecase-agent"
-version = "0.28.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.3#ab65266e7d9e9a75eaf52047acbf693f35b18a87"
+version = "0.28.7"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.7#616f95d8961f56edeb29ae4061ec6fc0d30b2de4"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -8602,18 +8602,18 @@ dependencies = [
 
 [[package]]
 name = "typecase-dates"
-version = "0.28.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.3#ab65266e7d9e9a75eaf52047acbf693f35b18a87"
+version = "0.28.7"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.7#616f95d8961f56edeb29ae4061ec6fc0d30b2de4"
 
 [[package]]
 name = "typecase-leader"
-version = "0.28.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.3#ab65266e7d9e9a75eaf52047acbf693f35b18a87"
+version = "0.28.7"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.7#616f95d8961f56edeb29ae4061ec6fc0d30b2de4"
 
 [[package]]
 name = "typecase-query"
-version = "0.28.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.3#ab65266e7d9e9a75eaf52047acbf693f35b18a87"
+version = "0.28.7"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.28.7#616f95d8961f56edeb29ae4061ec6fc0d30b2de4"
 dependencies = [
  "typecase-dates",
 ]

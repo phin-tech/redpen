@@ -6,10 +6,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
+use gpui_kit::component::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
+};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab as Segment, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
@@ -215,6 +218,7 @@ struct Parked {
     replies: Vec<Subscription>,
     scroll: ScrollHandle,
     show_agent: bool,
+    checks: bool,
 }
 
 impl Parked {
@@ -225,7 +229,29 @@ impl Parked {
             replies: vec![],
             scroll: ScrollHandle::new(),
             show_agent,
+            checks: false,
         }
+    }
+}
+
+/// What the middle column shows of a pull request, as the switcher over it says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Showing {
+    Description,
+    Changes,
+    Checks,
+}
+
+impl Showing {
+    const ALL: [Showing; 3] = [Showing::Description, Showing::Changes, Showing::Checks];
+
+    fn label(self) -> String {
+        match self {
+            Showing::Description => t!("Description"),
+            Showing::Changes => t!("Changes"),
+            Showing::Checks => t!("Checks"),
+        }
+        .into_owned()
     }
 }
 
@@ -303,6 +329,11 @@ pub struct MainView {
         typecase_agent::discovery::Decisions,
     )>,
     show_agent: bool,
+    /// The floating Agent panel is sliding out, so it's drawn until it says it's gone.
+    agent_leaving: bool,
+    /// The showing tab has its pull request's checks in the middle column, in place of its description. The changes
+    /// open take their place, so this says nothing while they are.
+    checks: bool,
     /// The queue's column's width beside the pull request, in rems.
     queue_width: f32,
     /// The selected pull request's changes, over the lists, while they're open.
@@ -414,6 +445,8 @@ impl MainView {
             agent_told: None,
             servers_told: None,
             show_agent: false,
+            agent_leaving: false,
+            checks: false,
             queue_width: restore::queue_width(cx).unwrap_or(QUEUE_WIDTH),
             changes: None,
             _replies: vec![],
@@ -486,7 +519,26 @@ impl MainView {
     }
 
     /// Shows or hides the Agent panel, and tells the changes, whose Agent button says which.
+    /// Whether the Agent panel floats over the pull request, as the settings say.
+    fn agent_floats(&self, cx: &App) -> bool {
+        settings::current(cx).agent_floating
+    }
+
     fn set_show_agent(&mut self, shown: bool, cx: &mut Context<Self>) {
+        // Floating, it slides in and out, and is drawn going out until it says it's gone.
+        if shown != self.show_agent
+            && settings::current(cx).agent_floating
+            && let Some((panel, _)) = &self.agent
+        {
+            self.agent_leaving = !shown;
+            panel.update(cx, |panel, cx| {
+                if shown {
+                    panel.slide_in(cx);
+                } else {
+                    panel.slide_out(cx);
+                }
+            });
+        }
         self.show_agent = shown;
         if let Some(changes) = &self.changes {
             changes.update(cx, |changes, cx| changes.agent_changed(shown, cx));
@@ -549,8 +601,11 @@ impl MainView {
                     },
                 },
                 AgentEvent::Resized(width) => restore::set_agent_width(*width, cx),
-                // It's docked, so it goes as it's hidden, and there's nothing to wait for.
-                AgentEvent::SlidOut => {}
+                // Floating, it's drawn sliding out until it's gone.
+                AgentEvent::SlidOut => {
+                    this.agent_leaving = false;
+                    cx.notify();
+                }
                 // Chosen in the panel's header, kept as Settings keeps it.
                 AgentEvent::ChoseAgent(agent) => settings::set_agent(*agent, window, cx),
                 AgentEvent::Chose { agent, chosen } => {
@@ -715,6 +770,7 @@ impl MainView {
             .filter(|seen| *seen != item.pull.head);
         let changes = cx.new(|cx| ChangesView::new(&item.pull, split, since, notes, cx));
         self.engaged = true;
+        self.checks = false;
         if take_keys {
             changes.read(cx).state.focus_handle(cx).focus(window, cx);
         }
@@ -1025,6 +1081,59 @@ impl MainView {
         cx.notify();
     }
 
+    /// Which of the pull request's description, changes and checks the middle column shows.
+    fn showing(&self) -> Showing {
+        match (&self.changes, self.checks) {
+            (Some(_), _) => Showing::Changes,
+            (None, true) => Showing::Checks,
+            (None, false) => Showing::Description,
+        }
+    }
+
+    /// Shows `showing` in the middle column, as the switcher over it and its keys do. The changes are put away for
+    /// the description or the checks, unless a note's being written in them, which would be lost.
+    fn show(&mut self, showing: Showing, window: &mut Window, cx: &mut Context<Self>) {
+        // Local Changes are only changes: no description, and no checks on a Forge.
+        if self
+            .active
+            .is_some_and(|at| local::is_local(&self.tabs[at].key))
+            || self.active_item(cx).is_none()
+        {
+            return;
+        }
+        if showing == self.showing() {
+            return;
+        }
+        if showing != Showing::Changes && self.changes.is_some() {
+            if self
+                .changes
+                .as_ref()
+                .is_some_and(|changes| changes.read(cx).is_writing())
+            {
+                return self.say(
+                    t!("Post or cancel what you're writing in the changes first.").into_owned(),
+                    cx,
+                );
+            }
+            self.close_changes(window, cx);
+        }
+        self.checks = showing == Showing::Checks;
+        match showing {
+            Showing::Changes => self.show_changes(true, window, cx),
+            Showing::Checks => self.want_checks(cx),
+            Showing::Description => {}
+        }
+        self.save_tabs(cx);
+        cx.notify();
+    }
+
+    /// Asks again for the checks of the pull request showing, which may have finished since they were last asked.
+    fn want_checks(&mut self, cx: &mut Context<Self>) {
+        if let (Some(item), Some(queue)) = (self.active_item(cx), self.queue.clone()) {
+            queue.update(cx, |queue, cx| queue.want_checks(&item.pull, cx));
+        }
+    }
+
     /// Hears `changes`: a reply to the agent's note goes to the agent, and anything written keeps their tab open.
     fn hear_changes(
         &mut self,
@@ -1106,6 +1215,7 @@ impl MainView {
             replies: std::mem::take(&mut self._replies),
             scroll: std::mem::replace(&mut self.preview_scroll, ScrollHandle::new()),
             show_agent: self.show_agent,
+            checks: std::mem::take(&mut self.checks),
         }
     }
 
@@ -1114,6 +1224,7 @@ impl MainView {
         self.changes = parked.changes;
         self._replies = parked.replies;
         self.preview_scroll = parked.scroll;
+        self.checks = parked.checks;
         self.set_show_agent(parked.show_agent, cx);
     }
 
@@ -1167,6 +1278,9 @@ impl MainView {
             }
             self.selected = row.map(|_| key);
             self.synced = self.selected.clone();
+        }
+        if self.changes.is_none() && self.checks {
+            self.want_checks(cx);
         }
         // The keys were in the changes put away, so they'd be lost with them.
         if had_keys {
@@ -1234,6 +1348,7 @@ impl MainView {
             .as_ref()
             .map(|changes| changes.read(cx).pull_key().is_some());
         let had_keys = self.changes_have_keys(window, cx);
+        let had_checks = self.changes.is_none() && self.checks;
         if let Some(at) = self.tabs.iter().position(|tab| tab.key == key) {
             let kept = self.tabs[at].kept;
             self.activate(at, window, cx);
@@ -1291,6 +1406,13 @@ impl MainView {
         }
         if had_keys && self.changes.is_none() {
             self.focus.focus(window, cx);
+        }
+        // Moving through the queue with the checks showing shows each one's checks, as it does the changes.
+        if follow.is_some() && had_checks && self.changes.is_none() {
+            self.checks = true;
+        }
+        if self.checks {
+            self.want_checks(cx);
         }
         self.save_tabs(cx);
         Followed::Unkept
@@ -1907,6 +2029,19 @@ impl MainView {
 
     /// Does what a menu item or a shortcut named: the Commands that are this view's own, then the rest.
     fn run(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match name {
+            "queue.description" => return self.show(Showing::Description, window, cx),
+            "queue.checks" => return self.show(Showing::Checks, window, cx),
+            // The checks step back to the description, as the changes do.
+            "view.back"
+                if self.changes.is_none() && self.checks && !self.in_preview && !self.full =>
+            {
+                return self.show(Showing::Description, window, cx);
+            }
+            // They're asked again with the rest.
+            "queue.refresh" if self.changes.is_none() && self.checks => self.want_checks(cx),
+            _ => {}
+        }
         // With the changes open, the list's keys move through them, and Escape (or q) closes them.
         if let Some(changes) = self.changes.clone() {
             match name {
@@ -1984,8 +2119,17 @@ impl MainView {
                 "changes.files" => {
                     return changes.update(cx, |changes, cx| changes.toggle_files(cx));
                 }
-                "changes.description" => {
-                    return changes.update(cx, |changes, cx| changes.toggle_description(cx));
+                "changes.viewed" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_viewed(None, cx));
+                }
+                "changes.folder" => {
+                    return changes.update(cx, |changes, cx| changes.fold_current(cx));
+                }
+                "changes.copy-path" => {
+                    return changes.update(cx, |changes, cx| changes.copy_path(None, cx));
+                }
+                "changes.whole-files" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_whole_files(cx));
                 }
                 "changes.show-all" => {
                     return changes.update(cx, |changes, cx| changes.show_all_layers(cx));
@@ -2099,9 +2243,35 @@ impl MainView {
             | "changes.tour-end"
             | "changes.propose"
             | "changes.review"
-            | "changes.post-review" => {}
+            | "changes.post-review"
+            | "changes.viewed"
+            | "changes.folder"
+            | "changes.copy-path"
+            | "changes.whole-files" => {}
             // Without the changes, there's nothing selected to ask about, so it's the panel alone.
             "changes.ask" => self.toggle_agent(window, cx),
+            "agent.float" => {
+                let floating = !settings::current(cx).agent_floating;
+                settings::set_agent_floating(floating, window, cx);
+                self.agent_leaving = false;
+            }
+            // Kept for every pull request's changes, as the split is.
+            "changes.whitespace" => {
+                let hidden = !restore::whitespace_hidden(cx);
+                restore::set_whitespace_hidden(hidden, cx);
+                if let Some(changes) = &self.changes {
+                    changes.update(cx, |changes, cx| changes.redisplay(cx));
+                }
+                self.say(
+                    if hidden {
+                        t!("Changes to whitespace alone are hidden.")
+                    } else {
+                        t!("Changes to whitespace are shown.")
+                    }
+                    .into_owned(),
+                    cx,
+                );
+            }
             "changes.split" => {
                 self.split = !self.split;
                 let split = self.split;
@@ -2180,6 +2350,15 @@ impl MainView {
             "queue.copy" => {
                 if let Some(item) = self.target_item(cx) {
                     cx.write_to_clipboard(ClipboardItem::new_string(item.pull.url));
+                }
+            }
+            "queue.copy-branch" => {
+                if let Some(item) = self.target_item(cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(item.pull.branch.clone()));
+                    self.say(
+                        t!("Copied “%{branch}”.", branch = item.pull.branch).into_owned(),
+                        cx,
+                    );
                 }
             }
             "queue.snooze-later" => self.hold(Some(SnoozeFor::Later), cx),
@@ -2686,6 +2865,255 @@ impl MainView {
         cx.notify();
     }
 
+    /// The switch over the middle column between the pull request's description, changes and checks.
+    fn switcher(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let showing = self.showing();
+        let selected = Showing::ALL
+            .iter()
+            .position(|each| *each == showing)
+            .unwrap_or(0);
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        // The checks' tab says how they stand before it's chosen, by shape and colour as the row's lane does.
+        let checks = match item.pull.checks {
+            Checks::Failing => (IconName::CircleX, theme.danger),
+            Checks::Pending => (IconName::Clock, theme.warning),
+            Checks::Passing => (IconName::CircleCheck, theme.success),
+            Checks::None => (IconName::ListChecks, muted),
+        };
+        // How many files it changes, once its diff has been fetched; it isn't fetched for the count alone.
+        let files =
+            self.queue
+                .as_ref()
+                .and_then(|queue| match queue.read(cx).patch(&item.pull)? {
+                    queue::Patch::Loaded(text) => Some(files_in(text)),
+                    _ => None,
+                });
+        let tabs = Showing::ALL.map(|each| {
+            let (icon, color) = match each {
+                Showing::Description => (IconName::FileText, muted),
+                Showing::Changes => (IconName::Diff, muted),
+                Showing::Checks => checks,
+            };
+            Segment::new()
+                .prefix(Icon::new(icon).small().text_color(color).ml_3())
+                .label(each.label())
+                .when_some(files.filter(|_| each == Showing::Changes), |tab, files| {
+                    tab.suffix(
+                        div()
+                            .mr_3()
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(theme.muted)
+                            .text_xs()
+                            .text_color(muted)
+                            .child(files.to_string()),
+                    )
+                })
+        });
+        // Tabs across the column, the one showing underlined in the accent, so it reads as where you are and the
+        // others as places to go.
+        div()
+            .debug_selector(|| "switcher".into())
+            .w_full()
+            .px_2()
+            .tour_target("switcher")
+            .child(
+                TabBar::new("showing")
+                    .underline()
+                    .selected_index(selected)
+                    .children(tabs)
+                    .on_click(cx.listener(|this, at: &usize, window, cx| {
+                        this.show(Showing::ALL[*at], window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The checks on the pull request's head commit, each as its Forge reports it, failing ones first.
+    fn checks_pane(&self, item: &Item, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let pull = &item.pull;
+        let list = self
+            .queue
+            .as_ref()
+            .and_then(|queue| queue.read(cx).checks(pull).cloned());
+        let asking = list.as_ref().is_none_or(|list| list.asking);
+        let got = list.and_then(|list| list.got);
+        // Asked again each time they're shown, with what was had kept meanwhile, so a spinner beside it says so.
+        let refreshing = asking && got.is_some();
+        let body = match got {
+            None => h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().small())
+                .child(t!("Asking for the checks…").into_owned())
+                .into_any_element(),
+            Some(Err(error)) => Alert::error("checks-failed", error)
+                .title(t!("The checks couldn't be had").into_owned())
+                .into_any_element(),
+            // Nothing ran: said in the middle, with the commit it's about and where to look or ask again.
+            Some(Ok(checks)) if checks.is_empty() => v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .pb_8()
+                .child(
+                    Empty::new()
+                        .flex_none()
+                        .border_0()
+                        .header(
+                            EmptyHeader::new()
+                                .media(
+                                    EmptyMedia::new()
+                                        .with_variant(EmptyMediaVariant::Icon)
+                                        .child(Icon::new(IconName::ListChecks)),
+                                )
+                                .title(EmptyTitle::new().child(t!("No checks").into_owned()))
+                                .description(
+                                    EmptyDescription::new().child(
+                                        t!(
+                                            "Nothing has run on its latest commit, %{head}.",
+                                            head = short_head(&pull.head)
+                                        )
+                                        .into_owned(),
+                                    ),
+                                ),
+                        )
+                        .content(
+                            EmptyContent::new().child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(command_button(
+                                        "checks-again",
+                                        t!("Check Again"),
+                                        "queue.refresh",
+                                    ))
+                                    .child(command_button(
+                                        "checks-browser",
+                                        t!("Open in Browser"),
+                                        "queue.open",
+                                    )),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+            Some(Ok(checks)) => v_flex()
+                .children(checks.into_iter().enumerate().map(|(at, check)| {
+                    let (icon, color) = match check.state {
+                        Checks::Failing => (IconName::CircleX, theme.danger),
+                        Checks::Pending => (IconName::Clock, theme.warning),
+                        Checks::Passing | Checks::None => (IconName::CircleCheck, theme.success),
+                    };
+                    let output = check
+                        .output
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(str::to_string);
+                    h_flex()
+                        .id(("check", at))
+                        .items_start()
+                        .gap_2()
+                        .py_2()
+                        .when(at > 0, |row| row.border_t_1().border_color(theme.border))
+                        .child(
+                            Icon::new(icon)
+                                .small()
+                                .text_color(color)
+                                .mt(rems(0.15))
+                                .flex_none(),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .text_sm()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_medium()
+                                                .child(check.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(theme.muted_foreground)
+                                                .child(check.said.replace('_', " ")),
+                                        ),
+                                )
+                                .when_some(output, |text, output| {
+                                    text.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .line_clamp(2)
+                                            .child(output),
+                                    )
+                                }),
+                        )
+                        // Where it ran, on the Forge or its CI, as the pull request's own address opens it.
+                        .when_some(check.url, |row, url| {
+                            row.child(
+                                div()
+                                    .id(("check-link", at))
+                                    .flex_none()
+                                    .text_sm()
+                                    .text_color(theme.link)
+                                    .cursor_pointer()
+                                    .hover(|link| link.underline())
+                                    .on_click(move |_, _, cx| cx.open_url(&url))
+                                    .child(t!("Details").into_owned()),
+                            )
+                        })
+                }))
+                .into_any_element(),
+        };
+        v_flex()
+            .id("checks")
+            .debug_selector(|| "checks".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_4()
+            .gap_3()
+            .overflow_y_scroll()
+            .track_scroll(&self.preview_scroll)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_lg()
+                            .font_semibold()
+                            .child(pull.title.clone()),
+                    )
+                    .when(refreshing, |heading| heading.child(Spinner::new().small())),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "{}#{} · {}",
+                        pull.repo,
+                        pull.number,
+                        short_head(&pull.head)
+                    )),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
     /// The selected pull request in full: who's said what, its checks, and its description.
     fn preview_pane(&self, item: &Item, full: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
@@ -2781,13 +3209,10 @@ impl MainView {
                             })
                             .child(format!("{}#{}", pull.repo, pull.number)),
                     )
-                    // Free to shrink, so a long branch wraps in a narrow column rather than running off its edge.
-                    .child(div().min_w_0().child(format!(
-                        " · {} · {}",
-                        pull.branch,
-                        item.status()
-                    ))),
+                    // Free to shrink, so a long status wraps in a narrow column rather than running off its edge.
+                    .child(div().min_w_0().child(format!(" · {}", item.status()))),
             )
+            .child(status_badges(pull, theme))
             .when(!item.changes.is_empty(), |pane| {
                 pane.child(
                     div()
@@ -3221,7 +3646,8 @@ impl MainView {
             });
         }
         if held > 0 {
-            said.push(t!("%{count} snoozed or dismissed (u to undo)", count = held).into_owned());
+            // Short, to keep to one line in the sidebar: what's held back, and how to have it back.
+            said.push(t!("%{count} hidden · u to undo", count = held).into_owned());
         }
         if excluded > 0 {
             said.push(t!("%{count} in excluded repositories", count = excluded).into_owned());
@@ -3233,13 +3659,22 @@ impl MainView {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(
+            // A line each, wrapping, since the sidebar is narrow and a run of them joined would be cut off.
+            .children(said.into_iter().enumerate().map(|(at, said)| {
                 h_flex()
+                    .items_start()
                     .gap_1p5()
                     // Refreshing is a wait, so it turns while the words say how far.
-                    .when(refreshing, |line| line.child(Spinner::new().xsmall()))
-                    .child(said.join(" · ")),
-            )
+                    .when(refreshing && at == 0, |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .mt(rems(0.1))
+                                .child(Spinner::new().xsmall()),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(said))
+            }))
             .children(
                 errors
                     .into_iter()
@@ -3267,6 +3702,105 @@ fn skeleton_rows() -> impl IntoElement {
                         .rounded_md(),
                 )
         }))
+}
+
+/// How long a pull request may be open before its age is worth a warning: a month, when most are merged or forgotten.
+const STALE_DAYS: i64 = 30;
+
+/// Under a pull request's title, what may stop it merging, as badges that stand out from the text around them, and
+/// the branch it would merge into the one it would merge into, the first with a button to copy its name.
+fn status_badges(
+    pull: &redpen_core::Pull,
+    theme: &gpui_kit::component::Theme,
+) -> impl IntoElement + use<> {
+    let badge = |tag: Tag, icon: IconName, said: String| {
+        // Outlined, as the kit's filled ones leave the words the colour of the fill.
+        tag.outline()
+            .rounded_full()
+            .flex_none()
+            .gap_1()
+            .child(Icon::new(icon).xsmall())
+            .child(said)
+    };
+    let days = (Timestamp::now().as_second() - pull.opened.as_second()) / 86_400;
+    let branch = |name: &str| {
+        div()
+            .min_w_0()
+            .truncate()
+            .px_1p5()
+            .rounded_md()
+            .bg(theme.muted)
+            .font_family(theme.mono_font_family.clone())
+            .text_xs()
+            .child(name.to_string())
+    };
+    h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .when(pull.conflicts, |row| {
+            row.child(badge(
+                Tag::danger(),
+                IconName::TriangleAlert,
+                t!("Merge conflicts").into_owned(),
+            ))
+        })
+        .when(pull.draft, |row| {
+            row.child(badge(
+                Tag::secondary(),
+                IconName::FilePen,
+                t!("Draft").into_owned(),
+            ))
+        })
+        .when(days >= STALE_DAYS, |row| {
+            row.child(badge(
+                Tag::warning(),
+                IconName::Clock,
+                t!("Open %{count} days", count = days).into_owned(),
+            ))
+        })
+        .child(
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::GitBranch).xsmall().flex_none())
+                .child(branch(&pull.branch).text_color(theme.foreground))
+                .child(
+                    gpui_kit::component::button::Button::new("copy-branch")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Copy)
+                        .tooltip(t!("Copy the Branch Name").into_owned())
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(RunAction {
+                                    name: "queue.copy-branch",
+                                }),
+                                cx,
+                            );
+                        }),
+                )
+                // Forgejo and Gitea pull requests saved before the base was kept have none.
+                .when(!pull.base.is_empty(), |line| {
+                    line.child(Icon::new(IconName::ArrowRight).xsmall().flex_none())
+                        .child(branch(&pull.base))
+                }),
+        )
+}
+
+/// How many files a diff changes: one `diff --git` line each.
+fn files_in(diff: &str) -> usize {
+    diff.lines()
+        .filter(|line| line.starts_with("diff --git "))
+        .count()
+}
+
+/// A commit's name as a Forge shows it, short.
+fn short_head(head: &str) -> &str {
+    head.get(..7).unwrap_or(head)
 }
 
 /// What the checks on a pull request's head commit say, in words, for the icon's tooltip and accessible name.
@@ -3438,6 +3972,8 @@ fn panel(active: bool, cx: &App) -> Div {
         .rounded(px(10.))
         .overflow_hidden()
         .bg(theme.background)
+        // A soft shadow under each, so it stands off the window's colour rather than being cut into it.
+        .shadow_sm()
         .border_1()
         .border_color(if active {
             theme.ring.opacity(0.7)
@@ -3450,6 +3986,14 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Whatever moved the selection, the tabs follow it before anything's drawn.
         self.follow_tab(None, window, cx);
+        // The Agent panel is drawn as the settings place it, floating or docked.
+        let floating = self.agent_floats(cx);
+        if let Some((panel, _)) = &self.agent {
+            // Docked, it's in a rounded panel of its own, which is its edge.
+            let place =
+                typecase::agent::Place::new(typecase::agent::Side::Right, floating).edge(false);
+            panel.update(cx, |panel, cx| panel.set_place(place, cx));
+        }
         // Saved Searches kept from the menu's dialog, or changed in the settings file, reach the sidebar's list.
         let kept = sidebar::to_typecase(&settings::current(cx).searches);
         if self.saved.read(cx).searches() != kept.as_slice() {
@@ -3605,11 +4149,28 @@ impl Render for MainView {
                     }),
             )
         });
-        // The showing tab's pull request, which is the selected row unless the tab is kept and the filter hides it.
-        let preview = (self.preview && !self.full)
+        // The showing tab's pull request, which is the selected row unless the tab is kept and the filter hides it:
+        // its description, or its checks.
+        let shown = (self.preview && !self.full)
             .then(|| self.active_item(cx))
-            .flatten()
-            .map(|item| self.preview_pane(&item, false, cx));
+            .flatten();
+        let preview = shown.as_ref().map(|item| {
+            if self.checks {
+                self.checks_pane(item, cx)
+            } else {
+                self.preview_pane(item, false, cx)
+            }
+        });
+        // Over a pull request's description, changes or checks, the switch between them; Local Changes have only
+        // changes, so none.
+        let switcher = shown
+            .as_ref()
+            .filter(|_| {
+                self.changes
+                    .as_ref()
+                    .is_none_or(|changes| changes.read(cx).of_pull().is_some())
+            })
+            .map(|item| self.switcher(item, cx));
         let sheet = self
             .full
             .then(|| self.active_item(cx).or_else(|| self.selected_item(cx)))
@@ -3630,15 +4191,18 @@ impl Render for MainView {
             });
         let theme = cx.theme();
         let prompt = self.date_prompt.as_ref().map(|(prompt, _)| prompt.clone());
+        // Floating, it's over the pull request, which keeps the width it would have taken, unless there's no pull
+        // request to float over.
+        let floating = self.agent_floats(cx);
         let agent = self
             .agent
             .as_ref()
-            .filter(|_| self.show_agent)
+            .filter(|_| self.show_agent || self.agent_leaving)
             .map(|(panel, _)| panel.clone());
         let rem = f32::from(window.rem_size());
         // Too narrow for the queue, the changes and the Agent panel side by side, the open changes take the queue's
         // place until they're put away, so the diff isn't squeezed to nothing.
-        let agent_width = agent.as_ref().map_or(0., |_| {
+        let agent_width = agent.as_ref().filter(|_| !floating).map_or(0., |_| {
             restore::agent_width(cx).unwrap_or(AGENT_WIDTH * rem)
         });
         let width = f32::from(window.viewport_size().width);
@@ -3680,6 +4244,16 @@ impl Render for MainView {
             ),
             (None, None) => None,
         };
+        let middle = middle.map(|middle| match switcher {
+            Some(switcher) => v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(switcher)
+                .child(h_flex().flex_1().min_h_0().w_full().child(middle))
+                .into_any_element(),
+            None => middle,
+        });
         let rows = match empty {
             // Asking is a wait: rows' worth of placeholders hold the list's place, and the steps say how far.
             Some((IconName::Loader, empty)) => v_flex()
@@ -3739,7 +4313,32 @@ impl Render for MainView {
                 .into_any_element(),
         };
         let has_middle = middle.is_some();
-        let has_agent = agent.is_some();
+        // Floating and put away, it leaves a small button in the corner to bring it back.
+        let pill = (floating && has_middle && agent.is_none())
+            .then_some(self.agent.as_ref())
+            .flatten()
+            .map(|(panel, _)| {
+                panel.read(cx).pill(cx).on_click(|_, window, cx| {
+                    window.dispatch_action(
+                        Box::new(RunAction {
+                            name: "agent.toggle",
+                        }),
+                        cx,
+                    );
+                })
+            });
+        let (floating_agent, docked_agent) = match agent {
+            Some(agent) if floating && has_middle => (Some(agent), None),
+            agent => (None, agent),
+        };
+        // With the changes open it floats over their diff, below their heading; otherwise over the column.
+        let (floating_agent, in_changes) = match &self.changes {
+            Some(_) => (None, floating_agent),
+            None => (floating_agent, None),
+        };
+        if let Some(changes) = &self.changes {
+            changes.update(cx, |changes, cx| changes.set_floating_agent(in_changes, cx));
+        }
         let strip = (has_middle && self.tabs.iter().any(|tab| tab.kept)).then(|| {
             div()
                 .debug_selector(|| "tabs".into())
@@ -3753,6 +4352,12 @@ impl Render for MainView {
         let queue_active = !self.in_preview
             && self.changes.is_none()
             && (self.focus.is_focused(window) || self.filter.read(cx).is_focused(window, cx));
+        // The Agent panel says when they're in it; otherwise, not in the queue's, they're the pull request's.
+        let agent_active = self
+            .agent
+            .as_ref()
+            .is_some_and(|(panel, _)| panel.read(cx).has_focus(window, cx));
+        let middle_active = !queue_active && !agent_active;
         let theme = cx.theme();
         // Put away with ⌘B, but only while a pull request is shown in its place: with nothing selected it stays.
         let queue_hidden = restore::queue_hidden(cx);
@@ -3862,21 +4467,41 @@ impl Render for MainView {
                     .when(!cramped && !self.full && (!queue_hidden || !shows_pull), |body| {
                         body.child(queue_column)
                     })
-                    // The tabs run across the pull request and the Agent panel beside it, which are theirs; the queue
-                    // is the window's. A panel of their own, unless there's nothing in it.
-                    .when(has_middle || has_agent, |body| {
+                    // The tabs run across the top of the pull request, and the Agent panel beside it is a panel of its
+                    // own, each rounded on the window's colour.
+                    .when(has_middle, |body| {
                         body.child(
-                        panel(!queue_active, cx)
-                            .when_else(has_middle, |side| side.flex_1(), |side| side.flex_none())
-                            .children(strip)
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .w_full()
-                                    .children(middle)
-                                    .when_some(agent, |body, panel| body.child(panel)),
-                            ),
+                            panel(middle_active, cx)
+                                .relative()
+                                .flex_1()
+                                .children(strip)
+                                .child(h_flex().flex_1().min_h_0().w_full().children(middle))
+                                .children(pill.map(|pill| {
+                                    div()
+                                        .absolute()
+                                        .bottom(px(crate::changes::FLOAT_INSET))
+                                        .right(px(crate::changes::FLOAT_INSET))
+                                        .child(pill)
+                                }))
+                                // Floating, inset from the panel's edges so it reads as over it, not part of it.
+                                .when_some(floating_agent, |column, agent| {
+                                    column.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(crate::changes::FLOAT_INSET))
+                                            .right(px(crate::changes::FLOAT_INSET))
+                                            .bottom(px(crate::changes::FLOAT_INSET))
+                                            .flex()
+                                            .child(agent),
+                                    )
+                                }),
+                        )
+                    })
+                    .when_some(docked_agent, |body, agent| {
+                        body.child(
+                            panel(agent_active, cx)
+                                .flex_none()
+                                .child(h_flex().flex_1().min_h_0().child(agent)),
                         )
                     })
                     .children(sheet),
@@ -4419,6 +5044,77 @@ mod tests {
         cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(showing(cx).as_deref(), Some("1:phin-tech/redpen#2"));
+    }
+
+    #[gpui_kit::test]
+    fn the_switch_over_a_pull_request_shows_its_description_changes_or_checks(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        let showing = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.showing());
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        assert_eq!(showing(cx), super::Showing::Description);
+        assert!(
+            cx.debug_bounds("switcher").is_some(),
+            "the switch is over the description"
+        );
+        cx.simulate_keystrokes("shift-c");
+        cx.run_until_parked();
+        assert_eq!(showing(cx), super::Showing::Checks);
+        assert!(cx.debug_bounds("checks").is_some());
+        let asked = view.read_with(cx, |view, cx| {
+            let item = view.active_item(cx).expect("a pull request showing");
+            view.queue
+                .as_ref()
+                .is_some_and(|queue| queue.read(cx).checks(&item.pull).is_some())
+        });
+        assert!(asked, "the checks are asked for as they're shown");
+        cx.simulate_keystrokes("c");
+        cx.run_until_parked();
+        assert_eq!(showing(cx), super::Showing::Changes);
+        assert!(
+            cx.debug_bounds("switcher").is_some(),
+            "the switch is over the changes too"
+        );
+        // Run as the menu runs it: with no diff fetched in a test, the changes' keys have nowhere drawn to start from.
+        run(&view, "queue.description", cx);
+        assert_eq!(showing(cx), super::Showing::Description);
+        cx.simulate_keystrokes("shift-c i");
+        cx.run_until_parked();
+        assert_eq!(showing(cx), super::Showing::Description);
+        cx.simulate_keystrokes("shift-c escape");
+        cx.run_until_parked();
+        assert_eq!(
+            showing(cx),
+            super::Showing::Description,
+            "Escape steps back from the checks"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn moving_through_the_queue_with_the_checks_showing_shows_each_ones_checks(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j shift-c j");
+        cx.run_until_parked();
+        let (showing, key) = view.read_with(cx, |view, cx| {
+            (
+                view.showing(),
+                view.active_item(cx).map(|item| item.pull.key()),
+            )
+        });
+        assert_eq!(showing, super::Showing::Checks);
+        assert_eq!(key.as_deref(), Some("1:phin-tech/redpen#2"));
     }
 
     /// Runs Command `name` in the view, as its menu item does.
@@ -4990,6 +5686,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_file_marked_viewed_folds_until_its_changes_change(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        let root = clone("viewed");
+        std::fs::write(root.join("lease.rs"), "pub fn lease() {}\n").unwrap();
+        let checkout = redpen_core::local::Checkout::open(&root).unwrap();
+        view.update_in(cx, |view, window, cx| view.open_local(checkout, window, cx));
+        cx.run_until_parked();
+        let state = |view: &Entity<MainView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .viewed_and_folded("lease.rs", cx)
+            })
+        };
+        assert_eq!(state(&view, cx), (false, false));
+        run(&view, "changes.viewed", cx);
+        cx.run_until_parked();
+        assert_eq!(state(&view, cx), (true, true), "marked, it's folded away");
+
+        // Changed again, it has something new to read.
+        std::fs::write(root.join("lease.rs"), "pub fn lease() -> u8 { 1 }\n").unwrap();
+        cx.simulate_keystrokes("cmd-r");
+        cx.run_until_parked();
+        assert_eq!(state(&view, cx), (false, false));
+    }
+
+    #[gpui_kit::test]
     fn local_changes_open_over_the_lists_read_again_on_refresh_and_send_rounds_to_the_agent(
         cx: &mut TestAppContext,
     ) {
@@ -5010,7 +5735,8 @@ mod tests {
         std::fs::write(root.join("pool.rs"), "fn run() {\n    lease();\n}\n").unwrap();
         cx.simulate_keystrokes("cmd-r");
         cx.run_until_parked();
-        assert_eq!(shown(&view, cx).0, ["pool.rs", "lease.rs"]);
+        // In path order, as the file list groups them, not the order git gave them in.
+        assert_eq!(shown(&view, cx).0, ["lease.rs", "pool.rs"]);
 
         // A round of feedback goes to the agent, for `redpen poll` to hand over, not to a forge.
         cx.simulate_keystrokes("cmd-enter");

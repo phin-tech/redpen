@@ -140,6 +140,19 @@ pub fn set_files_hidden(hidden: bool, cx: &mut App) {
     }
 }
 
+/// Whether the changes leave out what only changes whitespace.
+pub fn whitespace_hidden(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.whitespace_hidden)
+}
+
+/// Remembers whether the changes leave out what only changes whitespace, to be saved on quitting with the rest.
+pub fn set_whitespace_hidden(hidden: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.whitespace_hidden = hidden;
+    }
+}
+
 /// The tabs kept open when the app last quit, and which of them was showing.
 pub fn tabs(cx: &App) -> (Vec<OpenTab>, Option<usize>) {
     cx.try_global::<Remembered>()

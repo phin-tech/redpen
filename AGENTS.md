@@ -12,8 +12,14 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   lists its pull requests too, from `MainView::palette_pulls`.
 - `view.rs`: the main window: a sidebar of Places and Saved Searches (`sidebar.rs`; ⌥⌘S, `sidebar_hidden` in
   `state.toml`, giving way in a narrow window or to the open changes), then three columns as rounded panels on the
-  sidebar's colour, as Corkboard has them: the queue (the filter and the lists, its width kept as `queue_width` in
-  `state.toml`), the selected pull request's description or, with `c`, its changes, and the Agent panel. Clicking
+  sidebar's colour, as Corkboard has them (`panel`): the queue (the filter and the lists, its width kept as `queue_width` in
+  `state.toml`), the selected pull request's description, changes or checks, switched between by the segmented `Showing` switch over
+  that column (`i`, `c`, `⇧C`; the checks are `Queue::want_checks`, asked again each time they're shown), and the Agent
+  panel, a panel of its own beside it or, with `agent_floating` in the settings file (Settings › Agent, `agent.float`),
+  Typecase's floating panel over the pull request's column, or over the diff below the changes' heading
+  (`ChangesView::set_floating_agent`), sliding out before it's gone (`agent_leaving`). The panel's header button
+  switches it (`AgentSetup::on_place`), and hidden while floating it leaves Typecase's `pill` in the corner. Docked,
+  it's `Place::edge(false)`, its rounded panel being its edge, and it's outlined while `has_focus`. Clicking
   another row with the changes open shows that one's changes; a note being written keeps its tab. A window too
   narrow for all three (`CHANGES_LEAST`) has the open changes take the queue's place until Escape. The pull request
   and the Agent panel are under a strip of Tabs (`Tab`), each with its own description or changes, scroll and panel;
@@ -104,6 +110,15 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - `changes.rs`: a pull request's changes (`c`), with notes in ink (`redpen_core::notes`), the Forge's review
   comments, and House note files from `docs/house-notes/` (`redpen_core::house`) on their lines. Notes promoted (`p`)
   go in your review (⌘Return), posted through `redpen_forges::post_review`; `⇧S` shows what's new since you last looked.
+  The file list groups files under their folders (`grouped`; the diff is sorted to match, and `z` folds one), and
+  `x` marks a file Viewed (`viewed` in the database, with `redpen_core::diffs::fingerprint` of its part of the diff,
+  so it's unmarked when that changes), which folds it in the diff and counts toward "n of N viewed". Each file's
+  heading has Viewed, copy path, split and whitespace (`w`, `whitespace_hidden` in `state.toml`,
+  `diffs::ignore_whitespace`). Once the files at the head can be read, Local Changes' from their clone and a pull
+  request's from a clone of yours that has its head commit (`clones.rs` over `redpen_core::clones`: found under the
+  folders in Settings › Reviewing, `clones` in the settings file, and read with `git show`; nothing is fetched),
+  `diffs::widen` fills in the whole of each file, so the kit's folds can show more around a change
+  (`changes.whole-files` shows all of it); the swap keeps your place (`replace_files_in_place`, vendored).
 - Local Changes (⌘O, `local.open`): a branch in a clone reviewed before it's a pull request, in the same changes view
   (`changes::Subject::Local`), read with `git` by `redpen_core::local`. Its notes never go to a Forge
   (`docs/adr/0002-…`); ⌘Return sends a Round (`redpen_core::rounds`) to the agent writing it, which `redpen poll`

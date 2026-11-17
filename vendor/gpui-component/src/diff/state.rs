@@ -641,6 +641,26 @@ impl DiffState {
         cx.notify();
     }
 
+    // REDPEN: the path of the file at the top of the viewport, the one being read, which keys about "this file" act on.
+    pub fn top_file(&self) -> Option<SharedString> {
+        let row = self.rows.get(self.list.logical_scroll_top().item_ix)?;
+        Some(self.files.get(row.file())?.path().clone())
+    }
+
+    // REDPEN: replaces the files as `set_files` does, then scrolls back to the source line that was at the top, for
+    // the same changes shown another way (more of each file, or whitespace left out), so the reader keeps their place.
+    pub fn replace_files_in_place(
+        &mut self,
+        files: impl IntoIterator<Item = DiffFile>,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = self.row_position(self.list.logical_scroll_top().item_ix);
+        self.set_files(files, cx);
+        if let Some(anchor) = anchor {
+            self.reveal_line(&anchor);
+        }
+    }
+
     /// Changes the display mode while preserving source-line selection and a
     /// nearby source row.
     pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
