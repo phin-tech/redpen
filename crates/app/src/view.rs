@@ -1528,7 +1528,19 @@ impl MainView {
     /// selection in italics.
     fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let (foreground, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let theme = cx.theme();
+        let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+        // The tab showing is the page, joined to what's under it; the rest sit back on a darker strip, with a line of
+        // the accent along the top of the one showing, so it's seen at a glance in either appearance.
+        let page = theme.background;
+        // A shade apart from the page: darker in light, and lighter in dark, where a page near black, as Nightbrew
+        // Cove's is, leaves no darker shade to see.
+        let strip = if theme.is_dark() {
+            page.blend(gpui_kit::white().opacity(0.06))
+        } else {
+            page.blend(gpui_kit::black().opacity(0.05))
+        };
+        let accent = theme.primary;
         let tabs = self.tabs.iter().enumerate().map(|(at, tab)| {
             let (label, tip) = match &tab.item {
                 Some(item) => (
@@ -1553,12 +1565,26 @@ impl MainView {
             };
             let clicked = view.clone();
             let closed = view.clone();
+            let showing = self.active == Some(at);
             GpuiTab::new()
                 .debug_selector(move || format!("tab-{at}"))
+                .relative()
+                .when(showing, |tab| {
+                    tab.bg(page).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(accent),
+                    )
+                })
                 .child(
                     div()
                         .max_w(rems(16.))
                         .truncate()
+                        .when(showing, |label| label.font_medium())
                         .when(!tab.kept, |label| label.italic())
                         // The themes draw the tab showing much like the rest in dark, so the others' labels are
                         // dimmed as well.
@@ -1596,6 +1622,7 @@ impl MainView {
                 })
         });
         TabBar::new("tabs")
+            .bg(strip)
             .track_scroll(&self.tab_scroll)
             .selected_index(self.active.unwrap_or(usize::MAX))
             .children(tabs)
