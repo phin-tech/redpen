@@ -25,6 +25,7 @@ use redpen_core::{
     SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
+use typecase::shell::{self, Footer, Lead};
 use typecase::{
     Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters, SavedSearches,
     SavedSearchesEvent,
@@ -169,10 +170,6 @@ const AGENT_WIDTH: f32 = 26.;
 /// The sidebar's width, in rems, and the narrowest window it shows in: below that, the lists need the room more.
 const SIDEBAR_WIDTH: f32 = 13.;
 const SIDEBAR_LEAST: f32 = 1000. / 13.;
-
-/// The room round the queue and the pull request, which sit as rounded panels on the sidebar's colour, as Corkboard's
-/// do.
-const GUTTER: f32 = 6.;
 
 /// How the selection came to move, which says whether it takes Local Changes' place in the middle column.
 #[derive(Clone, Copy)]
@@ -1658,19 +1655,8 @@ impl MainView {
     /// selection in italics.
     fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let theme = cx.theme();
-        let (foreground, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
-        let page = theme.background;
-        // The tab showing is a rounded chip in the accent, softly filled and outlined, so it's told from the rest at a
-        // glance in every theme; the rest are only their labels until pointed at, when they're raised a shade off the
-        // page: darker in light and lighter in dark, where a page near black, as Nightbrew Cove's is, leaves no darker
-        // shade to see.
-        let accent = theme.primary;
-        let raised = if theme.is_dark() {
-            page.blend(gpui_kit::white().opacity(0.08))
-        } else {
-            page.blend(gpui_kit::black().opacity(0.06))
-        };
+        let border = cx.theme().border;
+        // The tab showing is Typecase's chip, in the accent, so it's told from the rest at a glance in every theme.
         // Only the tabs opened on purpose: the one following the selection is the middle column itself.
         let tabs = self
             .tabs
@@ -1702,38 +1688,12 @@ impl MainView {
                 let clicked = view.clone();
                 let closed = view.clone();
                 let showing = self.active == Some(at);
-                h_flex()
+                shell::chip(showing, cx)
                     .id(("tab", at))
                     .debug_selector(move || format!("tab-{at}"))
-                    .flex_none()
-                    .gap_1()
-                    .pl_2p5()
+                    // Its close button is its own padding on the right.
                     .pr_1()
-                    .py_0p5()
-                    .rounded(px(8.))
-                    .border_1()
-                    .text_sm()
-                    .cursor_pointer()
-                    .when_else(
-                        showing,
-                        |chip| {
-                            chip.bg(page.blend(accent.opacity(0.16)))
-                                .border_color(accent.opacity(0.6))
-                                .text_color(foreground)
-                        },
-                        |chip| {
-                            chip.border_color(gpui_kit::transparent_black())
-                                .text_color(muted)
-                                .hover(|chip| chip.bg(raised.opacity(0.6)).text_color(foreground))
-                        },
-                    )
-                    .child(
-                        div()
-                            .max_w(rems(16.))
-                            .truncate()
-                            .when(showing, |label| label.font_medium())
-                            .child(label),
-                    )
+                    .child(div().max_w(rems(16.)).truncate().child(label))
                     .child(
                         gpui_kit::component::button::Button::new(("close-tab", at))
                             .icon(IconName::Close)
@@ -2899,16 +2859,7 @@ impl MainView {
                 .prefix(Icon::new(icon).small().text_color(color).ml_3())
                 .label(each.label())
                 .when_some(files.filter(|_| each == Showing::Changes), |tab, files| {
-                    tab.suffix(
-                        div()
-                            .mr_3()
-                            .px_1p5()
-                            .rounded_full()
-                            .bg(theme.muted)
-                            .text_xs()
-                            .text_color(muted)
-                            .child(files.to_string()),
-                    )
+                    tab.suffix(shell::count(files, cx).mr_3())
                 })
         });
         // Tabs across the column, the one showing underlined in the accent, so it reads as where you are and the
@@ -3212,7 +3163,7 @@ impl MainView {
                     // Free to shrink, so a long status wraps in a narrow column rather than running off its edge.
                     .child(div().min_w_0().child(format!(" · {}", item.status()))),
             )
-            .child(status_badges(pull, theme))
+            .child(status_badges(pull, cx))
             .when(!item.changes.is_empty(), |pane| {
                 pane.child(
                     div()
@@ -3544,23 +3495,9 @@ impl MainView {
         let rows = places.into_iter().map(|(place, count)| {
             let shown = here == Some(place);
             // Its own height always, so a long list scrolls rather than squeezing its rows.
-            h_flex()
+            shell::sidebar_row(shown, cx)
                 .id(place.command())
                 .debug_selector(move || format!("place {}", place.title()))
-                .flex_none()
-                .justify_between()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(if shown {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .when(shown, |row| row.bg(theme.list_active))
-                .hover(|row| row.bg(theme.list_hover).text_color(theme.foreground))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run(place.command(), window, cx);
                 }))
@@ -3614,7 +3551,6 @@ impl MainView {
     }
 
     fn footer(&self, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
         let (refreshing, refreshed, errors, held, step, excluded) = match &self.queue {
             Some(queue) => {
                 let queue = queue.read(cx);
@@ -3652,34 +3588,12 @@ impl MainView {
         if excluded > 0 {
             said.push(t!("%{count} in excluded repositories", count = excluded).into_owned());
         }
-        v_flex()
-            .px_3()
-            .py_1()
-            .border_t_1()
-            .border_color(theme.border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            // A line each, wrapping, since the sidebar is narrow and a run of them joined would be cut off.
-            .children(said.into_iter().enumerate().map(|(at, said)| {
-                h_flex()
-                    .items_start()
-                    .gap_1p5()
-                    // Refreshing is a wait, so it turns while the words say how far.
-                    .when(refreshing && at == 0, |line| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .mt(rems(0.1))
-                                .child(Spinner::new().xsmall()),
-                        )
-                    })
-                    .child(div().flex_1().min_w_0().child(said))
-            }))
-            .children(
-                errors
-                    .into_iter()
-                    .map(|error| div().text_color(theme.danger).child(error)),
-            )
+        // A line each, wrapping, since the sidebar is narrow and a run of them joined would be cut off; refreshing is
+        // a wait, so it turns while the words say how far.
+        let footer = said
+            .into_iter()
+            .fold(Footer::new().busy(refreshing), Footer::line);
+        errors.into_iter().fold(footer, Footer::error)
     }
 }
 
@@ -3709,31 +3623,15 @@ const STALE_DAYS: i64 = 30;
 
 /// Under a pull request's title, what may stop it merging, as badges that stand out from the text around them, and
 /// the branch it would merge into the one it would merge into, the first with a button to copy its name.
-fn status_badges(
-    pull: &redpen_core::Pull,
-    theme: &gpui_kit::component::Theme,
-) -> impl IntoElement + use<> {
+fn status_badges(pull: &redpen_core::Pull, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     let badge = |tag: Tag, icon: IconName, said: String| {
-        // Outlined, as the kit's filled ones leave the words the colour of the fill.
-        tag.outline()
-            .rounded_full()
-            .flex_none()
-            .gap_1()
+        shell::badge(tag)
             .child(Icon::new(icon).xsmall())
             .child(said)
     };
     let days = (Timestamp::now().as_second() - pull.opened.as_second()) / 86_400;
-    let branch = |name: &str| {
-        div()
-            .min_w_0()
-            .truncate()
-            .px_1p5()
-            .rounded_md()
-            .bg(theme.muted)
-            .font_family(theme.mono_font_family.clone())
-            .text_xs()
-            .child(name.to_string())
-    };
+    let branch = |name: &str| shell::code_chip(name.to_string(), cx);
     h_flex()
         .flex_wrap()
         .items_center()
@@ -3825,18 +3723,7 @@ fn mark_chip(mark: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement
 /// A label, drawn neutral with a dot of its colour, so a row of them doesn't outshout the title and what's new. The
 /// colour is the Forge's, which is data, so it stays.
 fn label_chip(label: &Label) -> impl IntoElement {
-    Tag::secondary()
-        .rounded_full()
-        .flex_none()
-        .gap_1()
-        .child(
-            div()
-                .flex_none()
-                .size(rems(0.5))
-                .rounded_full()
-                .bg(gpui_kit::rgb(label.rgb())),
-        )
-        .child(label.name.clone())
+    shell::label_chip(label.name.clone(), gpui_kit::rgb(label.rgb()).into())
 }
 
 /// What a time chosen in the date prompt is for.
@@ -3960,26 +3847,6 @@ fn row_menu(menu: PopupMenu, view: &WeakEntity<MainView>, index: usize) -> Popup
         .item(item(t!("Review Changes").into_owned(), "queue.changes"))
         .separator()
         .item(item(t!("Open in Browser").into_owned(), "queue.open"))
-}
-
-/// The queue, or the pull request with its tabs and the Agent panel: rounded, on the window's background, and outlined
-/// in the accent while it has the keys, as Corkboard's panels are.
-fn panel(active: bool, cx: &App) -> Div {
-    let theme = cx.theme();
-    v_flex()
-        .min_w_0()
-        .h_full()
-        .rounded(px(10.))
-        .overflow_hidden()
-        .bg(theme.background)
-        // A soft shadow under each, so it stands off the window's colour rather than being cut into it.
-        .shadow_sm()
-        .border_1()
-        .border_color(if active {
-            theme.ring.opacity(0.7)
-        } else {
-            theme.border
-        })
 }
 
 impl Render for MainView {
@@ -4206,7 +4073,8 @@ impl Render for MainView {
             restore::agent_width(cx).unwrap_or(AGENT_WIDTH * rem)
         });
         let width = f32::from(window.viewport_size().width);
-        let sidebar_room = SIDEBAR_WIDTH * rem + GUTTER;
+        let gutter = shell::GUTTER * rem;
+        let sidebar_room = SIDEBAR_WIDTH * rem + gutter;
         let cramped_by = |taken: f32| {
             self.changes.is_some()
                 && width - agent_width - self.queue_width * rem - taken < CHANGES_LEAST * rem
@@ -4361,7 +4229,7 @@ impl Render for MainView {
         let theme = cx.theme();
         // Put away with ⌘B, but only while a pull request is shown in its place: with nothing selected it stays.
         let queue_hidden = restore::queue_hidden(cx);
-        let queue_column = panel(queue_active, cx)
+        let queue_column = shell::panel(queue_active, cx)
             .relative()
             .when_else(
                 has_middle,
@@ -4418,7 +4286,7 @@ impl Render for MainView {
             .text_color(theme.foreground)
             // With the changes open, which pull request they're of, so their heading needn't say. On the sidebar's
             // colour, so the sidebar runs up into it.
-            .child(TitleBar::new().bg(theme.sidebar).border_b_0().child(match (&self.changes, examples) {
+            .child(shell::title_bar(cx).child(match (&self.changes, examples) {
                 (Some(changes), _) => changes.read(cx).name().to_string(),
                 (None, true) => t!("Red Pen: Made-Up Pull Requests").into_owned(),
                 (None, false) => "Red Pen".to_string(),
@@ -4440,21 +4308,13 @@ impl Render for MainView {
                 )
             })
             .child(
-                h_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .pb(px(GUTTER))
-                    .pr(px(GUTTER))
-                    .gap(px(GUTTER))
-                    .when(!show_sidebar, |body| body.pl(px(GUTTER)))
+                shell::columns(if show_sidebar { Lead::Sidebar } else { Lead::Panel })
                     // Dragging the edge between the queue and the pull request sets the queue's width.
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<ResizeQueue>, window, cx| {
                             let rem = f32::from(window.rem_size());
                             // The queue starts past the sidebar, or the gutter where it would be.
-                            let lead = if show_sidebar { sidebar_room } else { GUTTER };
+                            let lead = if show_sidebar { sidebar_room } else { gutter };
                             let left = f32::from(event.bounds.left()) + lead;
                             let width = (f32::from(event.event.position.x) - left) / rem;
                             this.queue_width = width.clamp(QUEUE_LEAST, QUEUE_MOST);
@@ -4471,35 +4331,21 @@ impl Render for MainView {
                     // own, each rounded on the window's colour.
                     .when(has_middle, |body| {
                         body.child(
-                            panel(middle_active, cx)
+                            shell::panel(middle_active, cx)
                                 .relative()
                                 .flex_1()
                                 .children(strip)
                                 .child(h_flex().flex_1().min_h_0().w_full().children(middle))
-                                .children(pill.map(|pill| {
-                                    div()
-                                        .absolute()
-                                        .bottom(px(crate::changes::FLOAT_INSET))
-                                        .right(px(crate::changes::FLOAT_INSET))
-                                        .child(pill)
-                                }))
+                                .children(pill.map(|pill| shell::corner().child(pill)))
                                 // Floating, inset from the panel's edges so it reads as over it, not part of it.
                                 .when_some(floating_agent, |column, agent| {
-                                    column.child(
-                                        div()
-                                            .absolute()
-                                            .top(px(crate::changes::FLOAT_INSET))
-                                            .right(px(crate::changes::FLOAT_INSET))
-                                            .bottom(px(crate::changes::FLOAT_INSET))
-                                            .flex()
-                                            .child(agent),
-                                    )
+                                    column.child(shell::floating().child(agent))
                                 }),
                         )
                     })
                     .when_some(docked_agent, |body, agent| {
                         body.child(
-                            panel(agent_active, cx)
+                            shell::panel(agent_active, cx)
                                 .flex_none()
                                 .child(h_flex().flex_1().min_h_0().child(agent)),
                         )

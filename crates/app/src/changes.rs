@@ -4089,9 +4089,6 @@ impl Render for ResizeFiles {
     }
 }
 
-/// How far in from the diff's edges the floating Agent panel sits.
-pub const FLOAT_INSET: f32 = 12.;
-
 /// The folder `path` is in, empty for the top of the repository.
 fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
@@ -4525,9 +4522,9 @@ impl Render for ChangesView {
                     .size_full()
                     .overflow_y_scroll()
                     // A step back from the diff, toward the window's colour, with only a hairline between.
-                    .bg(theme.sidebar.opacity(0.45))
+                    .bg(typecase::shell::recessed_colour(theme))
                     .border_r_1()
-                    .border_color(theme.border.opacity(0.6))
+                    .border_color(typecase::shell::hairline(theme))
                     .py_2()
                     .child(
                         h_flex()
@@ -4782,15 +4779,11 @@ impl Render for ChangesView {
                                     .children(tour_card)
                                     .children(mark_card)
                                     // Inset from the diff's edges, so it reads as over the code, not part of it.
-                                    .children(self.floating_agent.clone().map(|agent| {
-                                        div()
-                                            .absolute()
-                                            .top(px(FLOAT_INSET))
-                                            .right(px(FLOAT_INSET))
-                                            .bottom(px(FLOAT_INSET))
-                                            .flex()
-                                            .child(agent)
-                                    })),
+                                    .children(
+                                        self.floating_agent
+                                            .clone()
+                                            .map(|agent| typecase::shell::floating().child(agent)),
+                                    ),
                             )
                             .children(composer),
                     )

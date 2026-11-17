@@ -12,7 +12,8 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   lists its pull requests too, from `MainView::palette_pulls`.
 - `view.rs`: the main window: a sidebar of Places and Saved Searches (`sidebar.rs`; ⌥⌘S, `sidebar_hidden` in
   `state.toml`, giving way in a narrow window or to the open changes), then three columns as rounded panels on the
-  sidebar's colour, as Corkboard has them (`panel`): the queue (the filter and the lists, its width kept as `queue_width` in
+  sidebar's colour, as Typecase's shell draws them
+  (`typecase::shell`; the look is `DESIGN.md` in the typecase skill): the queue (the filter and the lists, its width kept as `queue_width` in
   `state.toml`), the selected pull request's description, changes or checks, switched between by the segmented `Showing` switch over
   that column (`i`, `c`, `⇧C`; the checks are `Queue::want_checks`, asked again each time they're shown), and the Agent
   panel, a panel of its own beside it or, with `agent_floating` in the settings file (Settings › Agent, `agent.float`),

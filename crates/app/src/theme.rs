@@ -194,7 +194,7 @@ mod tests {
                 (
                     ThemeMode::Light,
                     [
-                        0xf2e9d9, 0x302722, 0x6b6460, 0x96501c, 0xeee5ef, 0x6e5a85, 0x476c65,
+                        0xf2e9d9, 0x302722, 0x655e5a, 0x96501c, 0xeee5ef, 0x6e5a85, 0x476c65,
                         0xa63d2a,
                     ],
                 ),

@@ -18,10 +18,10 @@ redpen-forges = { path = "crates/forges" }
 redpen-mcp = { path = "crates/mcp" }
 # Parts shared with the other apps, from a tag of sam/typecase on Forgejo, as the other apps take them. To try a change
 # to Typecase here before it's tagged, point these at a checkout beside this one (`path = "../typecase"`).
-typecase = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.7" }
-typecase-dates = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.7" }
-typecase-query = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.7" }
-typecase-agent = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.28.7" }
+typecase = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.29.0" }
+typecase-dates = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.29.0" }
+typecase-query = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.29.0" }
+typecase-agent = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.29.0" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 tracing = "0.1"
