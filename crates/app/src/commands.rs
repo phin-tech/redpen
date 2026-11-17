@@ -135,6 +135,11 @@ pub const COMMANDS: &[&str] = &[
     "stack.link",
     "stack.merge",
     "stack.open",
+    "tab.close",
+    "tab.keep",
+    "tab.next",
+    "tab.previous",
+    "view.back",
     "view.actual-text",
     "view.bigger-text",
     "view.dark",
@@ -206,6 +211,10 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             view::open(false, cx);
         }
         "file.close" => window.remove_window(),
+        // A window with no tabs of its own closes, as the Mac's ⌘W does.
+        "tab.close" => window.remove_window(),
+        // Only the main window has tabs, or anything to step back out of.
+        "tab.next" | "tab.previous" | "tab.keep" | "view.back" => {}
         "queue.refresh" => {
             if let Some(queue) = queue::get(cx) {
                 queue.update(cx, |queue, cx| queue.refresh(cx));

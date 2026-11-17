@@ -35,6 +35,26 @@ pub struct State {
     /// The section of Settings shown last, by its key, which Settings opens on again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_section: Option<String>,
+    /// The tabs kept open in the main window, in order, to open again at the next launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<OpenTab>,
+    /// Which of `tabs` was showing, by its place among them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab: Option<usize>,
+}
+
+/// A tab kept open in the main window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum OpenTab {
+    /// A pull request, by `Pull::key`, and whether its changes were open rather than its description.
+    Pull {
+        key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changes: bool,
+    },
+    /// Local Changes, by the clone's folder, read again as they are then.
+    Local { folder: std::path::PathBuf },
 }
 
 /// A window's place on the screen, in points from the top left of the main display.
@@ -55,6 +75,17 @@ pub struct Screen {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+}
+
+impl OpenTab {
+    /// Whether `other` is the same tab, whatever it showed.
+    pub fn same_tab(&self, other: &OpenTab) -> bool {
+        match (self, other) {
+            (OpenTab::Pull { key, .. }, OpenTab::Pull { key: other, .. }) => key == other,
+            (OpenTab::Local { folder }, OpenTab::Local { folder: other }) => folder == other,
+            _ => false,
+        }
+    }
 }
 
 impl Frame {
@@ -88,7 +119,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{Frame, Screen, State};
+    use super::{Frame, OpenTab, Screen, State};
 
     const LAPTOP: Screen = Screen {
         x: 0.0,
@@ -119,9 +150,41 @@ mod tests {
             queue_hidden: true,
             files_hidden: true,
             settings_section: Some("accounts".to_string()),
+            tabs: vec![
+                OpenTab::Pull {
+                    key: "1:phin-tech/redpen#12".to_string(),
+                    changes: true,
+                },
+                OpenTab::Local {
+                    folder: "/Users/me/src/redpen".into(),
+                },
+            ],
+            active_tab: Some(1),
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);
+    }
+
+    #[test]
+    fn kept_tabs_are_written_in_order_each_saying_what_it_is() {
+        let state = State {
+            tabs: vec![
+                OpenTab::Pull {
+                    key: "1:phin-tech/redpen#12".to_string(),
+                    changes: true,
+                },
+                OpenTab::Pull {
+                    key: "1:phin-tech/redpen#14".to_string(),
+                    changes: false,
+                },
+                OpenTab::Local {
+                    folder: "/Users/me/src/redpen".into(),
+                },
+            ],
+            active_tab: Some(0),
+            ..State::default()
+        };
+        insta::assert_snapshot!(toml::to_string(&state).unwrap());
     }
 
     #[test]

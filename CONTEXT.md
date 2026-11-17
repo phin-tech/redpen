@@ -93,6 +93,12 @@ Feedback on Local Changes sent at once to the agent writing them: a verdict, wha
 into it. The agent gets each Round once, from `redpen poll`, and answers its notes in Red Pen.
 _Avoid_: review (what goes to a Forge), batch, message
 
+**Tab**:
+A pull request or Local Changes open in the strip over the main window's middle column, keeping its own place:
+description or changes, notes being written, the Agent panel. The one tab not kept follows the queue's selection.
+Not the Tab key, which moves the keys into the description.
+_Avoid_: page, document, pane
+
 **Snooze**:
 To hide a pull request from your lists until a time you pick. It comes back then, or sooner if anything new happens on
 it. Kept in Red Pen; the Forge never knows.

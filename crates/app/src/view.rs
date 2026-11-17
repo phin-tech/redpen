@@ -9,6 +9,7 @@ use gpui_kit::component::alert::Alert;
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tab::{Tab as GpuiTab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
@@ -23,7 +24,7 @@ use redpen_core::{
 use rust_i18n::t;
 use typecase::{Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters};
 
-use crate::changes::{ChangesView, Layer, Replied};
+use crate::changes::{ChangesView, Layer, Replied, Wrote};
 use crate::commands::{self, COMMANDS};
 use crate::guides::{Guide, Setup};
 use crate::palette::{self, Palette, Target};
@@ -40,7 +41,16 @@ use typecase::tour::{Tour, TourEvent, TourTargetExt as _};
 
 /// Opens a window on the app; with `remembered`, where the last one was when the app quit.
 pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
-    open_with(remembered, cx, MainView::new)
+    open_with(remembered, cx, move |window, cx| {
+        let mut view = MainView::new(window, cx);
+        // The window the app opens with has the tabs back; another window starts with none, and keeps none, so it
+        // can't write over them.
+        if remembered && !cfg!(feature = "screenshot") {
+            view.keeps_tabs = true;
+            view.reopen_tabs(window, cx);
+        }
+        view
+    })
 }
 
 /// Shows the pull request `text` names in a main window on your own pull requests, opening one if there's none, and
@@ -168,8 +178,74 @@ impl Render for ResizeQueue {
     }
 }
 
+/// A pull request, or Local Changes, open in the strip over the middle column, with its own place in it: the
+/// description or the changes, and whether the Agent panel shows beside it.
+struct Tab {
+    /// `Pull::key`, or the Local Changes' key.
+    key: String,
+    /// Kept open until it's closed. The one tab that isn't follows the queue's selection, so moving through the queue
+    /// doesn't leave a tab behind on every pull request passed over; opening its changes, writing a note or asking the
+    /// agent about it keeps it.
+    kept: bool,
+    /// The pull request as it was last listed, so a tab whose pull request has left the lists still shows it.
+    item: Option<Item>,
+    /// The Local Changes' folder, to open them again at the next launch.
+    folder: Option<std::path::PathBuf>,
+    /// Its changes were open when the app quit, and open again once its pull request is listed.
+    reopen_changes: bool,
+    /// Its own state while another tab shows; the tab showing has its in the view's own fields.
+    parked: Parked,
+}
+
+/// What a tab keeps of its own while another shows.
+struct Parked {
+    changes: Option<Entity<ChangesView>>,
+    replies: Vec<Subscription>,
+    scroll: ScrollHandle,
+    show_agent: bool,
+}
+
+impl Parked {
+    /// A tab's state as it opens: its description, from the top, with the Agent panel as the window had it.
+    fn fresh(show_agent: bool) -> Self {
+        Parked {
+            changes: None,
+            replies: vec![],
+            scroll: ScrollHandle::new(),
+            show_agent,
+        }
+    }
+}
+
+/// Where a moved selection took the tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Followed {
+    /// The selection didn't move to another pull request.
+    Stayed,
+    /// To a kept tab already open on it.
+    Kept,
+    /// To the tab that follows the selection.
+    Unkept,
+}
+
 pub struct MainView {
     focus: FocusHandle,
+    /// The open pull requests and Local Changes, in the strip over the middle column, in order.
+    tabs: Vec<Tab>,
+    /// The tab showing, whose state is in the fields below rather than parked.
+    active: Option<usize>,
+    /// The selection the tabs last followed, so a selection moved since is seen.
+    synced: Option<String>,
+    /// Where the strip of tabs is scrolled to, when there are more than fit.
+    tab_scroll: ScrollHandle,
+    /// The tab that was showing when the app quit, to show once it's back.
+    reopening: Option<redpen_core::OpenTab>,
+    /// Watches the Agent panel for a message sent, which keeps the tab it's about.
+    _sent: Option<Subscription>,
+    /// The pull request a key in the palette acts on, while its Command runs, over the tab showing.
+    palette_target: Option<String>,
+    /// This window's kept tabs are the ones remembered for the next launch: the window the app opened with.
+    keeps_tabs: bool,
     /// The selected pull request, by `Pull::key`, so it stays selected when a refresh reorders the lists.
     selected: Option<String>,
     scroll: ScrollHandle,
@@ -218,8 +294,8 @@ pub struct MainView {
     queue_width: f32,
     /// The selected pull request's changes, over the lists, while they're open.
     changes: Option<Entity<ChangesView>>,
-    /// Hears replies to the agent's notes in the changes, to pass them to it.
-    _replies: Option<Subscription>,
+    /// Hears the changes: replies to the agent's notes, to pass them to it, and anything written, which keeps the tab.
+    _replies: Vec<Subscription>,
     /// Changes show the two sides apart, rather than in one column.
     split: bool,
     /// The tour, while there's one to draw: it's made for the window opened by `open_tour`.
@@ -279,6 +355,14 @@ impl MainView {
             narrow: Narrow::default(),
             _filter: filter_events,
             focus,
+            tabs: vec![],
+            active: None,
+            synced: None,
+            keeps_tabs: false,
+            palette_target: None,
+            _sent: None,
+            reopening: None,
+            tab_scroll: ScrollHandle::new(),
             selected: None,
             scroll: ScrollHandle::new(),
             // The selected pull request shows beside the queue from the start: the window is three columns, the queue,
@@ -303,7 +387,7 @@ impl MainView {
             show_agent: false,
             queue_width: restore::queue_width(cx).unwrap_or(QUEUE_WIDTH),
             changes: None,
-            _replies: None,
+            _replies: vec![],
             split: false,
             tour: None,
         }
@@ -366,7 +450,7 @@ impl MainView {
                     self.select(0, cx);
                 }
                 if self.changes.is_none() {
-                    self.show_changes(false, window, cx);
+                    self.show_changes(false, false, window, cx);
                 }
             }
         }
@@ -469,7 +553,16 @@ impl MainView {
                 }
             },
         );
+        // A message typed in the panel itself keeps the tab it's about, as one sent from a menu does: the panel's
+        // conversation turns busy as it's sent.
+        let sent = cx.observe(&panel, |this: &mut MainView, panel, cx| {
+            let panel = panel.read(cx);
+            if this.show_agent && panel.busy() && !panel.on_general() {
+                this.keep_active(cx);
+            }
+        });
         self.agent = Some((panel.clone(), heard));
+        self._sent = Some(sent);
         Some(panel)
     }
 
@@ -484,7 +577,10 @@ impl MainView {
         };
         self.set_show_agent(true, cx);
         match asking {
-            Some(text) => panel.update(cx, |panel, cx| panel.draft(&text, window, cx)),
+            Some(text) => {
+                self.keep_active(cx);
+                panel.update(cx, |panel, cx| panel.draft(&text, window, cx));
+            }
             None => panel.read(cx).input.focus_handle(cx).focus(window, cx),
         }
         cx.notify();
@@ -507,6 +603,7 @@ impl MainView {
                 let Some(item) = self.pull_to_ask(cx) else {
                     return;
                 };
+                self.keep_active(cx);
                 Some(format!("{}#{}", item.pull.repo, item.pull.number))
             }
         };
@@ -573,6 +670,7 @@ impl MainView {
         let Some(panel) = self.agent_panel(window, cx) else {
             return;
         };
+        self.keep_active(cx);
         let (pull, message) = (replied.pull.clone(), replied.message.clone());
         panel.update(cx, |panel, cx| panel.send_in(Some(pull), message, cx));
         self.set_show_agent(true, cx);
@@ -581,14 +679,25 @@ impl MainView {
 
     /// Opens the selected pull request's changes over the lists, and asks the Forge for them if they're not to hand.
     fn open_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_changes(true, window, cx);
+        self.show_changes(true, true, window, cx);
     }
 
-    /// Opens the changes with the keys in them or, for a tour, which keeps them, where they were.
-    fn show_changes(&mut self, take_keys: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
+    /// Opens the showing tab's changes with the keys in them or, for a tour, which keeps them, where they were. With
+    /// `keep`, opened on purpose, the tab is kept.
+    fn show_changes(
+        &mut self,
+        take_keys: bool,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.follow_tab(None, window, cx);
+        let (Some(item), Some(queue)) = (self.active_item(cx), self.queue.clone()) else {
             return;
         };
+        if keep {
+            self.keep_active(cx);
+        }
         let split = self.split;
         let notes = queue.clone();
         // What's new since you last looked, if they've been looked at before and there are new commits.
@@ -601,18 +710,13 @@ impl MainView {
         if take_keys {
             changes.read(cx).state.focus_handle(cx).focus(window, cx);
         }
-        self._replies = Some(cx.subscribe_in(
-            &changes,
-            window,
-            |this: &mut MainView, _, replied: &Replied, window, cx| {
-                this.reply_to_agent(replied, window, cx)
-            },
-        ));
+        self._replies = self.hear_changes(&changes, window, cx);
         let shown = self.show_agent;
         changes.update(cx, |changes, cx| changes.agent_changed(shown, cx));
         self.changes = Some(changes);
         // Filled from the queue when the diff arrives, or at once if it's been fetched since the last commit.
         // With what's been said on it, for the review comments on its lines.
+        self.save_tabs(cx);
         queue.update(cx, |queue, cx| {
             queue.want_patch(&item.pull, cx);
             queue.want_talk(&item.pull, cx);
@@ -635,6 +739,9 @@ impl MainView {
         };
         // Local Changes aren't in the lists, so only the ones open can show it.
         if let Some(key) = note.pull.as_ref().filter(|key| local::is_local(key)) {
+            if let Some(at) = self.tabs.iter().position(|tab| tab.key == *key) {
+                self.activate(at, window, cx);
+            }
             match self.changes.clone() {
                 Some(changes) if changes.read(cx).key() == *key => {
                     changes.update(cx, |changes, cx| changes.reveal(id, cx));
@@ -655,11 +762,9 @@ impl MainView {
                 cx.notify();
                 return;
             };
-            if self.selected.as_deref() != Some(key.as_str()) {
-                self.select(row as isize, cx);
-            }
+            self.show_row(&key, row, window, cx);
         }
-        let Some(item) = self.selected_item(cx) else {
+        let Some(item) = self.active_item(cx) else {
             return;
         };
         if !self
@@ -673,6 +778,20 @@ impl MainView {
             changes.update(cx, |changes, cx| changes.reveal(id, cx));
             changes.read(cx).state.focus_handle(cx).focus(window, cx);
         }
+    }
+
+    /// Shows the pull request in row `row`, under `key`: its tab if one's open on it, or else the selection moved
+    /// there, which the tab following it follows, though Local Changes may be what's showing.
+    fn show_row(&mut self, key: &str, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.tabs.iter().position(|tab| tab.key == key) {
+            return self.activate(at, window, cx);
+        }
+        if self.selected.as_deref() == Some(key) {
+            self.synced = None;
+        } else {
+            self.select(row as isize, cx);
+        }
+        self.follow_tab(None, window, cx);
     }
 
     /// Shows the lines a link from the agent names: the pull request's changes, opened if they aren't, at those lines.
@@ -694,10 +813,8 @@ impl MainView {
             return;
         };
         let key = item.pull.key();
-        if self.selected.as_deref() != Some(key.as_str()) {
-            self.select(row as isize, cx);
-        }
-        let Some(item) = self.selected_item(cx) else {
+        self.show_row(&key, row, window, cx);
+        let Some(item) = self.active_item(cx) else {
             return;
         };
         if !self
@@ -767,14 +884,17 @@ impl MainView {
         }
     }
 
-    /// Selects the pull request listed under `key`, over the changes if they're open.
+    /// Shows the pull request listed under `key`: its tab, if one is open on it, or else it's selected.
     fn select_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.changes.is_some() {
-            self.close_changes(window, cx);
+        if let Some(at) = self.tabs.iter().position(|tab| tab.key == key) {
+            self.activate(at, window, cx);
+            return self.focus_tab(window, cx);
         }
         let rows: Vec<String> = self.lists(cx).rows().map(|item| item.pull.key()).collect();
         if let Some(at) = rows.iter().position(|row| row == key) {
             self.select(at as isize, cx);
+            self.follow_tab(None, window, cx);
+            self.focus_tab(window, cx);
         }
     }
 
@@ -834,34 +954,652 @@ impl MainView {
         let Some(queue) = self.queue.clone() else {
             return;
         };
+        // In their own tab, kept, which a second open shows again rather than opening another.
+        let key = checkout.key();
+        if let Some(at) = self.tabs.iter().position(|tab| tab.key == key) {
+            self.activate(at, window, cx);
+            return self.focus_tab(window, cx);
+        }
+        let folder = checkout.root.clone();
+        self.new_tab(key, true, None, Some(folder), cx);
         let split = self.split;
         let changes = cx.new(|cx| ChangesView::local(checkout, split, queue, window, cx));
         changes.read(cx).state.focus_handle(cx).focus(window, cx);
-        self._replies = None;
+        self._replies = self.hear_changes(&changes, window, cx);
         let shown = self.show_agent;
         changes.update(cx, |changes, cx| changes.agent_changed(shown, cx));
         self.changes = Some(changes);
         cx.notify();
     }
 
-    /// Gives the open changes their diff, once the queue has it.
+    /// Gives every tab's open changes their diff, once the queue has it, the tabs not showing too.
     fn fill_changes(&mut self, cx: &mut Context<Self>) {
-        let (Some(changes), Some(queue)) = (self.changes.clone(), self.queue.clone()) else {
+        let Some(queue) = self.queue.clone() else {
             return;
         };
-        // The changes' own pull request, not the selection's: with the queue beside them, the filter or a refresh can
-        // move the selection while they're open.
-        let Some(pull) = changes.read(cx).of_pull().cloned() else {
-            return;
-        };
-        let patch = queue.read(cx).patch(&pull).cloned();
-        changes.update(cx, |changes, cx| changes.fill(patch.as_ref(), cx));
+        let open: Vec<Entity<ChangesView>> = self
+            .changes
+            .iter()
+            .chain(
+                self.tabs
+                    .iter()
+                    .filter_map(|tab| tab.parked.changes.as_ref()),
+            )
+            .cloned()
+            .collect();
+        for changes in open {
+            // The changes' own pull request, not the selection's: with the queue beside them, the filter or a refresh
+            // can move the selection while they're open.
+            let Some(pull) = changes.read(cx).of_pull().cloned() else {
+                continue;
+            };
+            let patch = queue.read(cx).patch(&pull).cloned();
+            changes.update(cx, |changes, cx| changes.fill(patch.as_ref(), cx));
+        }
     }
 
+    /// Puts the changes away, leaving the description in their tab; Local Changes have no description, so their tab
+    /// closes.
     fn close_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self
+            .active
+            .filter(|at| local::is_local(&self.tabs[*at].key))
+        {
+            return self.close_tab(at, window, cx);
+        }
         self.changes = None;
+        self._replies = vec![];
+        if let Some(at) = self.active {
+            self.tabs[at].reopen_changes = false;
+        }
+        self.save_tabs(cx);
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Hears `changes`: a reply to the agent's note goes to the agent, and anything written keeps their tab open.
+    fn hear_changes(
+        &mut self,
+        changes: &Entity<ChangesView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        vec![
+            cx.subscribe_in(
+                changes,
+                window,
+                |this: &mut MainView, _, replied: &Replied, window, cx| {
+                    this.reply_to_agent(replied, window, cx)
+                },
+            ),
+            cx.subscribe(changes, |this: &mut MainView, changes, _: &Wrote, cx| {
+                this.keep_tab_of(&changes, cx);
+            }),
+        ]
+    }
+
+    /// Keeps open the tab `changes` are in, showing or not.
+    fn keep_tab_of(&mut self, changes: &Entity<ChangesView>, cx: &mut Context<Self>) {
+        let at = if self.changes.as_ref() == Some(changes) {
+            self.active
+        } else {
+            self.tabs
+                .iter()
+                .position(|tab| tab.parked.changes.as_ref() == Some(changes))
+        };
+        if let Some(at) = at
+            && !self.tabs[at].kept
+        {
+            self.tabs[at].kept = true;
+            self.save_tabs(cx);
+            cx.notify();
+        }
+    }
+
+    /// The pull request listed under `key`, whether the filter shows it or not.
+    fn find_item(&self, key: &str, cx: &App) -> Option<Item> {
+        let queue = self.queue.as_ref()?;
+        queue
+            .read(cx)
+            .lists
+            .rows()
+            .find(|item| item.pull.key() == key)
+            .cloned()
+    }
+
+    /// The pull request the showing tab is on, as it's listed or as it last was.
+    fn active_item(&self, cx: &App) -> Option<Item> {
+        let tab = self.tabs.get(self.active?)?;
+        if local::is_local(&tab.key) {
+            return None;
+        }
+        self.find_item(&tab.key, cx).or_else(|| tab.item.clone())
+    }
+
+    /// The tab that follows the selection, if there is one.
+    fn unkept(&self) -> Option<usize> {
+        self.tabs.iter().position(|tab| !tab.kept)
+    }
+
+    /// Whether a note or a review is being written in tab `at`'s changes.
+    fn tab_writing(&self, at: usize, cx: &App) -> bool {
+        let changes = if self.active == Some(at) {
+            self.changes.as_ref()
+        } else {
+            self.tabs[at].parked.changes.as_ref()
+        };
+        changes.is_some_and(|changes| changes.read(cx).is_writing())
+    }
+
+    /// Takes the showing tab's state out of the view's fields, to park it while another shows.
+    fn park(&mut self) -> Parked {
+        Parked {
+            changes: self.changes.take(),
+            replies: std::mem::take(&mut self._replies),
+            scroll: std::mem::replace(&mut self.preview_scroll, ScrollHandle::new()),
+            show_agent: self.show_agent,
+        }
+    }
+
+    /// Puts a tab's parked state back in the view's fields, to show it.
+    fn unpark(&mut self, parked: Parked, cx: &mut Context<Self>) {
+        self.changes = parked.changes;
+        self._replies = parked.replies;
+        self.preview_scroll = parked.scroll;
+        self.set_show_agent(parked.show_agent, cx);
+    }
+
+    /// Whether the changes showing have the keys, so the ones shown next should take them.
+    fn changes_have_keys(&self, window: &Window, cx: &App) -> bool {
+        self.changes.as_ref().is_some_and(|changes| {
+            changes
+                .read(cx)
+                .state
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        })
+    }
+
+    /// Gives the keys to the showing tab's changes, or to the lists if it has none.
+    fn focus_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.changes {
+            Some(changes) => changes.read(cx).state.focus_handle(cx).focus(window, cx),
+            None => self.focus.focus(window, cx),
+        }
+    }
+
+    /// Shows tab `at` as it was left, its pull request selected in the queue if the filter lists it.
+    fn activate(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == Some(at) || at >= self.tabs.len() {
+            return;
+        }
+        let had_keys = self.changes_have_keys(window, cx);
+        if let Some(was) = self.active {
+            self.tabs[was].parked = self.park();
+        }
+        let parked = std::mem::replace(&mut self.tabs[at].parked, Parked::fresh(false));
+        self.unpark(parked, cx);
+        self.active = Some(at);
+        // With more tabs than fit, the strip scrolls to show the one showing.
+        self.tab_scroll.scroll_to_item(at);
+        let key = self.tabs[at].key.clone();
+        // Local Changes are in no row, so the selection stays where it was.
+        if !local::is_local(&key) {
+            let lists = self.lists(cx);
+            let row = lists.rows().position(|item| item.pull.key() == key);
+            if let Some(row) = row {
+                let grouped = settings::current(cx).group_by_repo;
+                self.scroll
+                    .scroll_to_item(row + headings_before(&lists, row, grouped));
+            }
+            // A row the filter hides isn't marked; one that isn't the tab's would be acted on in its place.
+            if self.selected.as_deref() != Some(key.as_str()) {
+                // Shown without being read yet, as passing over a row with `j` is.
+                self.engaged = false;
+            }
+            self.selected = row.map(|_| key);
+            self.synced = self.selected.clone();
+        }
+        // The keys were in the changes put away, so they'd be lost with them.
+        if had_keys {
+            self.focus_tab(window, cx);
+        }
+        self.save_tabs(cx);
+        cx.notify();
+    }
+
+    /// Opens a tab on `key`, after the others, and shows it, with the Agent panel as the window had it.
+    fn new_tab(
+        &mut self,
+        key: String,
+        kept: bool,
+        item: Option<Item>,
+        folder: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let show_agent = self.show_agent;
+        if let Some(was) = self.active {
+            self.tabs[was].parked = self.park();
+        }
+        self.unpark(Parked::fresh(show_agent), cx);
+        self.tabs.push(Tab {
+            key,
+            kept,
+            item,
+            folder,
+            reopen_changes: false,
+            parked: Parked::fresh(show_agent),
+        });
+        let at = self.tabs.len() - 1;
+        self.active = Some(at);
+        self.tab_scroll.scroll_to_item(at);
+        self.save_tabs(cx);
+        cx.notify();
+        at
+    }
+
+    /// Brings the tabs up to a selection moved in the queue: the kept tab on that pull request shows, or else the tab
+    /// that follows the selection moves to it. With `follow`, how it moved, the changes stay open if they were.
+    fn follow_tab(
+        &mut self,
+        follow: Option<Follow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Followed {
+        if self.selected == self.synced {
+            return Followed::Stayed;
+        }
+        self.synced = self.selected.clone();
+        let Some(key) = self.selected.clone() else {
+            // With nothing selected the tab following it has nothing to show, unless it's being written in.
+            if let Some(at) = self.unkept() {
+                if self.tab_writing(at, cx) {
+                    self.tabs[at].kept = true;
+                } else {
+                    self.drop_tab(at, window, cx);
+                }
+            }
+            return Followed::Stayed;
+        };
+        let had = self
+            .changes
+            .as_ref()
+            .map(|changes| changes.read(cx).pull_key().is_some());
+        let had_keys = self.changes_have_keys(window, cx);
+        if let Some(at) = self.tabs.iter().position(|tab| tab.key == key) {
+            let kept = self.tabs[at].kept;
+            self.activate(at, window, cx);
+            return if kept {
+                Followed::Kept
+            } else {
+                Followed::Unkept
+            };
+        }
+        // A note half written keeps its tab, rather than going with it.
+        if let Some(at) = self.unkept()
+            && self.tab_writing(at, cx)
+        {
+            self.tabs[at].kept = true;
+        }
+        let item = self.find_item(&key, cx);
+        match self.unkept() {
+            Some(at) if self.active == Some(at) => {
+                let tab = &mut self.tabs[at];
+                tab.key = key.clone();
+                tab.item = item;
+            }
+            Some(at) => {
+                let show_agent = self.show_agent;
+                let tab = &mut self.tabs[at];
+                tab.key = key.clone();
+                tab.item = item;
+                tab.parked = Parked::fresh(show_agent);
+                self.activate(at, window, cx);
+            }
+            None => {
+                self.new_tab(key.clone(), false, item, None, cx);
+            }
+        }
+        // Moving through the queue with the changes open shows each one's changes, as a click on a row does; Local
+        // Changes belong to no row, so only a click moves on from them.
+        let carry = match (follow, had) {
+            (Some(Follow::Clicked), Some(_)) => Some(true),
+            (Some(Follow::Moved), Some(true)) => Some(had_keys),
+            _ => None,
+        };
+        let stale = self
+            .changes
+            .as_ref()
+            .is_some_and(|changes| changes.read(cx).pull_key().as_deref() != Some(key.as_str()));
+        match carry {
+            Some(take_keys) if stale || self.changes.is_none() => {
+                self.show_changes(take_keys, false, window, cx);
+            }
+            _ if stale => {
+                self.changes = None;
+                self._replies = vec![];
+            }
+            _ => {}
+        }
+        if had_keys && self.changes.is_none() {
+            self.focus.focus(window, cx);
+        }
+        self.save_tabs(cx);
+        Followed::Unkept
+    }
+
+    /// Keeps the showing tab open, rather than following the selection: you've done something in it.
+    fn keep_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(at) = self.active
+            && !self.tabs[at].kept
+        {
+            self.tabs[at].kept = true;
+            self.save_tabs(cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes tab `at`, unless something's being written in it, and shows the one beside it.
+    fn close_tab(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if at >= self.tabs.len() {
+            return;
+        }
+        if self.tab_writing(at, cx) {
+            self.say(
+                t!("Post or cancel what you're writing in it first.").into_owned(),
+                cx,
+            );
+            return;
+        }
+        let was_active = self.active == Some(at);
+        self.drop_tab(at, window, cx);
+        if was_active {
+            match self.tabs.len() {
+                0 => {
+                    self.selected = None;
+                    self.synced = None;
+                }
+                len => self.activate(at.min(len - 1), window, cx),
+            }
+            self.focus_tab(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Takes tab `at` out of the strip, with what it held.
+    fn drop_tab(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == Some(at) {
+            let had_keys = self.changes_have_keys(window, cx);
+            drop(self.park());
+            self.active = None;
+            if had_keys {
+                self.focus.focus(window, cx);
+            }
+        }
+        self.tabs.remove(at);
+        if let Some(active) = self.active
+            && active > at
+        {
+            self.active = Some(active - 1);
+        }
+        self.save_tabs(cx);
+        cx.notify();
+    }
+
+    /// Shows the tab `by` places along from the one showing, round from one end to the other.
+    fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.tabs.len() as isize;
+        if len == 0 {
+            return;
+        }
+        let at = self
+            .active
+            .map_or(0, |at| (at as isize + by).rem_euclid(len));
+        self.activate(at as usize, window, cx);
+        self.engaged = self.selected.is_some();
+        self.focus_tab(window, cx);
+    }
+
+    /// Remembers the kept tabs, to open again at the next launch. Not the examples', which are made up.
+    fn save_tabs(&self, cx: &mut App) {
+        if !self.keeps_tabs || self.examples(cx) {
+            return;
+        }
+        let mut active = None;
+        let mut tabs = vec![];
+        for (at, tab) in self.tabs.iter().enumerate().filter(|(_, tab)| tab.kept) {
+            let saved = match &tab.folder {
+                Some(folder) => redpen_core::OpenTab::Local {
+                    folder: folder.clone(),
+                },
+                None if local::is_local(&tab.key) => continue,
+                None => {
+                    let changes = if self.active == Some(at) {
+                        self.changes.is_some()
+                    } else {
+                        tab.parked.changes.is_some()
+                    };
+                    redpen_core::OpenTab::Pull {
+                        key: tab.key.clone(),
+                        changes: changes || tab.reopen_changes,
+                    }
+                }
+            };
+            // The tab to show once it's back counts as showing until it is, or quitting first would forget it.
+            let showing = match &self.reopening {
+                Some(pending) => pending.same_tab(&saved),
+                None => self.active == Some(at),
+            };
+            if showing {
+                active = Some(tabs.len());
+            }
+            tabs.push(saved);
+        }
+        restore::set_tabs(tabs, active, cx);
+    }
+
+    /// Shows the tab that was showing when the app quit once it's back, and a reopened tab's changes once its pull
+    /// request is listed, which the first refresh may take a while to do.
+    fn finish_reopening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = self.reopening.clone() {
+            let found = self.tabs.iter().position(|tab| match &pending {
+                redpen_core::OpenTab::Pull { key, .. } => tab.key == *key,
+                redpen_core::OpenTab::Local { folder } => tab.folder.as_ref() == Some(folder),
+            });
+            let listed = match &pending {
+                redpen_core::OpenTab::Pull { key, .. } => self.find_item(key, cx).is_some(),
+                redpen_core::OpenTab::Local { .. } => true,
+            };
+            let refreshed = self
+                .queue
+                .as_ref()
+                .is_some_and(|queue| queue.read(cx).refreshed.is_some());
+            match found {
+                // Something's been chosen meanwhile, which wins.
+                _ if self.active.is_some() => self.reopening = None,
+                Some(at) if listed || refreshed => {
+                    self.reopening = None;
+                    self.activate(at, window, cx);
+                    self.focus_tab(window, cx);
+                }
+                // Local Changes still being read, or a pull request not listed yet.
+                Some(_) => {}
+                None if matches!(pending, redpen_core::OpenTab::Local { .. }) && !refreshed => {}
+                None => self.reopening = None,
+            }
+        }
+        if let Some(at) = self.active
+            && self.tabs[at].reopen_changes
+            && self.changes.is_none()
+            && self.active_item(cx).is_some()
+        {
+            self.tabs[at].reopen_changes = false;
+            self.show_changes(true, true, window, cx);
+        }
+    }
+
+    /// Opens the tabs kept when the app last quit, none of them showing: pull requests by key, found once the queue
+    /// lists them, and Local Changes read from their clones again.
+    fn reopen_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (saved, active) = restore::tabs(cx);
+        self.reopening = active.and_then(|at| saved.get(at)).cloned();
+        for (index, tab) in saved.into_iter().enumerate() {
+            match tab {
+                redpen_core::OpenTab::Pull { key, changes } => self.tabs.push(Tab {
+                    item: self.find_item(&key, cx),
+                    key,
+                    kept: true,
+                    folder: None,
+                    reopen_changes: changes,
+                    parked: Parked::fresh(false),
+                }),
+                redpen_core::OpenTab::Local { folder } => {
+                    cx.spawn_in(window, async move |this, cx| {
+                        let opened = cx
+                            .background_spawn({
+                                let folder = folder.clone();
+                                async move { Checkout::open(&folder) }
+                            })
+                            .await;
+                        let checkout = match opened {
+                            Ok(checkout) => checkout,
+                            Err(error) => {
+                                tracing::info!(
+                                    "local changes in {} not reopened: {error}",
+                                    folder.display()
+                                );
+                                return;
+                            }
+                        };
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.reopen_local(checkout, index, window, cx);
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+        // Drawn again, which shows the tab that was showing once it's listed.
+        cx.notify();
+    }
+
+    /// Puts reopened Local Changes back in the strip, at `index` or as near as the tabs allow, without showing them.
+    fn reopen_local(
+        &mut self,
+        checkout: Checkout,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(queue), key) = (self.queue.clone(), checkout.key()) else {
+            return;
+        };
+        if self.tabs.iter().any(|tab| tab.key == key) {
+            return;
+        }
+        let folder = checkout.root.clone();
+        let changes = cx.new(|cx| ChangesView::local(checkout, self.split, queue, window, cx));
+        let replies = self.hear_changes(&changes, window, cx);
+        let at = index.min(self.tabs.len());
+        self.tabs.insert(
+            at,
+            Tab {
+                key,
+                kept: true,
+                item: None,
+                folder: Some(folder),
+                reopen_changes: false,
+                parked: Parked {
+                    changes: Some(changes),
+                    replies,
+                    ..Parked::fresh(false)
+                },
+            },
+        );
+        if let Some(active) = self.active
+            && active >= at
+        {
+            self.active = Some(active + 1);
+        }
+        cx.notify();
+    }
+
+    /// The strip of tabs over the middle column: one per open pull request or Local Changes, the one following the
+    /// selection in italics.
+    fn tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let (foreground, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let tabs = self.tabs.iter().enumerate().map(|(at, tab)| {
+            let (label, tip) = match &tab.item {
+                Some(item) => (
+                    format!("#{} {}", item.pull.number, item.pull.title),
+                    format!(
+                        "{}#{}: {}",
+                        item.pull.repo, item.pull.number, item.pull.title
+                    ),
+                ),
+                None => {
+                    let changes = if self.active == Some(at) {
+                        self.changes.as_ref()
+                    } else {
+                        tab.parked.changes.as_ref()
+                    };
+                    let name = changes.map_or_else(
+                        || tab.key.rsplit(':').next().unwrap_or(&tab.key).to_string(),
+                        |changes| changes.read(cx).name().to_string(),
+                    );
+                    (name.clone(), name)
+                }
+            };
+            let clicked = view.clone();
+            let closed = view.clone();
+            GpuiTab::new()
+                .debug_selector(move || format!("tab-{at}"))
+                .child(
+                    div()
+                        .max_w(rems(16.))
+                        .truncate()
+                        .when(!tab.kept, |label| label.italic())
+                        // The themes draw the tab showing much like the rest in dark, so the others' labels are
+                        // dimmed as well.
+                        .when_else(
+                            self.active == Some(at),
+                            |label| label.text_color(foreground),
+                            |label| label.text_color(muted),
+                        )
+                        .child(label),
+                )
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .suffix(
+                    gpui_kit::component::button::Button::new(("close-tab", at))
+                        .icon(IconName::Close)
+                        .ghost()
+                        .xsmall()
+                        .tooltip(t!("Close Tab").into_owned())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            let _ = closed.update(cx, |this, cx| this.close_tab(at, window, cx));
+                        }),
+                )
+                .on_click(move |event, window, cx| {
+                    let _ = clicked.update(cx, |this, cx| {
+                        this.activate(at, window, cx);
+                        this.engaged = this.selected.is_some();
+                        this.focus_tab(window, cx);
+                        this.want_talk(cx);
+                        this.follow_reading(cx);
+                        // A double click keeps it, as Keep Tab Open does.
+                        if event.click_count() == 2 {
+                            this.keep_active(cx);
+                        }
+                    });
+                })
+        });
+        TabBar::new("tabs")
+            .track_scroll(&self.tab_scroll)
+            .selected_index(self.active.unwrap_or(usize::MAX))
+            .children(tabs)
+            .into_any_element()
     }
 
     fn with_agent(
@@ -897,7 +1635,7 @@ impl MainView {
     /// Asks when to snooze the selected pull request, or exclude its repository, until: a day on a calendar, or
     /// typed as `fri 3pm`, `+2h` or `next mon`. The prompt sits over the lists and takes the keys until it's done.
     fn ask_until(&mut self, what: Until, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.selected_item(cx) else {
+        let Some(item) = self.target_item(cx) else {
             return;
         };
         let now = Zoned::now();
@@ -952,7 +1690,7 @@ impl MainView {
     /// Excludes the selected pull request's repository until `until`, or with none for good, keeping the selection
     /// where it was.
     fn exclude_until(&mut self, until: Option<Timestamp>, cx: &mut Context<Self>) {
-        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
+        let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) else {
             return;
         };
         let at = self.position(&self.lists(cx)).unwrap_or(0) as isize;
@@ -988,20 +1726,25 @@ impl MainView {
         Some(found.unwrap_or(0))
     }
 
-    /// The pull request the window is about: the one whose changes are open, or else the one selected, if one is.
+    /// The pull request the window is about: the showing tab's, filtered out or not, or else the one selected, if one
+    /// is. Local Changes are about none.
     fn shown_item(&self, cx: &App) -> Option<Item> {
-        if let Some(key) = self
-            .changes
-            .as_ref()
-            .and_then(|changes| changes.read(cx).pull_key())
-        {
-            return self
-                .lists(cx)
-                .rows()
-                .find(|item| item.pull.key() == key)
-                .cloned();
+        if self.active.is_some() {
+            return self.active_item(cx);
         }
         self.selected.as_ref()?;
+        self.selected_item(cx)
+    }
+
+    /// The pull request a Command acts on: the showing tab's, which a kept tab keeps though the filter hides its row,
+    /// or else the selected row's. Local Changes are no pull request.
+    fn target_item(&self, cx: &App) -> Option<Item> {
+        if let Some(key) = &self.palette_target {
+            return self.find_item(key, cx);
+        }
+        if self.active.is_some() {
+            return self.active_item(cx);
+        }
         self.selected_item(cx)
     }
 
@@ -1013,19 +1756,8 @@ impl MainView {
 
     /// Moves the selection to row `to`, kept within the rows.
     /// A click on the `index`th row: it's selected and shown beside the queue, its changes in place of the ones open.
-    /// While a note or a review is being written in the changes, the click does nothing but say why, since moving on
-    /// would throw it away.
+    /// A note or a review being written keeps its tab, so nothing's lost moving on.
     fn click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .changes
-            .as_ref()
-            .is_some_and(|changes| changes.read(cx).is_writing())
-        {
-            self.said =
-                Some(t!("Post or cancel what you're writing in the changes first.").into_owned());
-            cx.notify();
-            return;
-        }
         self.select(index as isize, cx);
         self.engaged = true;
         if !self.preview {
@@ -1039,25 +1771,7 @@ impl MainView {
     /// Keeps the open changes on the selected pull request, now that the queue sits beside them and the selection can
     /// move while they're open. Local Changes belong to no row, so only a click on one replaces them.
     fn follow_selection(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(changes) = &self.changes else {
-            return;
-        };
-        let changes = changes.read(cx);
-        if changes.is_writing() || self.selected.is_none() {
-            return;
-        }
-        let showing = changes.pull_key();
-        // The new changes take the keys if the old ones had them, or they'd go with the changes thrown away.
-        let had_keys = changes.state.focus_handle(cx).contains_focused(window, cx);
-        let selected = self.selected_item(cx).map(|item| item.pull.key());
-        if selected.is_none() || showing == selected {
-            return;
-        }
-        match (follow, showing) {
-            (Follow::Clicked, _) => self.show_changes(true, window, cx),
-            (Follow::Moved, Some(_)) => self.show_changes(had_keys, window, cx),
-            (Follow::Moved, None) => {}
-        }
+        self.follow_tab(Some(follow), window, cx);
     }
 
     fn select(&mut self, to: isize, cx: &mut Context<Self>) {
@@ -1097,7 +1811,7 @@ impl MainView {
     /// Snoozes the selected pull request until `until`, or with none, Dismisses it, keeping the selection where it
     /// was in the list.
     fn hold_until(&mut self, until: Option<Timestamp>, cx: &mut Context<Self>) {
-        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
+        let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) else {
             return;
         };
         let at = self.position(&self.lists(cx)).unwrap_or(0) as isize;
@@ -1122,14 +1836,14 @@ impl MainView {
                     return changes.update(cx, |changes, cx| changes.step_file(-1, cx));
                 }
                 // A tour's card is put away first, so Escape doesn't close the changes it's walking through.
-                "app.hide" if changes.read(cx).tour_shown() => {
+                "view.back" if changes.read(cx).tour_shown() => {
                     return changes.update(cx, |changes, cx| changes.tour_hide(cx));
                 }
                 // So is a note's floating card.
-                "app.hide" if changes.read(cx).card_open(cx) => {
+                "view.back" if changes.read(cx).card_open(cx) => {
                     return changes.update(cx, |changes, cx| changes.close_card(cx));
                 }
-                "app.hide" | "queue.changes" => return self.close_changes(window, cx),
+                "view.back" | "queue.changes" => return self.close_changes(window, cx),
                 // Local Changes are read from the clone, so refreshing reads them again, not the forges.
                 "queue.refresh" if local::is_local(&changes.read(cx).key()) => {
                     return changes.update(cx, |changes, cx| changes.reread(cx));
@@ -1219,7 +1933,7 @@ impl MainView {
                 "queue.up" => return self.scroll_preview(-PREVIEW_LINE, cx),
                 "queue.top" => return self.scroll_preview(f32::MIN, cx),
                 "queue.bottom" => return self.scroll_preview(f32::MAX, cx),
-                "app.hide" => {
+                "view.back" => {
                     if self.full {
                         self.full = false;
                     }
@@ -1232,6 +1946,20 @@ impl MainView {
         }
         match name {
             "app.palette" => self.open_palette(window, cx),
+            // Nothing left to step back from: Escape stays put, rather than hiding the app as it once did.
+            "view.back" => {}
+            "tab.next" => self.step_tab(1, window, cx),
+            "tab.previous" => self.step_tab(-1, window, cx),
+            "tab.keep" => self.keep_active(cx),
+            // ⌘W closes the tab showing, and the window once there are none; Close Window (⇧⌘W) always the window.
+            "tab.close" if self.active.is_some() => {
+                if let Some(at) = self.active {
+                    self.close_tab(at, window, cx);
+                }
+            }
+            "tab.close" => {
+                commands::run("file.close", window, cx);
+            }
             "agent.toggle" => self.toggle_agent(window, cx),
             "ask.review" => self.ask_prompt(name, window, cx),
             "ask.summary" => self.ask_prompt(name, window, cx),
@@ -1322,7 +2050,7 @@ impl MainView {
             "queue.top" => self.select(0, cx),
             "queue.bottom" => self.select(isize::MAX, cx),
             "queue.open" => {
-                if let Some(item) = self.selected_item(cx) {
+                if let Some(item) = self.target_item(cx) {
                     cx.open_url(&item.pull.url);
                     self.look_now(cx);
                 }
@@ -1338,7 +2066,7 @@ impl MainView {
                 cx.notify();
             }
             "stack.open" => {
-                if let Some((_, url)) = self.selected_item(cx).and_then(|item| item.stack?.github) {
+                if let Some((_, url)) = self.target_item(cx).and_then(|item| item.stack?.github) {
                     cx.open_url(&url);
                 } else {
                     self.say(t!("GitHub keeps no stack for this one.").into_owned(), cx);
@@ -1347,7 +2075,7 @@ impl MainView {
             "stack.link" => self.copy_stack_command(false, cx),
             "stack.merge" => self.copy_stack_command(true, cx),
             "queue.repo" => {
-                if let Some(item) = self.selected_item(cx) {
+                if let Some(item) = self.target_item(cx) {
                     cx.open_url(&item.pull.repo_url());
                 }
             }
@@ -1356,7 +2084,7 @@ impl MainView {
                 cx.notify();
             }
             "queue.copy" => {
-                if let Some(item) = self.selected_item(cx) {
+                if let Some(item) = self.target_item(cx) {
                     cx.write_to_clipboard(ClipboardItem::new_string(item.pull.url));
                 }
             }
@@ -1530,7 +2258,9 @@ impl MainView {
                     return;
                 };
                 let was = self.selected.replace(key.clone());
+                self.palette_target = Some(key.clone());
                 self.run(name, window, cx);
+                self.palette_target = None;
                 if was.as_ref() != Some(key) {
                     self.selected = was;
                 }
@@ -1625,7 +2355,7 @@ impl MainView {
     /// Copies the `gh stack` command for the selected pull request's stack: `link` to make GitHub keep a stack the
     /// branches make, or `merge` to merge GitHub's stack up to here. Copied, not run: it wants a clone to run in.
     fn copy_stack_command(&mut self, merge: bool, cx: &mut Context<Self>) {
-        let Some(item) = self.selected_item(cx) else {
+        let Some(item) = self.target_item(cx) else {
             return;
         };
         let Some(stack) = item.stack.clone() else {
@@ -1668,7 +2398,7 @@ impl MainView {
 
     /// Puts `mark` on the selected pull request, or takes it off if it's on already.
     fn toggle_mark(&mut self, mark: &str, cx: &mut Context<Self>) {
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
+        if let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| {
                 queue.toggle_mark(&item.pull.key(), mark, cx)
             });
@@ -1677,14 +2407,14 @@ impl MainView {
 
     /// Takes every mark off the selected pull request.
     fn unmark_all(&mut self, cx: &mut Context<Self>) {
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
+        if let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.unmark_all(&item.pull.key(), cx));
         }
     }
 
     /// Asks for a word of your own to mark the selected pull request with.
     fn ask_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) else {
+        let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) else {
             return;
         };
         let used = queue
@@ -1702,7 +2432,7 @@ impl MainView {
 
     /// Notes the selected pull request as seen now, as on opening it in the browser.
     fn look_now(&mut self, cx: &mut Context<Self>) {
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
+        if let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.look(&item.pull.key(), cx));
         }
     }
@@ -1712,7 +2442,7 @@ impl MainView {
         if !(self.preview || self.full) {
             return;
         }
-        if let (Some(item), Some(queue)) = (self.selected_item(cx), self.queue.clone()) {
+        if let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) {
             queue.update(cx, |queue, cx| queue.want_talk(&item.pull, cx));
         }
     }
@@ -2470,6 +3200,20 @@ fn age(at: Timestamp) -> String {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Whatever moved the selection, the tabs follow it before anything's drawn.
+        self.follow_tab(None, window, cx);
+        self.finish_reopening(window, cx);
+        // Each tab remembers its pull request as last listed, to show if it leaves the lists.
+        let listed: Vec<Option<Item>> = self
+            .tabs
+            .iter()
+            .map(|tab| self.find_item(&tab.key, cx))
+            .collect();
+        for (tab, item) in self.tabs.iter_mut().zip(listed) {
+            if item.is_some() {
+                tab.item = item;
+            }
+        }
         // The Agent panel shows the selected pull request's conversation, told as the window draws.
         if let Some((panel, _)) = &self.agent {
             let selected = self.shown_item(cx).map(|item| item.pull.clone());
@@ -2607,14 +3351,14 @@ impl Render for MainView {
                     }),
             )
         });
-        // Only a row that's selected, so the middle column never shows one the queue doesn't mark.
-        let preview = (self.preview && !self.full && self.selected.is_some())
-            .then(|| self.selected_item(cx))
+        // The showing tab's pull request, which is the selected row unless the tab is kept and the filter hides it.
+        let preview = (self.preview && !self.full)
+            .then(|| self.active_item(cx))
             .flatten()
             .map(|item| self.preview_pane(&item, false, cx));
         let sheet = self
             .full
-            .then(|| self.selected_item(cx))
+            .then(|| self.active_item(cx).or_else(|| self.selected_item(cx)))
             .flatten()
             .map(|item| {
                 div()
@@ -2737,6 +3481,15 @@ impl Render for MainView {
                 .into_any_element(),
         };
         let has_middle = middle.is_some();
+        let border = theme.border;
+        let strip = (has_middle && !self.tabs.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "tabs".into())
+                .w_full()
+                .when(!cramped, |strip| strip.border_l_1().border_color(border))
+                .child(self.tab_strip(cx))
+        });
+        let theme = cx.theme();
         // Put away with ⌘B, but only while a pull request is shown in its place: with nothing selected it stays.
         let queue_hidden = restore::queue_hidden(cx);
         let queue_column = v_flex()
@@ -2839,9 +3592,24 @@ impl Render for MainView {
                     .when(!cramped && !self.full && (!queue_hidden || !shows_pull), |body| {
                         body.child(queue_column)
                     })
-                    .children(middle)
-                    .children(sheet)
-                    .when_some(agent, |body, panel| body.child(panel)),
+                    // The tabs run across the pull request and the Agent panel beside it, which are theirs; the queue
+                    // is the window's.
+                    .child(
+                        v_flex()
+                            .when_else(has_middle, |side| side.flex_1(), |side| side.flex_none())
+                            .min_w_0()
+                            .h_full()
+                            .children(strip)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .children(middle)
+                                    .when_some(agent, |body, panel| body.child(panel)),
+                            ),
+                    )
+                    .children(sheet),
             )
             .children(
                 self.leader
@@ -3411,9 +4179,197 @@ mod tests {
         });
         assert_eq!(showing.as_deref(), Some("1:phin-tech/redpen#1"));
         assert_eq!(
-            asked, None,
-            "#1 is filtered out, so there's nothing to ask about, rather than #2"
+            asked.as_deref(),
+            Some("1:phin-tech/redpen#1"),
+            "#1's tab is still the one showing, so it's what's asked about, though the filter hides its row"
         );
+    }
+
+    /// The tabs' pull requests' numbers, in order, with whether each is kept, and which one shows.
+    fn tabs(
+        view: &Entity<MainView>,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<(u64, bool)>, Option<usize>) {
+        view.read_with(cx, |view, cx| {
+            let tabs = view
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let number = view
+                        .find_item(&tab.key, cx)
+                        .map_or(0, |item| item.pull.number);
+                    (number, tab.kept)
+                })
+                .collect();
+            (tabs, view.active)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn moving_through_the_queue_moves_one_tab_rather_than_opening_one_each(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j j j");
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(3, false)], Some(0)));
+    }
+
+    #[gpui_kit::test]
+    fn opening_the_changes_keeps_the_tab_and_each_tab_keeps_its_own(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j c");
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, true)], Some(0)));
+        // On to #2, as the palette's `#` or a link goes, which opens a tab of its own beside #1's, its description
+        // showing.
+        view.update_in(cx, |view, window, cx| {
+            view.select_key("1:phin-tech/redpen#2", window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, true), (2, false)], Some(1)));
+        assert!(
+            view.read_with(cx, |view, _| view.changes.is_none()),
+            "#2 shows its description, as #1's changes were kept in #1's tab"
+        );
+        run(&view, "tab.previous", cx);
+        let showing = view.read_with(cx, |view, cx| {
+            view.changes
+                .as_ref()
+                .and_then(|changes| changes.read(cx).pull_key())
+        });
+        assert_eq!(
+            showing.as_deref(),
+            Some("1:phin-tech/redpen#1"),
+            "#1's changes as they were left"
+        );
+        assert_eq!(selected(&view, cx), Some(1), "and its row selected again");
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_tab_shows_the_one_beside_it_and_the_last_leaves_nothing_selected(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j");
+        run(&view, "tab.keep", cx);
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, true), (2, false)], Some(1)));
+        run(&view, "tab.close", cx);
+        assert_eq!(tabs(&view, cx), (vec![(1, true)], Some(0)));
+        assert_eq!(selected(&view, cx), Some(1));
+        run(&view, "tab.close", cx);
+        assert_eq!(tabs(&view, cx), (vec![], None));
+        assert!(view.read_with(cx, |view, _| view.selected.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_kept_tab_the_filter_hides_is_still_what_commands_act_on(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j c");
+        run(&view, "queue.filter", cx);
+        cx.simulate_input("\"pull 2\"");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        run(&view, "queue.copy", cx);
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some("https://github.com/phin-tech/redpen/pull/1"),
+            "#1's tab shows, so it's #1's address, not the first row's"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn close_window_closes_the_window_though_tabs_are_open(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j");
+        run(&view, "tab.keep", cx);
+        let before = cx.windows().len();
+        run(&view, "file.close", cx);
+        assert_eq!(cx.windows().len(), before - 1);
+    }
+
+    #[gpui_kit::test]
+    fn kept_tabs_come_back_as_they_were_left_the_one_showing_showing_again(
+        cx: &mut TestAppContext,
+    ) {
+        use redpen_core::OpenTab;
+        let pull = |number: u64, changes: bool| OpenTab::Pull {
+            key: format!("1:phin-tech/redpen#{number}"),
+            changes,
+        };
+        cx.update(crate::restore::in_memory);
+        cx.update(|cx| crate::restore::set_tabs(vec![pull(3, false), pull(2, true)], Some(1), cx));
+        let (view, cx) = showing_three(cx);
+        view.update_in(cx, |view, window, cx| {
+            view.keeps_tabs = true;
+            view.reopen_tabs(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(3, true), (2, true)], Some(1)));
+        assert_eq!(selected(&view, cx), Some(2), "its row selected");
+        let showing = view.read_with(cx, |view, cx| {
+            view.changes
+                .as_ref()
+                .and_then(|changes| changes.read(cx).pull_key())
+        });
+        assert_eq!(
+            showing.as_deref(),
+            Some("1:phin-tech/redpen#2"),
+            "with its changes open, as they were"
+        );
+
+        run(&view, "tab.previous", cx);
+        let kept = cx.update(|_, cx| crate::restore::tabs(cx));
+        assert_eq!(kept, (vec![pull(3, false), pull(2, true)], Some(0)));
+    }
+
+    #[gpui_kit::test]
+    fn writing_in_the_changes_keeps_their_tab(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j c");
+        cx.run_until_parked();
+        // A click on another row with the changes open shows its changes, in the tab that follows the selection.
+        let row = cx.debug_bounds("1:phin-tech/redpen#2").expect("its row");
+        cx.simulate_click(row.center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, true), (2, false)], Some(1)));
+        view.update(cx, |view, cx| {
+            let changes = view.changes.clone().expect("#2's changes");
+            changes.update(cx, |_, cx| cx.emit(crate::changes::Wrote));
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs(&view, cx), (vec![(1, true), (2, true)], Some(1)));
+    }
+
+    #[gpui_kit::test]
+    fn escape_with_nothing_open_leaves_the_window_as_it_is(cx: &mut TestAppContext) {
+        let (_view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("escape q");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("filter").is_some(),
+            "the window is still there, its queue showing"
+        );
+        let bound = SHORTCUTS
+            .iter()
+            .filter(|(key, _, _)| *key == "escape" || *key == "q")
+            .all(|(_, name, _)| *name != "app.hide");
+        assert!(bound, "neither hides the app; ⌘H does");
     }
 
     #[gpui_kit::test]
@@ -3454,7 +4410,7 @@ mod tests {
         assert!(cx.debug_bounds("filter").is_some(), "beside the changes");
         width(cx, 700.);
         assert!(cx.debug_bounds("filter").is_none(), "under the changes");
-        run(&view, "app.hide", cx);
+        run(&view, "view.back", cx);
         assert!(
             cx.debug_bounds("filter").is_some(),
             "back once they're put away"

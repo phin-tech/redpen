@@ -12,8 +12,12 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   lists its pull requests too, from `MainView::palette_pulls`.
 - `view.rs`: the main window, in three columns: the queue (the filter and the lists, its width kept as `queue_width` in
   `state.toml`), the selected pull request's description or, with `c`, its changes, and the Agent panel. Clicking
-  another row with the changes open shows that one's changes, unless a note is being written in them. A window too
-  narrow for all three (`CHANGES_LEAST`) has the open changes take the queue's place until Escape.
+  another row with the changes open shows that one's changes; a note being written keeps its tab. A window too
+  narrow for all three (`CHANGES_LEAST`) has the open changes take the queue's place until Escape. The pull request
+  and the Agent panel are under a strip of Tabs (`Tab`), each with its own description or changes, scroll and panel;
+  the active one's are in `MainView`'s own fields, the rest `Parked`. One tab isn't kept and follows the selection
+  (`follow_tab`); opening its changes, writing in them, asking the agent or `tab.keep` keeps it. Kept tabs are in
+  `state.toml` (`OpenTab`). Escape and `q` step back (`view.back`) and do nothing with nothing open; ⌘H hides.
 - `settings.rs`: the Settings window (⌘,), over `redpen_core::Settings`, a TOML file in `~/.config/redpen`, beside
   the database (`data.sqlite`). The window is Typecase's `SettingsFrame`: a sidebar of `Section`s and a search box,
   each section a page of gpui-kit setting groups. A new setting is a `SettingItem` in `page`, drawn with `draw` from

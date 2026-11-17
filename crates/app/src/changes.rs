@@ -281,6 +281,10 @@ pub struct Replied {
     pub message: String,
 }
 
+/// You've written in the changes: kept a note, edited one, promoted one or posted a review, so the tab they're in is
+/// worth keeping open.
+pub struct Wrote;
+
 pub struct ChangesView {
     subject: Subject,
     /// `owner/repo#number`, or the repository and branch, for the heading.
@@ -346,6 +350,7 @@ pub struct ChangesView {
 }
 
 impl EventEmitter<Replied> for ChangesView {}
+impl EventEmitter<Wrote> for ChangesView {}
 
 impl ChangesView {
     /// The changes of `pull`, with `since`, the head commit they were last looked at, if it's changed since.
@@ -1507,12 +1512,14 @@ impl ChangesView {
             return;
         };
         if matches!(composing.target, Target::Review) {
+            cx.emit(Wrote);
             return self.post(window, cx);
         }
         let body = composing.input.read(cx).value().trim().to_string();
         if body.is_empty() {
             return;
         }
+        cx.emit(Wrote);
         if let Target::Edit(id) = composing.target {
             let ink = composing.ink;
             self.queue
@@ -2314,6 +2321,7 @@ impl ChangesView {
             return;
         }
         // An answer to a comment on the Forge isn't part of a review: it's posted to that comment's thread, now.
+        cx.emit(Wrote);
         if note.answers.is_some() {
             return self.post_answer(note, cx);
         }

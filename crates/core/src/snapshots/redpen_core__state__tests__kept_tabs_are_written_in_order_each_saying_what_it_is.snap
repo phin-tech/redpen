@@ -1,0 +1,19 @@
+---
+source: crates/core/src/state.rs
+expression: "toml::to_string(&state).unwrap()"
+---
+welcomed = false
+active_tab = 0
+
+[[tabs]]
+kind = "pull"
+key = "1:phin-tech/redpen#12"
+changes = true
+
+[[tabs]]
+kind = "pull"
+key = "1:phin-tech/redpen#14"
+
+[[tabs]]
+kind = "local"
+folder = "/Users/me/src/redpen"

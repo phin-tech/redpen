@@ -94,6 +94,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Review Local Changes…"), "local.open"),
                 run(t!("Review a Pull Request…"), "queue.pick"),
                 MenuItem::separator(),
+                run(t!("Close Tab"), "tab.close"),
                 run(t!("Close Window"), "file.close"),
             ],
         ),
@@ -117,6 +118,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
             t!("View"),
             vec![
                 run(t!("Refresh"), "queue.refresh"),
+                run(t!("Back"), "view.back"),
                 MenuItem::submenu(menu(t!("Saved Searches"), saved)),
                 MenuItem::separator(),
                 run(t!("Command Palette…"), "app.palette"),
@@ -225,6 +227,10 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
             vec![
                 run(t!("Minimize"), "window.minimize"),
                 run(t!("Zoom"), "window.zoom"),
+                MenuItem::separator(),
+                run(t!("Show Next Tab"), "tab.next"),
+                run(t!("Show Previous Tab"), "tab.previous"),
+                run(t!("Keep Tab Open"), "tab.keep"),
                 MenuItem::separator(),
                 run(t!("Bring All to Front"), "window.front"),
             ],

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 
-use redpen_core::{Frame, Screen, State};
+use redpen_core::{Frame, OpenTab, Screen, State};
 
 use crate::settings;
 
@@ -124,6 +124,22 @@ pub fn files_hidden(cx: &App) -> bool {
 pub fn set_files_hidden(hidden: bool, cx: &mut App) {
     if cx.has_global::<Remembered>() {
         cx.global_mut::<Remembered>().state.files_hidden = hidden;
+    }
+}
+
+/// The tabs kept open when the app last quit, and which of them was showing.
+pub fn tabs(cx: &App) -> (Vec<OpenTab>, Option<usize>) {
+    cx.try_global::<Remembered>()
+        .map(|remembered| (remembered.state.tabs.clone(), remembered.state.active_tab))
+        .unwrap_or_default()
+}
+
+/// Remembers the tabs kept open and which of them shows, to be saved on quitting with the rest.
+pub fn set_tabs(tabs: Vec<OpenTab>, active: Option<usize>, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        let state = &mut cx.global_mut::<Remembered>().state;
+        state.tabs = tabs;
+        state.active_tab = active;
     }
 }
 

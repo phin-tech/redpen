@@ -35,7 +35,13 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-n", "file.new", None),
     ("primary-o", "local.open", None),
     ("primary-shift-o", "queue.pick", None),
-    ("primary-w", "file.close", None),
+    // ⌘W closes a tab, and the window once there are none; ⇧⌘W the window, tabs and all.
+    ("primary-w", "tab.close", None),
+    ("primary-shift-w", "file.close", None),
+    ("ctrl-tab", "tab.next", None),
+    ("primary-shift-]", "tab.next", None),
+    ("ctrl-shift-tab", "tab.previous", None),
+    ("primary-shift-[", "tab.previous", None),
     ("primary-m", "window.minimize", None),
     ("ctrl-primary-f", "window.fullscreen", None),
     ("primary-shift-d", "view.dark", None),
@@ -158,8 +164,9 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ),
     // The kit's Input takes Escape for itself, so putting a note away needs a binding on it.
     ("escape", "changes.cancel-note", Some("Composer > Input")),
-    ("q", "app.hide", Some(LIST)),
-    ("escape", "app.hide", Some(LIST)),
+    // Steps back out of what's open; with nothing open, nothing. Hiding the app is ⌘H.
+    ("q", "view.back", Some(LIST)),
+    ("escape", "view.back", Some(LIST)),
 ];
 
 /// A key sequence with this platform's modifier in place of `primary`. Bindings want a static string, and they're only

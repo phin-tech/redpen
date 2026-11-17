@@ -44,7 +44,7 @@ pub use settings::{
     AcpChoice, Appearance, Cards, ExcludeFor, Excluded, McpServer, NoteFont, NoteSize, SavedSearch,
     Settings, TEXT_SCALES, exclude, excludes, step_text_scale,
 };
-pub use state::{Frame, Screen, State};
+pub use state::{Frame, OpenTab, Screen, State};
 
 /// The app's version: the first `version` in the workspace's Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
