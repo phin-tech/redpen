@@ -8,6 +8,13 @@ description = "Pull requests waiting on your review, and yours waiting on others
 team_id = "J35P7AJDN7"
 op_item = "op://Development/lc6wrq7lltjd47uue26cdxttzu"
 
+# Signing and notarization secrets (APPLE_ID, TEAM_ID, APP_SPECIFIC_PASSWORD, P12 base64-encoded, P12_PASSPHRASE,
+# SPARKLE_PRIVATE_KEY): Infisical Cloud, the project every Phin Tech app shares, env prod. On a Mac, `infisical login`.
+[secrets]
+provider = "infisical"
+project = "ab5ef8f1-af05-4d58-875d-f0e28832d026"
+environment = "prod"
+
 [cargo]
 package = "redpen"
 info_plist = "packaging/Info.plist"

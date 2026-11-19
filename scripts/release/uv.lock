@@ -26,8 +26,8 @@ wheels = [
 
 [[package]]
 name = "app-release"
-version = "1.11.1"
-source = { git = "https://git.phin.tech/sam/app-release?tag=v1.11.1#3bb2622fbc086416a419c09a786757eb3baca3b9" }
+version = "1.12.0"
+source = { git = "https://git.phin.tech/sam/app-release?tag=v1.12.0#e564cf23cc7583fa3d8b6674b9652c77c90c5ca6" }
 dependencies = [
     { name = "bump-my-version" },
     { name = "cyclopts" },
@@ -460,7 +460,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "app-release", git = "https://git.phin.tech/sam/app-release?tag=v1.11.1" }]
+requires-dist = [{ name = "app-release", git = "https://git.phin.tech/sam/app-release?tag=v1.12.0" }]
 
 [[package]]
 name = "rich"
