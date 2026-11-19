@@ -40,6 +40,10 @@ pub fn tree() -> Binding {
                                 "mark",
                                 vec![
                                     ('w', action("waiting for author", "queue.mark-waiting")),
+                                    (
+                                        'o',
+                                        action("waiting on review", "queue.mark-waiting-review"),
+                                    ),
                                     ('b', action("blocked", "queue.mark-blocked")),
                                     ('t', action("needs testing", "queue.mark-testing")),
                                     ('r', action("reviewed", "queue.mark-reviewed")),

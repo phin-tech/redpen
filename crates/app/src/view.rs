@@ -2280,6 +2280,7 @@ impl MainView {
                 }
             }
             "queue.mark-waiting" => self.toggle_mark("waiting-for-author", cx),
+            "queue.mark-waiting-review" => self.toggle_mark("waiting-on-review", cx),
             "queue.mark-blocked" => self.toggle_mark("blocked", cx),
             "queue.mark-testing" => self.toggle_mark("needs-testing", cx),
             "queue.mark-reviewed" => self.toggle_mark("reviewed", cx),
@@ -3787,7 +3788,21 @@ fn headings_before(lists: &Lists, to: usize, grouped: bool) -> usize {
 /// What each filter can be: the repositories, authors and marks in `queue`'s lists, and the states.
 fn filter_choices(queue: Option<&Entity<Queue>>, key: &str, cx: &App) -> Vec<Choice> {
     match key {
-        "repo" | "org" | "author" | "label" | "topic" => queue
+        "author" => std::iter::once(Choice::new(
+            redpen_core::ME,
+            t!("me — you, on each account").into_owned(),
+        ))
+        .chain(
+            queue
+                .map(|queue| queue.read(cx).lists.values(key))
+                .unwrap_or_default()
+                .into_iter()
+                // A login that is `me` would be offered twice, and means the same either way.
+                .filter(|author| !author.eq_ignore_ascii_case(redpen_core::ME))
+                .map(Choice::plain),
+        )
+        .collect(),
+        "repo" | "org" | "label" | "topic" => queue
             .map(|queue| queue.read(cx).lists.values(key))
             .unwrap_or_default()
             .into_iter()
@@ -4751,6 +4766,31 @@ mod tests {
         cx.simulate_input("is:f");
         cx.run_until_parked();
         assert!(cx.debug_bounds("filter-suggestion-0").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_bar_still_suggests_after_a_filter_is_set(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("author:");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("ma");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("filter-suggestion-0").is_some(),
+            "after a pill made in the bar"
+        );
+        let filters = super::Filters::from_query("author:me", &redpen_core::filter_kinds());
+        view.update_in(cx, |view, window, cx| {
+            view.show_filters(filters, window, cx)
+        });
+        cx.simulate_keystrokes("/");
+        cx.simulate_input("ma");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("filter-suggestion-0").is_some(),
+            "after a pill set from a Saved Search"
+        );
     }
 
     #[gpui_kit::test]

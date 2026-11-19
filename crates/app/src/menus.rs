@@ -229,6 +229,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Exclude the Repository until…"), "queue.exclude-until"),
                 MenuItem::separator(),
                 run(t!("Mark Waiting for Author"), "queue.mark-waiting"),
+                run(t!("Mark Waiting on Review"), "queue.mark-waiting-review"),
                 run(t!("Mark Blocked"), "queue.mark-blocked"),
                 run(t!("Mark Needs Testing"), "queue.mark-testing"),
                 run(t!("Mark Reviewed"), "queue.mark-reviewed"),

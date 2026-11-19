@@ -30,8 +30,8 @@ Changes, the branch there reviewed before it's a pull request.";
 /// The protocol versions this server speaks, newest first.
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const FILTER_HELP: &str = "Narrows the list as Red Pen's filter bar does: repo:owner/name, org:owner, author:login, \
-label:name (or +name), topic:name, mark:waiting-for-author|blocked|needs-testing|reviewed, is:direct|return|team|mine|your-move|waiting|draft|following|changed|bot|\
+const FILTER_HELP: &str = "Narrows the list as Red Pen's filter bar does: repo:owner/name, org:owner, author:login (me for you), \
+label:name (or +name), topic:name, mark:waiting-for-author|waiting-on-review|blocked|needs-testing|reviewed, is:direct|return|team|mine|your-move|waiting|draft|following|changed|bot|\
 stacked|failing|pending|passing|conflicts, and words to find in the title, repository, author or branch. -x, !x or \
 NOT x leaves x out; \"a phrase\" stays together.";
 

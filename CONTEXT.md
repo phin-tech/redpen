@@ -58,7 +58,7 @@ request that concerns you is in the Review Queue or Your Pulls instead, wherever
 _Avoid_: watching, subscribed (the Forge's own words, for its notifications)
 
 **Mark**:
-A word of your own on a pull request, such as "waiting for author", "blocked", "reviewed" or any you type, kept in Red
+A word of your own on a pull request, such as "waiting for author", "waiting on review", "blocked", "reviewed" or any you type, kept in Red
 Pen; the Forge never knows. A pull request can have several. Unlike a Snooze or a Dismiss, it hides nothing.
 _Avoid_: status (Red Pen's word for where a pull request stands), tag, label (the Forge's)
 

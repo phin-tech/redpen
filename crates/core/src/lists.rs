@@ -188,8 +188,10 @@ pub fn stacks(pulls: &[Pull]) -> HashMap<String, Stack> {
 }
 
 /// The marks you can put on a pull request: what's written, and what's shown.
-pub const MARKS: [(&str, &str); 4] = [
+pub const MARKS: [(&str, &str); 5] = [
     ("waiting-for-author", "waiting for author"),
+    // Ready on your side and waiting for someone else to review it.
+    ("waiting-on-review", "waiting on review"),
     ("blocked", "blocked"),
     ("needs-testing", "needs testing"),
     // Done with it, as far as you're concerned, whatever the Forge has; a `marked` hook can log it.
@@ -452,6 +454,9 @@ pub fn filter_kinds() -> Vec<Kind> {
     ]
 }
 
+/// What `author:` takes for you, on each pull request's own Account.
+pub const ME: &str = "me";
+
 /// What `is:` can say of a pull request, and what each means.
 pub const IS: [(&str, &str); 16] = [
     ("direct", "Asked of you by name"),
@@ -517,7 +522,10 @@ impl Narrow {
         match key {
             "repo" => same(&pull.repo),
             "org" => same(pull.repo.split('/').next().unwrap_or_default()),
-            "author" => same(&pull.author),
+            // `me` is whoever you are on the pull request's Account, so it works across them.
+            "author" => {
+                same(&pull.author) || (same(ME) && pull.author.eq_ignore_ascii_case(&pull.viewer))
+            }
             "label" => pull.labels.iter().any(|label| same(&label.name)),
             "topic" => pull.topics.iter().any(|topic| same(topic)),
             "mark" => item.marks.iter().any(|mark| same(mark)),
@@ -859,6 +867,40 @@ mod tests {
     }
 
     #[test]
+    fn author_me_is_you_on_each_pull_requests_own_account() {
+        use super::Narrow;
+        let mut work = pull(1);
+        work.viewer = "sam-work".to_string();
+        work.author = "Sam-Work".to_string();
+        let mut home = pull(2);
+        home.account = 2;
+        home.viewer = "sam-phinizy".to_string();
+        home.author = "sam-phinizy".to_string();
+        let mut theirs = asked(3);
+        theirs.viewer = "sam-work".to_string();
+        theirs.requested = vec![Reviewer::User("sam-work".to_string())];
+        let lists = Lists::make_seen(
+            vec![work, home, theirs],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            at("12:00"),
+        );
+        let numbers = |query: &str| -> Vec<u64> {
+            let mut numbers: Vec<u64> = lists
+                .narrowed(&Narrow::parse(query))
+                .rows()
+                .map(|item| item.pull.number)
+                .collect();
+            numbers.sort();
+            numbers
+        };
+        assert_eq!(numbers("author:me"), [1, 2]);
+        assert_eq!(numbers("-author:me"), [3]);
+        assert_eq!(numbers("author:ana"), [3], "a login is still a login");
+    }
+
+    #[test]
     fn a_mark_shows_on_its_row_and_narrows_the_lists() {
         use super::{Narrow, mark_said};
         let marks = HashMap::from([(
@@ -915,6 +957,7 @@ mod tests {
             offered,
             [
                 "waiting-for-author",
+                "waiting-on-review",
                 "blocked",
                 "needs-testing",
                 "reviewed",

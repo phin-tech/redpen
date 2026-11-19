@@ -111,6 +111,7 @@ pub const COMMANDS: &[&str] = &[
     "queue.mark-reviewed",
     "queue.mark-testing",
     "queue.mark-waiting",
+    "queue.mark-waiting-review",
     "queue.next",
     "queue.open",
     "queue.pick",
