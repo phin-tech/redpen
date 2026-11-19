@@ -6643,7 +6643,7 @@ dependencies = [
 
 [[package]]
 name = "redpen"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "anyhow",
  "futures",
@@ -6673,7 +6673,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-core"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "grep-regex",
  "grep-searcher",
@@ -6698,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "anyhow",
  "jiff",
@@ -6712,7 +6712,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-mcp"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "insta",
  "jiff",
