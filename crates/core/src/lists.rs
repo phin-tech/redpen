@@ -386,7 +386,13 @@ impl Lists {
 
     /// The lists with each one's pull requests together by repository, the repositories in order of name and each
     /// one's pull requests in the order the list had them.
-    pub fn grouped_by_repo(mut self) -> Lists {
+    pub fn grouped_by_repo(self) -> Lists {
+        self.arranged(None, Group::Repo)
+    }
+
+    /// The lists in `sort`'s order, or each one's own, then together under `group`'s headings, the headings in order
+    /// of name and each one's pull requests in that order.
+    pub fn arranged(mut self, sort: Option<Sort>, group: Group) -> Lists {
         for list in [
             &mut self.picked,
             &mut self.review,
@@ -396,7 +402,28 @@ impl Lists {
             &mut self.drafts,
             &mut self.following,
         ] {
-            list.sort_by_key(|item| item.pull.repo.to_lowercase());
+            if let Some(sort) = sort {
+                list.sort_by(|a, b| {
+                    let (a, b) = (&a.pull, &b.pull);
+                    let order = match sort.by {
+                        SortBy::Opened => a.opened.cmp(&b.opened),
+                        SortBy::Updated => b.activity.cmp(&a.activity),
+                        SortBy::Repo => a.repo.to_lowercase().cmp(&b.repo.to_lowercase()),
+                        SortBy::Author => a.author.to_lowercase().cmp(&b.author.to_lowercase()),
+                        SortBy::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                        SortBy::Number => a.number.cmp(&b.number),
+                    };
+                    if sort.reversed {
+                        order.reverse()
+                    } else {
+                        order
+                    }
+                });
+            }
+            // Stable, so each group keeps the order just made.
+            if group != Group::Nothing {
+                list.sort_by_cached_key(|item| group.of(item).unwrap_or_default().to_lowercase());
+            }
         }
         self
     }
@@ -438,6 +465,111 @@ pub struct Narrow {
     pub words: Vec<String>,
     /// Words that mustn't be, lowercase.
     pub excluded: Vec<String>,
+    /// `sort:`, the order each list is in; none for its own (`-sort:` the other way round).
+    pub sort: Option<Sort>,
+    /// `group:`, what each list's pull requests are put together under; none for what View › Group by Repository says.
+    pub group: Option<Group>,
+}
+
+/// An order for a list, from `sort:` in the filter: what by, and whether the other way round (`-sort:opened`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub by: SortBy,
+    pub reversed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortBy {
+    /// Oldest first.
+    Opened,
+    /// Most recently active first.
+    Updated,
+    Repo,
+    Author,
+    Title,
+    /// Lowest first.
+    Number,
+}
+
+/// What `sort:` takes, and what the filter bar says of each.
+pub const SORTS: [(&str, &str); 6] = [
+    ("opened", "Oldest opened first"),
+    ("updated", "Most recently active first"),
+    ("repo", "By repository"),
+    ("author", "By author"),
+    ("title", "By title"),
+    ("number", "By number"),
+];
+
+impl SortBy {
+    fn named(name: &str) -> Option<SortBy> {
+        Some(match name.to_lowercase().as_str() {
+            "opened" | "created" | "age" => SortBy::Opened,
+            "updated" | "activity" | "active" => SortBy::Updated,
+            "repo" | "repository" => SortBy::Repo,
+            "author" => SortBy::Author,
+            "title" => SortBy::Title,
+            "number" => SortBy::Number,
+            _ => return None,
+        })
+    }
+}
+
+/// What a list's pull requests are put together under, each under a heading, from `group:` in the filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Repo,
+    Org,
+    Author,
+    /// Under its first label; those with none together.
+    Label,
+    /// Under its first mark; those with none together.
+    Mark,
+    /// No headings, whatever View › Group by Repository says.
+    Nothing,
+}
+
+/// What `group:` takes, and what the filter bar says of each.
+pub const GROUPS: [(&str, &str); 6] = [
+    ("repo", "Under each repository"),
+    ("org", "Under each organization"),
+    ("author", "Under each author"),
+    ("label", "Under each one's first label"),
+    ("mark", "Under each one's first mark"),
+    ("none", "No headings"),
+];
+
+impl Group {
+    fn named(name: &str) -> Option<Group> {
+        Some(match name.to_lowercase().as_str() {
+            "repo" | "repository" => Group::Repo,
+            "org" | "owner" => Group::Org,
+            "author" => Group::Author,
+            "label" => Group::Label,
+            "mark" => Group::Mark,
+            "none" | "nothing" => Group::Nothing,
+            _ => return None,
+        })
+    }
+
+    /// The heading `item` goes under; none with no groups.
+    pub fn of(self, item: &Item) -> Option<String> {
+        let pull = &item.pull;
+        Some(match self {
+            Group::Repo => pull.repo.clone(),
+            Group::Org => pull.repo.split('/').next().unwrap_or_default().to_string(),
+            Group::Author => pull.author.clone(),
+            Group::Label => pull
+                .labels
+                .first()
+                .map_or_else(|| "No label".to_string(), |label| label.name.clone()),
+            Group::Mark => item
+                .marks
+                .first()
+                .map_or_else(|| "No mark".to_string(), |mark| mark_said(mark)),
+            Group::Nothing => return None,
+        })
+    }
 }
 
 /// The filters the filter bar reads, with what each is called and written as: one list for the bar and for
@@ -451,6 +583,8 @@ pub fn filter_kinds() -> Vec<Kind> {
         Kind::new("topic", "Topic"),
         Kind::new("mark", "Your Mark"),
         Kind::new("is", "State"),
+        Kind::new("sort", "Sort by"),
+        Kind::new("group", "Group by"),
     ]
 }
 
@@ -499,21 +633,41 @@ impl Narrow {
     pub fn from_filters(filters: &Filters) -> Narrow {
         let pair = |filter: &typecase_query::Filter| (filter.key.clone(), filter.value.clone());
         let search = filters.search();
+        // Sorting and grouping arrange the lists rather than narrow them; the last of each counts.
+        let arranging = |pill: &&typecase_query::Filter| pill.key == "sort" || pill.key == "group";
+        let sort = filters
+            .pills
+            .iter()
+            .rfind(|pill| pill.key == "sort")
+            .and_then(|pill| {
+                let (reversed, name) = match pill.value.strip_prefix('-') {
+                    Some(name) => (!pill.negated, name),
+                    None => (pill.negated, pill.value.as_str()),
+                };
+                SortBy::named(name).map(|by| Sort { by, reversed })
+            });
+        let group = filters
+            .pills
+            .iter()
+            .rfind(|pill| pill.key == "group")
+            .and_then(|pill| Group::named(&pill.value));
         Narrow {
             only: filters
                 .pills
                 .iter()
-                .filter(|pill| !pill.negated)
+                .filter(|pill| !pill.negated && !arranging(pill))
                 .map(pair)
                 .collect(),
             not: filters
                 .pills
                 .iter()
-                .filter(|pill| pill.negated)
+                .filter(|pill| pill.negated && !arranging(pill))
                 .map(pair)
                 .collect(),
             words: search.words,
             excluded: search.excluded,
+            sort,
+            group,
         }
     }
 
@@ -975,6 +1129,49 @@ mod tests {
             Lists::default().marks().len(),
             super::MARKS.len(),
             "the usual ones, with nothing marked"
+        );
+    }
+
+    #[test]
+    fn sort_and_group_in_the_filter_arrange_the_lists_and_narrow_nothing() {
+        let narrow = super::Narrow::parse("sort:-number group:org is:failing");
+        assert_eq!(
+            narrow.sort,
+            Some(super::Sort {
+                by: super::SortBy::Number,
+                reversed: true
+            })
+        );
+        assert_eq!(narrow.group, Some(super::Group::Org));
+        assert_eq!(narrow.only, [("is".to_string(), "failing".to_string())]);
+        let reversed = super::Narrow::parse("-sort:opened");
+        assert!(reversed.sort.is_some_and(|sort| sort.reversed));
+        assert!(reversed.not.is_empty());
+        assert_eq!(super::Narrow::parse("sort:nonsense").sort, None);
+    }
+
+    #[test]
+    fn a_list_sorted_by_number_and_grouped_by_author_keeps_that_order_under_each() {
+        let mut one = asked(1);
+        one.author = "zed".to_string();
+        let mut two = asked(2);
+        two.author = "ana".to_string();
+        let mut three = asked(3);
+        three.author = "zed".to_string();
+        let lists = Lists::make(vec![one, two, three], &HashMap::new(), at("12:00"));
+        let sort = Some(super::Sort {
+            by: super::SortBy::Number,
+            reversed: true,
+        });
+        let numbers =
+            |lists: Lists| -> Vec<u64> { lists.rows().map(|item| item.pull.number).collect() };
+        assert_eq!(
+            numbers(lists.clone().arranged(sort, super::Group::Nothing)),
+            [3, 2, 1]
+        );
+        assert_eq!(
+            numbers(lists.arranged(sort, super::Group::Author)),
+            [2, 3, 1]
         );
     }
 

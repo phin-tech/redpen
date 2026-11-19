@@ -35,8 +35,8 @@ pub use files::{move_files, write_atomically};
 pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
 pub use links::{link_target, path_from_file_url, pull_to_pick, repo_to_follow, repos_to_match};
 pub use lists::{
-    Hold, IS, Item, Lists, MARKS, ME, Narrow, Section, SnoozeFor, Stack, filter_kinds, mark_said,
-    mark_word, stacks,
+    GROUPS, Group, Hold, IS, Item, Lists, MARKS, ME, Narrow, SORTS, Section, SnoozeFor, Sort,
+    SortBy, Stack, filter_kinds, mark_said, mark_word, stacks,
 };
 pub use locale::best_locale;
 pub use pull::{

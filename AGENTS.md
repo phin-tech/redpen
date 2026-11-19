@@ -74,6 +74,17 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   `open_with` tool and `redpen open-with [name pull]` (`crates/mcp/src/open_with.rs`, told where the settings file is
   by `configure_open_with` as the binary starts) list them and run one by name, never a command of the agent's own;
   a specialist can't.
+- `pull_actions.rs`: what's done to a pull request on its Forge (`pull.*`, Pull Request › On the Forge, `Space p c`):
+  close with a note, reopen, comment, approve or ask for changes (`post_review` with no lines), merge (squash, merge,
+  rebase) or merge when it's ready, bring up to date with its base, ready for review or a draft again, ask for
+  reviewers, add or take off labels. `redpen_forges::act` (`crates/forges/src/actions.rs`) asks the Forge: GitHub's
+  REST API, and its GraphQL for drafts and auto-merge; Forgejo and Gitea, whose drafts are a `WIP:` title. Each asks
+  for what it needs in a dialog, or before a merge, a confirmation, then refreshes that pull request
+  (`Queue::refresh_one`, also `r` in the lists).
+- Sorting and grouping are filter words, so a Saved Search keeps them: `sort:` (`opened`, `updated`, `repo`, `author`,
+  `title`, `number`; `-sort:` or `sort:-x` the other way round) and `group:` (`repo`, `org`, `author`, `label`,
+  `mark`, `none`), read into `Narrow::sort` and `group` and applied by `Lists::arranged`. With no `group:`, View ›
+  Group by Repository decides (`MainView::group`).
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in

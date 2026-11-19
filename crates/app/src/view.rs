@@ -21,8 +21,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
 use redpen_core::{
-    Change, Checks, CommentKind, ExcludeFor, IS, Item, Label, Lists, Narrow, Reviewer, Section,
-    SnoozeFor, Verdict, mark_said,
+    Change, Checks, CommentKind, ExcludeFor, GROUPS, Group, IS, Item, Label, Lists, Narrow,
+    Reviewer, SORTS, Section, SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
 use typecase::shell::{self, Footer, Lead};
@@ -959,6 +959,35 @@ impl MainView {
         }
     }
 
+    /// Does pull request Command `name` to the pull request a Command acts on, on its Forge (`pull_actions.rs`), and
+    /// once it's done says so and fetches it again, so the lists show what's changed.
+    fn pull_action(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            self.say(
+                t!("These are made up, so there's no Forge to change them on.").into_owned(),
+                cx,
+            );
+            return;
+        }
+        let Some(item) = self.target_item(cx) else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let pull = item.pull.clone();
+        crate::pull_actions::run(name, item.pull, window, cx, move |said, cx| {
+            let _ = this.update(cx, |this, cx| match said {
+                Ok(said) => {
+                    this.say(said, cx);
+                    if let Some(queue) = this.queue.clone() {
+                        let refreshing = queue.update(cx, |queue, cx| queue.refresh_one(&pull, cx));
+                        cx.spawn(async move |_, _| refreshing.await).detach();
+                    }
+                }
+                Err(error) => this.say(format!("{error:#}"), cx),
+            });
+        });
+    }
+
     /// Fetches the pull request a Command acts on again, alone, rather than every Account's lists.
     fn refresh_one(&mut self, cx: &mut Context<Self>) {
         if self.examples(cx) {
@@ -1324,9 +1353,9 @@ impl MainView {
             let lists = self.lists(cx);
             let row = lists.rows().position(|item| item.pull.key() == key);
             if let Some(row) = row {
-                let grouped = settings::current(cx).group_by_repo;
+                let group = self.group(cx);
                 self.scroll
-                    .scroll_to_item(row + headings_before(&lists, row, grouped));
+                    .scroll_to_item(row + headings_before(&lists, row, group));
             }
             // A row the filter hides isn't marked; one that isn't the tab's would be acted on in its place.
             if self.selected.as_deref() != Some(key.as_str()) {
@@ -1814,11 +1843,18 @@ impl MainView {
             .as_ref()
             .map(|queue| queue.read(cx).lists.narrowed(&self.narrow))
             .unwrap_or_default();
-        if settings::current(cx).group_by_repo {
-            lists.grouped_by_repo()
-        } else {
-            lists
-        }
+        lists.arranged(self.narrow.sort, self.group(cx))
+    }
+
+    /// What the lists are grouped under: the filter's `group:`, or else what View › Group by Repository says.
+    fn group(&self, cx: &App) -> Group {
+        self.narrow
+            .group
+            .unwrap_or(if settings::current(cx).group_by_repo {
+                Group::Repo
+            } else {
+                Group::Nothing
+            })
     }
 
     /// Asks when to snooze the selected pull request, or exclude its repository, until: a day on a calendar, or
@@ -1982,9 +2018,9 @@ impl MainView {
             self.engaged = false;
         }
         self.selected = selected;
-        let grouped = settings::current(cx).group_by_repo;
+        let group = self.group(cx);
         self.scroll
-            .scroll_to_item(to + headings_before(&lists, to, grouped));
+            .scroll_to_item(to + headings_before(&lists, to, group));
         // Each pull request's description starts at its top.
         self.preview_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
@@ -2479,6 +2515,22 @@ impl MainView {
             "queue.preview-down" => self.scroll_preview(PREVIEW_STEP, cx),
             "queue.preview-up" => self.scroll_preview(-PREVIEW_STEP, cx),
             "queue.refresh-one" => self.refresh_one(cx),
+            "pull.close" => self.pull_action(name, window, cx),
+            "pull.reopen" => self.pull_action(name, window, cx),
+            "pull.comment" => self.pull_action(name, window, cx),
+            "pull.approve" => self.pull_action(name, window, cx),
+            "pull.request-changes" => self.pull_action(name, window, cx),
+            "pull.squash" => self.pull_action(name, window, cx),
+            "pull.merge" => self.pull_action(name, window, cx),
+            "pull.rebase" => self.pull_action(name, window, cx),
+            "pull.auto-merge" => self.pull_action(name, window, cx),
+            "pull.update-branch" => self.pull_action(name, window, cx),
+            "pull.ready" => self.pull_action(name, window, cx),
+            "pull.draft" => self.pull_action(name, window, cx),
+            "pull.reviewers" => self.pull_action(name, window, cx),
+            "pull.label" => self.pull_action(name, window, cx),
+            "pull.unlabel" => self.pull_action(name, window, cx),
+
             "queue.refresh" if self.examples(cx) => {
                 self.say(
                     t!("These are made up, so there's nothing to refresh.").into_owned(),
@@ -3826,9 +3878,9 @@ fn palette_preview(item: &Item) -> Vec<String> {
     lines
 }
 
-/// How many headings come before row `to` among the list's children: each section's, and with the lists `grouped`
-/// by repository, each repository's in it, so scrolling to a row counts them.
-fn headings_before(lists: &Lists, to: usize, grouped: bool) -> usize {
+/// How many headings come before row `to` among the list's children: each section's, and each of `group`'s in it,
+/// so scrolling to a row counts them.
+fn headings_before(lists: &Lists, to: usize, group: Group) -> usize {
     let mut headings = 0;
     let mut row = 0;
     for section in Section::ALL {
@@ -3840,13 +3892,14 @@ fn headings_before(lists: &Lists, to: usize, grouped: bool) -> usize {
             break;
         }
         headings += 1;
-        let mut repo: Option<&str> = None;
+        let mut under: Option<String> = None;
         for item in items {
             if row > to {
                 break;
             }
-            if grouped && repo != Some(item.pull.repo.as_str()) {
-                repo = Some(item.pull.repo.as_str());
+            let heading = group.of(item);
+            if heading.is_some() && heading != under {
+                under = heading;
                 headings += 1;
             }
             row += 1;
@@ -3887,6 +3940,22 @@ fn filter_choices(queue: Option<&Entity<Queue>>, key: &str, cx: &App) -> Vec<Cho
         "is" => IS
             .iter()
             .map(|(value, title)| Choice::new(*value, format!("{value} — {title}")))
+            .collect(),
+        "sort" => SORTS
+            .iter()
+            .flat_map(|(value, title)| {
+                [
+                    Choice::new(*value, format!("{value} — {}", t!(*title))),
+                    Choice::new(
+                        format!("-{value}"),
+                        format!("-{value} — {}", t!("the other way round")),
+                    ),
+                ]
+            })
+            .collect(),
+        "group" => GROUPS
+            .iter()
+            .map(|(value, title)| Choice::new(*value, format!("{value} — {}", t!(*title))))
             .collect(),
         _ => vec![],
     }
@@ -4022,7 +4091,7 @@ impl Render for MainView {
         let theme = cx.theme();
         let mut children: Vec<AnyElement> = vec![];
         let mut index = 0;
-        let grouped = settings::current(cx).group_by_repo;
+        let group = self.group(cx);
         for section in Section::ALL {
             let items = lists.section(section);
             if items.is_empty() {
@@ -4039,10 +4108,11 @@ impl Render for MainView {
                     .child(format!("{} · {}", t!(section.title()), items.len()))
                     .into_any_element(),
             );
-            let mut repo: Option<&str> = None;
+            let mut under: Option<String> = None;
             for item in items {
-                if grouped && repo != Some(item.pull.repo.as_str()) {
-                    repo = Some(item.pull.repo.as_str());
+                let heading = group.of(item);
+                if let Some(said) = heading.clone().filter(|_| heading != under) {
+                    under = heading;
                     children.push(
                         div()
                             .px_4()
@@ -4050,7 +4120,7 @@ impl Render for MainView {
                             .text_sm()
                             .font_semibold()
                             .text_color(theme.muted_foreground)
-                            .child(item.pull.repo.clone())
+                            .child(said)
                             .into_any_element(),
                     );
                 }
@@ -5613,11 +5683,16 @@ mod tests {
             Timestamp::now(),
         )
         .grouped_by_repo();
-        assert_eq!(headings_before(&lists, 0, false), 1, "the section's");
-        assert_eq!(headings_before(&lists, 2, false), 1);
-        assert_eq!(headings_before(&lists, 0, true), 2, "and a/a's");
-        assert_eq!(headings_before(&lists, 1, true), 2);
-        assert_eq!(headings_before(&lists, 2, true), 3, "and b/b's");
+        use redpen_core::Group;
+        assert_eq!(
+            headings_before(&lists, 0, Group::Nothing),
+            1,
+            "the section's"
+        );
+        assert_eq!(headings_before(&lists, 2, Group::Nothing), 1);
+        assert_eq!(headings_before(&lists, 0, Group::Repo), 2, "and a/a's");
+        assert_eq!(headings_before(&lists, 1, Group::Repo), 2);
+        assert_eq!(headings_before(&lists, 2, Group::Repo), 3, "and b/b's");
     }
 
     /// A clone of its own in the temporary folder, `main` committed and the branch `lease` off it, kept from the

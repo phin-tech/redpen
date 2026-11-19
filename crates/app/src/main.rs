@@ -23,6 +23,7 @@ mod open_with;
 mod opened;
 mod palette;
 mod picks;
+mod pull_actions;
 mod queue;
 mod restore;
 #[cfg(feature = "screenshot")]

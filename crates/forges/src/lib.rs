@@ -1,6 +1,7 @@
 //! Asks each Forge for the open pull requests that concern you, and turns its answer into `redpen_core::Pull`s. Every
 //! call blocks, so the app makes them off its main thread.
 
+mod actions;
 mod checks;
 mod gitea;
 mod github;
@@ -13,6 +14,7 @@ use anyhow::Context as _;
 
 use redpen_core::{Account, Comment, Forge, Pull};
 
+pub use actions::{Action, MergeMethod, act};
 pub use checks::{Check, checks, log as check_log, trimmed as trimmed_log};
 pub use github::viewer as github_viewer;
 pub use house::{house_notes, propose_house_note};
@@ -341,7 +343,7 @@ fn post_json(url: &str, auth: &str, body: &serde_json::Value) -> anyhow::Result<
 
 /// Asks `url` with `method`, sending `body` if there is one, for an answer in JSON; an error says what the Forge said
 /// was wrong.
-fn call_json(
+pub(crate) fn call_json(
     method: &str,
     url: &str,
     auth: &str,
@@ -388,6 +390,11 @@ pub(crate) fn call(
             .call()?,
         ("PUT", Some(body)) => agent
             .put(url)
+            .header("Authorization", auth)
+            .header("Accept", accept)
+            .send_json(body)?,
+        ("PATCH", Some(body)) => agent
+            .patch(url)
             .header("Authorization", auth)
             .header("Accept", accept)
             .send_json(body)?,

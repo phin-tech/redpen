@@ -67,7 +67,7 @@ fn endpoint(host: &str) -> String {
     }
 }
 
-fn ask<T: for<'de> Deserialize<'de>>(
+pub(crate) fn ask<T: for<'de> Deserialize<'de>>(
     host: &str,
     token: &str,
     query: &str,

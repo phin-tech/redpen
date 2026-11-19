@@ -476,7 +476,10 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
             .and_then(Value::as_str)
             .unwrap_or(""),
     );
-    let lists = lists.narrowed(&narrow);
+    // `sort:` orders the agent's lists as the window's; it has no headings to group under.
+    let lists = lists
+        .narrowed(&narrow)
+        .arranged(narrow.sort, redpen_core::Group::Nothing);
     match name {
         "review_queue" => Ok(sections(
             &lists,
