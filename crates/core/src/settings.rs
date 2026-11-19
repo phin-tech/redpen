@@ -17,7 +17,7 @@ use crate::prompts::OwnPrompt;
 /// on them ends it: it's the repository you've no time for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Excluded {
-    /// `owner/name`.
+    /// `owner/name`, or `owner/*` for all of an owner's repositories (`repo_matches`).
     pub repo: String,
     /// When it comes back; none for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +218,10 @@ pub struct Settings {
     /// Repositories whose pull requests aren't shown, from any Account, for a time or for good. Their pull requests
     /// are still fetched and kept, so including one again shows them at once.
     pub excluded: Vec<Excluded>,
+    /// The repositories to Limit the lists to, each `owner/name` or `owner/*`; none for every one. A pull request
+    /// you picked or follow is shown anyway, and an Exclude still keeps one out. Written when empty too, since saving
+    /// keeps what the file had and an empty list left out would bring the last one back.
+    pub limited_to: Vec<String>,
     /// The ACP agent the panel runs when `agent` is one; none until one's chosen. A table, so after the plain values.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acp: Option<AcpChoice>,
@@ -312,6 +316,7 @@ impl Default for Settings {
             agent_floating: false,
             clones: vec![],
             excluded: vec![],
+            limited_to: vec![],
             acp: None,
             chosen: BTreeMap::new(),
             prompts: vec![],
@@ -379,6 +384,12 @@ impl Settings {
         exclude(&mut self.excluded, repo, until, now);
     }
 
+    /// Whether a pull request in `repo` at `now` is kept out of the lists, by an Exclude or by not being in the
+    /// repositories they're limited to; `chosen` when it's one you picked or follow, which a limit lets through.
+    pub fn leaves_out(&self, repo: &str, chosen: bool, now: Timestamp) -> bool {
+        leaves_out(&self.excluded, &self.limited_to, repo, chosen, now)
+    }
+
     /// Includes `repo` again.
     pub fn include(&mut self, repo: &str) {
         self.excluded
@@ -435,8 +446,34 @@ impl Settings {
 /// Whether `excluded` keeps `repo` (`owner/name`, in any case) out at `now`.
 pub fn excludes(excluded: &[Excluded], repo: &str, now: Timestamp) -> bool {
     excluded.iter().any(|excluded| {
-        excluded.repo.eq_ignore_ascii_case(repo) && excluded.until.is_none_or(|until| now < until)
+        repo_matches(&excluded.repo, repo) && excluded.until.is_none_or(|until| now < until)
     })
+}
+
+/// Whether `limited_to` lets `repo` into the lists: when it's empty, or `repo` matches one of them.
+pub fn limit_shows(limited_to: &[String], repo: &str) -> bool {
+    limited_to.is_empty() || limited_to.iter().any(|kept| repo_matches(kept, repo))
+}
+
+/// Whether a pull request in `repo` is kept out of the lists at `now`: excluded, or outside `limited_to` and not one
+/// you `chosen` to see, by picking it or following its repository.
+pub fn leaves_out(
+    excluded: &[Excluded],
+    limited_to: &[String],
+    repo: &str,
+    chosen: bool,
+    now: Timestamp,
+) -> bool {
+    excludes(excluded, repo, now) || (!chosen && !limit_shows(limited_to, repo))
+}
+
+/// Whether `pattern`, an `owner/name` or `owner/*`, takes in `repo` (`owner/name`), in any case. The owner is
+/// compared whole, so `acme/*` isn't `acme-corp/web`.
+pub fn repo_matches(pattern: &str, repo: &str) -> bool {
+    match (pattern.split_once('/'), repo.split_once('/')) {
+        (Some((owner, "*")), Some((repo_owner, _))) => owner.eq_ignore_ascii_case(repo_owner),
+        _ => pattern.eq_ignore_ascii_case(repo),
+    }
 }
 
 /// Excludes `repo` in `excluded` until `until`, in place of any time it had, forgetting those ended by `now`.
@@ -591,6 +628,7 @@ mod tests {
                 repo: "acme/legacy".to_string(),
                 until: Some("2026-12-01T09:00:00Z".parse().unwrap()),
             }],
+            limited_to: vec!["acme/*".to_string()],
             acp: Some(codex()),
             chosen: BTreeMap::from([(
                 "claude".to_string(),
@@ -640,6 +678,7 @@ mod tests {
             agent_floating: false,
             clones: vec![],
             excluded: vec![],
+            limited_to: vec![],
             acp: None,
             chosen: BTreeMap::new(),
             prompts: vec![],
@@ -672,6 +711,7 @@ mod tests {
         agent = "claude"
         agent_floating = false
         excluded = []
+        limited_to = []
 
         [[searches]]
         name = "Platform"
@@ -769,6 +809,56 @@ mod tests {
             "2026-12-04T20:00:00Z",
             "a calendar month"
         );
+    }
+
+    #[test]
+    fn an_owner_with_a_star_takes_in_all_its_repositories_and_no_other_owner() {
+        let now = jiff::Timestamp::now();
+        let mut settings = Settings::default();
+        settings.exclude("Phin-Tech/*", None, now);
+        assert!(settings.excludes("phin-tech/redpen", now));
+        assert!(settings.excludes("PHIN-TECH/corkboard", now));
+        assert!(!settings.excludes("phin-tech-labs/redpen", now));
+        assert!(!settings.excludes("sam/phin-tech", now));
+        settings.include("Phin-Tech/*");
+        assert!(!settings.excludes("phin-tech/redpen", now));
+    }
+
+    #[test]
+    fn a_limit_shows_only_its_repositories_but_lets_through_those_you_chose() {
+        let now = jiff::Timestamp::now();
+        let mut settings = Settings::default();
+        assert!(
+            !settings.leaves_out("anyone/anything", false, now),
+            "no limit, everything"
+        );
+        settings.limited_to = vec!["phin-tech/*".to_string(), "acme/api".to_string()];
+        assert!(!settings.leaves_out("phin-tech/redpen", false, now));
+        assert!(!settings.leaves_out("Acme/API", false, now));
+        assert!(settings.leaves_out("acme/web", false, now));
+        assert!(
+            !settings.leaves_out("acme/web", true, now),
+            "picked or followed"
+        );
+        settings.exclude("phin-tech/legacy", None, now);
+        assert!(
+            settings.leaves_out("phin-tech/legacy", false, now),
+            "an Exclude wins"
+        );
+        assert!(settings.leaves_out("phin-tech/legacy", true, now));
+    }
+
+    #[test]
+    fn a_limit_taken_away_stays_away_once_saved() {
+        let path = scratch("limit");
+        let mut settings = Settings {
+            limited_to: vec!["phin-tech/*".to_string()],
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        settings.limited_to.clear();
+        settings.save(&path).unwrap();
+        assert!(Settings::load(&path).limited_to.is_empty());
     }
 
     #[test]

@@ -116,9 +116,16 @@ for your review. Kept in Red Pen; the Forge never knows.
 _Avoid_: done, archive, mute, ignore
 
 **Exclude**:
-To keep a repository's pull requests out of your lists for a day, a week, a month or for good, from every Account.
-Unlike a Snooze, nothing new on them ends it early. Kept in Settings; the Forge never knows.
+To keep a repository's pull requests out of your lists for a day, a week, a month or for good, from every Account;
+`owner/*` is all of an owner's repositories. Unlike a Snooze, nothing new on them ends it early. Kept in Settings; the
+Forge never knows.
 _Avoid_: hide, ignore, mute, block
+
+**Limit**:
+To show only some repositories' pull requests, each `owner/name` or `owner/*`, as on a work Mac that should see only
+the work organization's: Settings › Only These Repositories. One you picked or follow is shown anyway, and an Exclude
+still wins. None means every repository.
+_Avoid_: allowlist, whitelist, filter (which is the queue's search)
 
 **Command**:
 Something the app does, by name (`queue.open`), which a menu item, a key or the palette runs.

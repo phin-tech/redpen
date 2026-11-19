@@ -36,6 +36,8 @@ pub struct Queue {
     undo: Vec<Undo>,
     /// How many pull requests the lists leave out for being in an excluded repository.
     pub excluded: usize,
+    /// How many more they leave out for being outside the repositories they're limited to.
+    pub limited: usize,
     /// The examples' excluded repositories, kept here rather than in your Settings.
     examples_excluded: Vec<Excluded>,
     /// What's been said on each pull request previewed, by `Pull::key`, as of its `activity` then.
@@ -114,6 +116,7 @@ pub fn init(cx: &mut App) {
         steps: vec![],
         undo: vec![],
         excluded: 0,
+        limited: 0,
         examples_excluded: vec![],
         conversations: HashMap::new(),
         patches: HashMap::new(),
@@ -191,6 +194,7 @@ pub fn examples(cx: &mut App) -> Option<Entity<Queue>> {
         steps: vec![],
         undo: vec![],
         excluded: 0,
+        limited: 0,
         examples_excluded: vec![],
         conversations: HashMap::new(),
         patches: HashMap::new(),
@@ -607,9 +611,10 @@ impl Queue {
                         }
                     }
                     let excluded = self.excluded_repos(cx);
+                    let limited_to = self.limited_to(cx);
                     for (event, pull) in self.watch.news(account.id, &pulls, Timestamp::now()) {
-                        // An excluded repository's news is none of yours for now, hooks included.
-                        if redpen_core::excludes(&excluded, &pull.repo, Timestamp::now()) {
+                        // A repository left out of the lists has news that's none of yours for now, hooks included.
+                        if left_out(&excluded, &limited_to, &pull, Timestamp::now()) {
                             continue;
                         }
                         let on = marks.get(&pull.key()).map(Vec::as_slice).unwrap_or(&[]);
@@ -730,12 +735,17 @@ impl Queue {
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
         let now = Timestamp::now();
         let excluded = self.excluded_repos(cx);
+        let limited_to = self.limited_to(cx);
         let (pulls, left): (Vec<Pull>, Vec<Pull>) = self
             .pulls
             .iter()
             .cloned()
-            .partition(|pull| !redpen_core::excludes(&excluded, &pull.repo, now));
-        self.excluded = left.len();
+            .partition(|pull| !left_out(&excluded, &limited_to, pull, now));
+        self.excluded = left
+            .iter()
+            .filter(|pull| redpen_core::excludes(&excluded, &pull.repo, now))
+            .count();
+        self.limited = left.len() - self.excluded;
         self.lists = Lists::make_seen(
             pulls,
             &self.data(cx, "no holds", Database::holds),
@@ -1126,6 +1136,15 @@ impl Queue {
         }
     }
 
+    /// The repositories the lists are limited to: none for the examples, which are made up, or yours from Settings.
+    fn limited_to(&self, cx: &App) -> Vec<String> {
+        if self.is_examples() {
+            vec![]
+        } else {
+            settings::current(cx).limited_to
+        }
+    }
+
     /// Changes the repositories excluded, the examples' or yours.
     fn change_excluded(&mut self, cx: &mut App, edit: impl FnOnce(&mut Vec<Excluded>)) {
         if self.is_examples() {
@@ -1147,6 +1166,18 @@ impl Queue {
         self.undo.push(Undo::Exclude(repo.to_string(), before));
         self.rebuild(cx);
     }
+}
+
+/// Whether `pull` is kept out of the lists by `excluded` or `limited_to` at `now`. One you picked or follow is
+/// yours to see, so a limit lets it through.
+fn left_out(excluded: &[Excluded], limited_to: &[String], pull: &Pull, now: Timestamp) -> bool {
+    redpen_core::leaves_out(
+        excluded,
+        limited_to,
+        &pull.repo,
+        pull.picked || pull.followed,
+        now,
+    )
 }
 
 impl Found {

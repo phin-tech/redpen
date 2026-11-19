@@ -60,6 +60,30 @@ pub fn repo_to_follow(text: &str) -> Option<(Option<String>, String)> {
     Some((host, format!("{owner}/{name}")))
 }
 
+/// Repositories as they're typed to Exclude or Limit to: `owner/name`, `owner/*` (or just `owner`) for all of an
+/// owner's, or the address of either. Unlike `repo_to_follow`, it can name more than one, so it's kept apart from
+/// what's fetched.
+pub fn repos_to_match(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches('/');
+    let bare = !text.contains("://");
+    let owner = if bare {
+        text.strip_suffix("/*").unwrap_or(text)
+    } else {
+        let path = text.split_once("://")?.1.split_once('/')?.1;
+        path.strip_suffix("/*").unwrap_or(path)
+    };
+    let fine = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    if fine(owner) {
+        return Some(format!("{owner}/*"));
+    }
+    repo_to_follow(text).map(|(_, repo)| repo)
+}
+
 /// The pull request `text` names, to pick to review: `owner/name#12`, or its address on a Forge, which says the host
 /// too: `https://github.com/owner/name/pull/12`, or Forgejo's and Gitea's `…/owner/name/pulls/12`. Anything after the
 /// number, such as `/files` or `#discussion…`, is left out.
@@ -86,8 +110,29 @@ pub fn pull_to_pick(text: &str) -> Option<(Option<String>, String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::{link_target, path_from_file_url};
-    use super::{pull_to_pick, repo_to_follow};
+    use super::{pull_to_pick, repo_to_follow, repos_to_match};
     use std::path::PathBuf;
+
+    #[test]
+    fn repositories_to_match_are_one_or_all_of_an_owners() {
+        assert_eq!(repos_to_match(" phin-tech/* "), Some("phin-tech/*".into()));
+        assert_eq!(repos_to_match("sam-phinizy"), Some("sam-phinizy/*".into()));
+        assert_eq!(
+            repos_to_match("https://github.com/phin-tech/"),
+            Some("phin-tech/*".into())
+        );
+        assert_eq!(
+            repos_to_match("phin-tech/redpen"),
+            Some("phin-tech/redpen".into())
+        );
+        assert_eq!(
+            repos_to_match("https://github.com/phin-tech/redpen/pull/3"),
+            Some("phin-tech/redpen".into())
+        );
+        assert_eq!(repos_to_match("*"), None);
+        assert_eq!(repos_to_match("*/redpen"), None);
+        assert_eq!(repos_to_match("phin tech/*"), None);
+    }
 
     #[test]
     fn a_pull_request_to_pick_is_named_by_its_number_or_its_address() {

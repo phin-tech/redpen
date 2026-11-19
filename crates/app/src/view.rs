@@ -3551,7 +3551,7 @@ impl MainView {
     }
 
     fn footer(&self, cx: &App) -> impl IntoElement {
-        let (refreshing, refreshed, errors, held, step, excluded) = match &self.queue {
+        let (refreshing, refreshed, errors, held, step, excluded, limited) = match &self.queue {
             Some(queue) => {
                 let queue = queue.read(cx);
                 (
@@ -3561,9 +3561,10 @@ impl MainView {
                     queue.lists.held,
                     queue.steps.last().cloned(),
                     queue.excluded,
+                    queue.limited,
                 )
             }
-            None => (false, None, vec![], 0, None, 0),
+            None => (false, None, vec![], 0, None, 0, 0),
         };
         let mut said: Vec<String> = self.said.iter().cloned().collect();
         if let Some((pull, stopping)) = specialists::running(cx) {
@@ -3587,6 +3588,9 @@ impl MainView {
         }
         if excluded > 0 {
             said.push(t!("%{count} in excluded repositories", count = excluded).into_owned());
+        }
+        if limited > 0 {
+            said.push(t!("%{count} outside your repositories", count = limited).into_owned());
         }
         // A line each, wrapping, since the sidebar is narrow and a run of them joined would be cut off; refreshing is
         // a wait, so it turns while the words say how far.

@@ -32,7 +32,7 @@ pub mod validate;
 pub use agent::{AcpAgent, AgentKind, Chosen};
 pub use files::{move_files, write_atomically};
 pub use hooks::{EVENTS, Event, Hook, HooksError, Watch};
-pub use links::{link_target, path_from_file_url, pull_to_pick, repo_to_follow};
+pub use links::{link_target, path_from_file_url, pull_to_pick, repo_to_follow, repos_to_match};
 pub use lists::{
     Hold, IS, Item, Lists, MARKS, Narrow, Section, SnoozeFor, Stack, filter_kinds, mark_said,
     mark_word, stacks,
@@ -45,7 +45,8 @@ pub use pull::{
 pub use seen::{Change, Seen, changes};
 pub use settings::{
     AcpChoice, Appearance, Cards, ExcludeFor, Excluded, McpServer, NoteFont, NoteSize, SavedSearch,
-    Settings, TEXT_SCALES, exclude, excludes, step_text_scale,
+    Settings, TEXT_SCALES, exclude, excludes, leaves_out, limit_shows, repo_matches,
+    step_text_scale,
 };
 pub use state::{Frame, OpenTab, Screen, State, Validator};
 

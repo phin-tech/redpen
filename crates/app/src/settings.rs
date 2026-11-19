@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use redpen_core::{
     AcpChoice, AgentKind, Appearance, Cards, Forge, McpServer, NoteFont, NoteSize, Settings,
-    TEXT_SCALES, TokenSource, repo_to_follow, step_text_scale,
+    TEXT_SCALES, TokenSource, repo_to_follow, repos_to_match, step_text_scale,
 };
 use rust_i18n::t;
 use typecase::agent_settings::{AgentSettings, AgentSettingsEvent, AgentSettingsSetup};
@@ -228,6 +228,13 @@ fn edit_quietly(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
 
 pub fn change_excluded(cx: &mut App, edit: impl FnOnce(&mut Vec<redpen_core::Excluded>)) {
     edit_quietly(cx, |settings| edit(&mut settings.excluded));
+    cx.refresh_windows();
+}
+
+/// Changes the repositories the lists are limited to, saves them, and redraws every window. The caller makes the
+/// lists again.
+fn change_limited(cx: &mut App, edit: impl FnOnce(&mut Vec<String>)) {
+    edit_quietly(cx, |settings| edit(&mut settings.limited_to));
     cx.refresh_windows();
 }
 
@@ -492,6 +499,8 @@ pub struct SettingsView {
     hotkey_said: Option<String>,
     /// A repository to exclude for good, as typed.
     exclude: Entity<InputState>,
+    /// A repository, or an owner's, to limit the lists to, as typed.
+    limit: Entity<InputState>,
     /// The folders your clones are in, as typed: commas between them.
     clones: Entity<InputState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
@@ -524,6 +533,7 @@ enum Tried {
     Accounts,
     Following,
     Excluded,
+    Limited,
     CommandLine,
 }
 
@@ -541,7 +551,14 @@ impl SettingsView {
             InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
         });
         let exclude = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t!("owner/name, or its address").into_owned())
+            InputState::new(window, cx).placeholder(
+                t!("owner/name, owner/* for all of an owner's, or an address").into_owned(),
+            )
+        });
+        let limit = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(
+                t!("owner/name, owner/* for all of an owner's, or an address").into_owned(),
+            )
         });
         let clones = cx.new(|cx| {
             InputState::new(window, cx)
@@ -586,6 +603,11 @@ impl SettingsView {
                     }
                 },
             ),
+            cx.subscribe_in(&limit, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.limit(window, cx);
+                }
+            }),
         ];
         // Asked again when the window comes forward, as after allowing it in System Settings.
         inputs.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -658,6 +680,7 @@ impl SettingsView {
             hotkey_said: None,
             orgs: std::collections::HashMap::new(),
             exclude,
+            limit,
             clones,
             agent_settings,
             agent_told: None,
@@ -1195,11 +1218,11 @@ impl SettingsView {
     /// Excludes the repository typed, for good, from every Account.
     fn exclude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.exclude.read(cx).value().trim().to_string();
-        let Some((_, repo)) = repo_to_follow(&typed) else {
+        let Some(repo) = repos_to_match(&typed) else {
             return self.say(
                 Tried::Excluded,
                 false,
-                t!("That isn't owner/name, or a repository's address.").into_owned(),
+                t!("That isn't owner/name, owner/*, or an address.").into_owned(),
                 cx,
             );
         };
@@ -1215,6 +1238,83 @@ impl SettingsView {
             t!("Excluded %{repo}.", repo = repo).into_owned(),
             cx,
         );
+    }
+
+    /// Limits the lists to the repositories typed, beside any they're limited to already.
+    fn limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.limit.read(cx).value().trim().to_string();
+        let Some(repos) = repos_to_match(&typed) else {
+            return self.say(
+                Tried::Limited,
+                false,
+                t!("That isn't owner/name, owner/*, or an address.").into_owned(),
+                cx,
+            );
+        };
+        change_limited(cx, |limited| {
+            if !limited.iter().any(|kept| kept.eq_ignore_ascii_case(&repos)) {
+                limited.push(repos.clone());
+                limited.sort_by_key(|kept| kept.to_lowercase());
+            }
+        });
+        rebuild_lists(cx);
+        self.limit
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.say(
+            Tried::Limited,
+            true,
+            t!("Showing %{repos}.", repos = repos).into_owned(),
+            cx,
+        );
+    }
+
+    fn limited_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let limited = current(cx).limited_to;
+        v_flex()
+            .gap_3()
+            .children(self.said_at(Tried::Limited, cx))
+            .when(limited.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(t!("Every repository's pull requests are shown.").into_owned()),
+                )
+            })
+            .child(v_flex().gap_1().children(limited.into_iter().map(|repos| {
+                let id = SharedString::from(format!("unlimit-{repos}"));
+                let gone = repos.clone();
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(repos))
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .small()
+                            .label(t!("Remove").into_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                change_limited(cx, |limited| {
+                                    limited.retain(|kept| !kept.eq_ignore_ascii_case(&gone));
+                                });
+                                rebuild_lists(cx);
+                                cx.notify();
+                            })),
+                    )
+            })))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.limit)))
+                    .child(
+                        Button::new("limit")
+                            .outline()
+                            .label(t!("Show Only These").into_owned())
+                            .on_click(cx.listener(|this, _, window, cx| this.limit(window, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn excluded_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1847,14 +1947,38 @@ fn page(
                     .title(t!("Excluded Repositories").into_owned())
                     .description(
                         t!(
-                            "Their pull requests aren't shown, from any account. x d, x w, x m and x x exclude the \
-                             selected one's repository for a day, a week, a month or for good."
+                            "Their pull requests aren't shown, from any account. owner/* excludes all of an owner's. \
+                             x d, x w, x m and x x exclude the selected one's repository for a day, a week, a month \
+                             or for good."
                         )
                         .into_owned(),
                     )
                     .item(
                         SettingItem::render(draw(view, s, |this, _, cx| this.excluded_section(cx)))
                             .keywords(["exclude", "excluded", "hide", "ignore", "mute", "repository"]),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("Only These Repositories").into_owned())
+                    .description(
+                        t!(
+                            "With any here, the lists show only their pull requests, from every account, as on a work \
+                             Mac. owner/* is all of an owner's. Those you picked or follow are shown anyway."
+                        )
+                        .into_owned(),
+                    )
+                    .item(
+                        SettingItem::render(draw(view, s, |this, _, cx| this.limited_section(cx))).keywords([
+                            "only",
+                            "limit",
+                            "allow",
+                            "allowlist",
+                            "whitelist",
+                            "organization",
+                            "owner",
+                            "repository",
+                        ]),
                     ),
             )
             .group(
