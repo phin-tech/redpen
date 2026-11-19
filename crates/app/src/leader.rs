@@ -6,6 +6,26 @@ use typecase::leader::Binding;
 /// What the panel calls the leader key.
 pub const KEY: &str = "Space";
 
+/// The marks, under the pull request's group and on their own as `Space m`, since they're asked for so often.
+fn marks() -> Binding {
+    let action = Binding::action;
+    Binding::group(
+        "mark",
+        vec![
+            ('w', action("waiting for author", "queue.mark-waiting")),
+            (
+                'o',
+                action("waiting on review", "queue.mark-waiting-review"),
+            ),
+            ('b', action("blocked", "queue.mark-blocked")),
+            ('t', action("needs testing", "queue.mark-testing")),
+            ('r', action("reviewed", "queue.mark-reviewed")),
+            ('m', action("a word of your own…", "queue.mark-other")),
+            ('x', action("take them all off", "queue.unmark")),
+        ],
+    )
+}
+
 pub fn tree() -> Binding {
     let action = Binding::action;
     let group = Binding::group;
@@ -21,6 +41,7 @@ pub fn tree() -> Binding {
                         ('y', action("copy link", "queue.copy")),
                         ('f', action("whole window", "queue.full")),
                         ('d', action("dismiss", "queue.dismiss")),
+                        ('r', action("refresh it", "queue.refresh-one")),
                         ('u', action("undo", "queue.undo")),
                         (
                             's',
@@ -34,24 +55,7 @@ pub fn tree() -> Binding {
                                 ],
                             ),
                         ),
-                        (
-                            'm',
-                            group(
-                                "mark",
-                                vec![
-                                    ('w', action("waiting for author", "queue.mark-waiting")),
-                                    (
-                                        'o',
-                                        action("waiting on review", "queue.mark-waiting-review"),
-                                    ),
-                                    ('b', action("blocked", "queue.mark-blocked")),
-                                    ('t', action("needs testing", "queue.mark-testing")),
-                                    ('r', action("reviewed", "queue.mark-reviewed")),
-                                    ('m', action("a word of your own…", "queue.mark-other")),
-                                    ('x', action("take them all off", "queue.unmark")),
-                                ],
-                            ),
-                        ),
+                        ('m', marks()),
                     ],
                 ),
             ),
@@ -177,6 +181,7 @@ pub fn tree() -> Binding {
                     ],
                 ),
             ),
+            ('m', marks()),
             ('r', action("refresh", "queue.refresh")),
             (':', action("command palette", "app.palette")),
             (

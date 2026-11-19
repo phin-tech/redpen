@@ -40,8 +40,8 @@ pub use lists::{
 };
 pub use locale::best_locale;
 pub use pull::{
-    Account, Checks, Comment, CommentKind, Forge, GithubStack, Label, Pull, Review, Reviewer,
-    TokenSource, Verdict, conversation, looks_like_bot, orgs_from,
+    Account, Checks, Comment, CommentKind, Forge, GithubStack, Label, Merge, Pull, Review,
+    Reviewer, TokenSource, Verdict, conversation, looks_like_bot, orgs_from,
 };
 pub use seen::{Change, Seen, changes};
 pub use settings::{

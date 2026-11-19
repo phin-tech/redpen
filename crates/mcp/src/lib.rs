@@ -2178,6 +2178,7 @@ mod tests {
             comments: 0,
             bot: false,
             github_stack: None,
+            merge: redpen_core::Merge::Unknown,
         }
     }
 

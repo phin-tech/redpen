@@ -140,7 +140,7 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("ctrl-d", "queue.preview-down", Some(LIST)),
     ("ctrl-u", "queue.preview-up", Some(LIST)),
     ("u", "queue.undo", Some(LIST)),
-    ("r", "queue.refresh", Some(LIST)),
+    ("r", "queue.refresh-one", Some(LIST)),
     ("primary-f", "queue.filter", None),
     ("/", "queue.filter", Some(LIST)),
     // Away until the shortcut or the menu bar brings it back.

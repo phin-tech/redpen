@@ -703,6 +703,59 @@ impl Queue {
         })
     }
 
+    /// Fetches `pull` again, alone, and puts what the Forge says now in its place, or, once it's merged or closed,
+    /// leaves it out of the lists as a full refresh would. Whether it's picked or in a repository you follow comes
+    /// from the lists it was found in, so it's kept as it was. Says how it went.
+    pub fn refresh_one(
+        &mut self,
+        pull: &Pull,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<String>> {
+        let Some(account) = database::accounts(cx)
+            .into_iter()
+            .find(|account| account.id == pull.account)
+        else {
+            return Task::ready(Err(anyhow::anyhow!(
+                t!("The Account this pull request came from is gone.").into_owned()
+            )));
+        };
+        let (repo, number, picked, followed) =
+            (pull.repo.clone(), pull.number, pull.picked, pull.followed);
+        let name = format!("{repo}#{number}");
+        let fetch =
+            cx.background_spawn(async move { redpen_forges::fetch_pick(&account, &repo, number) });
+        let account = pull.account;
+        let repo = pull.repo.clone();
+        cx.spawn(async move |this, cx| {
+            let fetched = fetch.await?;
+            this.update(cx, |queue, cx| {
+                let at = queue.pulls.iter().position(|had| {
+                    had.account == account && had.repo == repo && had.number == number
+                });
+                let said = match fetched {
+                    Some(mut fresh) => {
+                        fresh.picked = picked;
+                        fresh.followed = followed;
+                        queue.data(cx, "not kept", |database| database.cache_pull(&fresh));
+                        match at {
+                            Some(at) => queue.pulls[at] = fresh,
+                            None => queue.pulls.push(fresh),
+                        }
+                        t!("Refreshed %{pull}.", pull = name)
+                    }
+                    None => {
+                        if let Some(at) = at {
+                            queue.pulls.remove(at);
+                        }
+                        t!("%{pull} is merged or closed.", pull = name)
+                    }
+                };
+                queue.rebuild(cx);
+                said.into_owned()
+            })
+        })
+    }
+
     /// Puts back pull request `number` of `repo`, picked through `account`, so it's listed only if it concerns you.
     fn unpick(&mut self, account: i64, repo: &str, number: u64, cx: &mut Context<Self>) {
         self.data(cx, "not put back", |database| {
@@ -1457,6 +1510,7 @@ mod sample {
             comments: 0,
             bot: false,
             github_stack: None,
+            merge: redpen_core::Merge::Unknown,
         }
     }
 

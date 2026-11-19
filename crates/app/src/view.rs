@@ -959,6 +959,35 @@ impl MainView {
         }
     }
 
+    /// Fetches the pull request a Command acts on again, alone, rather than every Account's lists.
+    fn refresh_one(&mut self, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            self.say(
+                t!("These are made up, so there's nothing to refresh.").into_owned(),
+                cx,
+            );
+            return;
+        }
+        let (Some(item), Some(queue)) = (self.target_item(cx), self.queue.clone()) else {
+            return;
+        };
+        let name = format!("{}#{}", item.pull.repo, item.pull.number);
+        self.say(t!("Refreshing %{pull}…", pull = name).into_owned(), cx);
+        let refreshing = queue.update(cx, |queue, cx| queue.refresh_one(&item.pull, cx));
+        cx.spawn(async move |this, cx| {
+            let said = match refreshing.await {
+                Ok(said) => said,
+                Err(error) => {
+                    let error = error
+                        .context(t!("%{pull} couldn't be refreshed", pull = name).into_owned());
+                    format!("{error:#}")
+                }
+            };
+            let _ = this.update(cx, |this, cx| this.say(said, cx));
+        })
+        .detach();
+    }
+
     /// Runs your command in `slot` on the open Local Changes' clone, or the pull request a Command acts on
     /// (`open_with.rs`).
     fn run_open_with(&mut self, slot: &str, cx: &mut Context<Self>) {
@@ -2449,6 +2478,7 @@ impl MainView {
             "search.9" => self.show_search(8, window, cx),
             "queue.preview-down" => self.scroll_preview(PREVIEW_STEP, cx),
             "queue.preview-up" => self.scroll_preview(-PREVIEW_STEP, cx),
+            "queue.refresh-one" => self.refresh_one(cx),
             "queue.refresh" if self.examples(cx) => {
                 self.say(
                     t!("These are made up, so there's nothing to refresh.").into_owned(),
@@ -4516,6 +4546,7 @@ mod tests {
             comments: 0,
             bot: false,
             github_stack: None,
+            merge: redpen_core::Merge::Unknown,
         }
     }
 

@@ -458,7 +458,7 @@ pub fn filter_kinds() -> Vec<Kind> {
 pub const ME: &str = "me";
 
 /// What `is:` can say of a pull request, and what each means.
-pub const IS: [(&str, &str); 16] = [
+pub const IS: [(&str, &str); 17] = [
     ("direct", "Asked of you by name"),
     ("return", "New since your review"),
     ("team", "Asked of a team you're on"),
@@ -466,6 +466,7 @@ pub const IS: [(&str, &str); 16] = [
     ("your-move", "Waiting on you"),
     ("waiting", "Waiting on others"),
     ("draft", "A draft"),
+    ("ready", "Ready to merge"),
     ("following", "In a repository you follow"),
     ("picked", "Picked to review"),
     ("changed", "Changed since you looked"),
@@ -537,6 +538,10 @@ impl Narrow {
                 "your-move" => matches!(item.place, Place::Yours(Yours::YourMove(_))),
                 "waiting" => item.place == Place::Yours(Yours::WaitingOnOthers),
                 "draft" => pull.draft,
+                "ready" => matches!(
+                    &item.place,
+                    Place::Yours(Yours::YourMove(moves)) if moves.contains(&crate::pull::Move::ReadyToMerge)
+                ),
                 "following" => item.place == Place::Following,
                 "picked" => item.place == Place::Picked,
                 "changed" => !item.changes.is_empty(),

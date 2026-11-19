@@ -173,6 +173,55 @@ pub struct Pull {
     /// The stack GitHub keeps it in, made with `gh stack`, when there is one.
     #[serde(default)]
     pub github_stack: Option<GithubStack>,
+    /// Whether the Forge would let it be merged now.
+    #[serde(default)]
+    pub merge: Merge,
+}
+
+/// Whether the Forge would let a pull request be merged now, as GitHub's `mergeStateStatus` says: its branch
+/// protection, required checks and reviews, and repository rules, which Red Pen can't see for itself. Unknown where the
+/// Forge doesn't say (Forgejo, Gitea) or hasn't worked it out yet, and Red Pen's own reading of the reviews and checks
+/// stands alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Merge {
+    #[default]
+    Unknown,
+    /// It can be merged.
+    Clean,
+    /// It can be merged, though checks that aren't required are failing or running.
+    Unstable,
+    /// It can be merged, with hooks run first.
+    HasHooks,
+    /// Something the repository requires is missing: an approval, a required check, a rule.
+    Blocked,
+    /// Its branch must be brought up to date with its base first.
+    Behind,
+    /// It conflicts with its base.
+    Dirty,
+}
+
+impl Merge {
+    /// GitHub's `mergeStateStatus`.
+    pub fn from_github(state: &str) -> Merge {
+        match state {
+            "CLEAN" => Merge::Clean,
+            "UNSTABLE" => Merge::Unstable,
+            "HAS_HOOKS" => Merge::HasHooks,
+            "BLOCKED" => Merge::Blocked,
+            "BEHIND" => Merge::Behind,
+            "DIRTY" => Merge::Dirty,
+            _ => Merge::Unknown,
+        }
+    }
+
+    /// Whether the Forge would let it merge, or hasn't said it wouldn't.
+    fn allows(self) -> bool {
+        matches!(
+            self,
+            Merge::Unknown | Merge::Clean | Merge::Unstable | Merge::HasHooks
+        )
+    }
 }
 
 /// A stack as GitHub keeps it: its number in the repository, its page, and its pull requests from the bottom up.
@@ -310,13 +359,22 @@ impl Pull {
         }
         if self.conflicts {
             why.push(Move::Conflicts);
+        } else if self.merge == Merge::Behind {
+            why.push(Move::Behind);
         }
         let approved = self
             .reviews
             .iter()
             .any(|review| review.verdict == Verdict::Approved);
         let checks_done = matches!(self.checks, Checks::Passing | Checks::None);
-        if why.is_empty() && approved && checks_done && self.requested.is_empty() {
+        // Red Pen's reading of the reviews and checks, and the Forge's say, when it gives one: blocked by what the
+        // repository requires, it's waiting on others still.
+        if why.is_empty()
+            && approved
+            && checks_done
+            && self.requested.is_empty()
+            && self.merge.allows()
+        {
             why.push(Move::ReadyToMerge);
         }
         if why.is_empty() {
@@ -378,6 +436,8 @@ pub enum Move {
     ChangesRequested(Vec<String>),
     ChecksFailing,
     Conflicts,
+    /// Its branch must be brought up to date with its base before the Forge lets it merge.
+    Behind,
     ReadyToMerge,
 }
 
@@ -387,6 +447,7 @@ impl Move {
             Move::ChangesRequested(who) => format!("changes requested by {}", who.join(", ")),
             Move::ChecksFailing => "checks failing".to_string(),
             Move::Conflicts => "conflicts".to_string(),
+            Move::Behind => "behind its base".to_string(),
             Move::ReadyToMerge => "ready to merge".to_string(),
         }
     }
@@ -477,6 +538,7 @@ pub(crate) mod tests {
             comments: 0,
             bot: false,
             github_stack: None,
+            merge: Merge::Unknown,
         }
     }
 
@@ -637,6 +699,37 @@ pub(crate) mod tests {
         );
         mine.checks = Checks::Pending;
         assert_eq!(mine.place(), Some(Place::Yours(Yours::WaitingOnOthers)));
+    }
+
+    #[test]
+    fn an_approved_pull_the_forge_blocks_is_still_waiting_on_others() {
+        let mut mine = yours(1);
+        mine.reviews = vec![review("ana", Verdict::Approved, "b")];
+        mine.merge = Merge::Blocked;
+        assert_eq!(mine.place(), Some(Place::Yours(Yours::WaitingOnOthers)));
+        mine.merge = Merge::Clean;
+        assert_eq!(
+            mine.place(),
+            Some(Place::Yours(Yours::YourMove(vec![Move::ReadyToMerge])))
+        );
+    }
+
+    #[test]
+    fn a_pull_behind_its_base_is_yours_to_bring_up_to_date() {
+        let mut mine = yours(1);
+        mine.reviews = vec![review("ana", Verdict::Approved, "b")];
+        mine.merge = Merge::Behind;
+        assert_eq!(
+            mine.place(),
+            Some(Place::Yours(Yours::YourMove(vec![Move::Behind])))
+        );
+    }
+
+    #[test]
+    fn githubs_merge_states_are_read_and_an_unknown_one_says_nothing() {
+        assert_eq!(Merge::from_github("BLOCKED"), Merge::Blocked);
+        assert_eq!(Merge::from_github("UNKNOWN"), Merge::Unknown);
+        assert_eq!(Merge::from_github(""), Merge::Unknown);
     }
 
     #[test]

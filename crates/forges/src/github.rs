@@ -34,7 +34,7 @@ const MOST_FOLLOWED: usize = 30;
 
 const FRAGMENT: &str = r#"
 fragment pull on PullRequest {
-  number title body url isDraft createdAt headRefName baseRefName headRefOid mergeable
+  number title body url isDraft createdAt headRefName baseRefName headRefOid mergeable mergeStateStatus
   repository { nameWithOwner repositoryTopics(first: 20) { nodes { topic { name } } } }
   labels(first: 20) { nodes { name color } }
   author { __typename login }
@@ -662,6 +662,8 @@ struct Node {
     created_at: Timestamp,
     head_ref_oid: String,
     mergeable: String,
+    #[serde(default)]
+    merge_state_status: String,
     repository: Repository,
     author: Option<Login>,
     review_requests: Nodes<Request>,
@@ -891,6 +893,7 @@ impl Node {
             reviews,
             checks,
             conflicts: self.mergeable == "CONFLICTING",
+            merge: redpen_core::Merge::from_github(&self.merge_state_status),
             followed: false,
             picked: false,
             labels: self
@@ -949,6 +952,7 @@ mod tests {
             comments: 0,
             bot: false,
             github_stack: None,
+            merge: redpen_core::Merge::Unknown,
         };
         let review = Review {
             body: "Two things.".to_string(),
@@ -1201,6 +1205,7 @@ mod tests {
         assert_eq!(asked.topics, ["workflows"]);
         assert!(pulls[1].labels.is_empty() && pulls[1].topics.is_empty());
         assert!(asked.conflicts);
+        assert_eq!(asked.merge, redpen_core::Merge::Dirty);
         assert_eq!(asked.activity.to_string(), "2026-11-04T11:00:00Z");
         let mine = &pulls[1];
         assert_eq!(mine.author, "me");

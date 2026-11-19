@@ -173,6 +173,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Open in Browser"), "queue.open"),
                 run(t!("Open the Repository in Browser"), "queue.repo"),
                 MenuItem::submenu(menu(t!("Open With"), open_with)),
+                run(t!("Refresh This Pull Request"), "queue.refresh-one"),
                 run(t!("Copy Link"), "queue.copy"),
                 run(t!("Copy the Branch Name"), "queue.copy-branch"),
                 run(t!("Show or Hide Preview"), "queue.preview"),

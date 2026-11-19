@@ -135,6 +135,7 @@ pub const COMMANDS: &[&str] = &[
     "queue.preview-up",
     "queue.previous",
     "queue.refresh",
+    "queue.refresh-one",
     "queue.repo",
     "queue.snooze-later",
     "queue.snooze-monday",
