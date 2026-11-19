@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::setting::{
     RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
@@ -24,6 +25,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use redpen_core::open_with::OpenWith;
 use redpen_core::{
     AcpChoice, AgentKind, Appearance, Cards, Forge, McpServer, NoteFont, NoteSize, Settings,
     TEXT_SCALES, TokenSource, repo_to_follow, repos_to_match, step_text_scale,
@@ -1649,6 +1651,101 @@ fn specialists_section(
         .into_any_element()
 }
 
+/// Your Open With commands, each with a way to remove it, and the examples to add one from.
+fn open_with_section(commands: &[OpenWith], muted: Hsla, mono: SharedString) -> AnyElement {
+    let rows = commands.iter().enumerate().map(|(index, command)| {
+        h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .w(rems(2.))
+                    .text_sm()
+                    .text_color(muted)
+                    .when(index < 9, |this| this.child(format!("g {}", index + 1))),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(command.label(index))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .font_family(mono.clone())
+                            .truncate()
+                            .child(if command.command.is_empty() {
+                                t!("No command yet").into_owned()
+                            } else {
+                                command.command.clone()
+                            }),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("remove-open-with-{index}")))
+                    .ghost()
+                    .small()
+                    .label(t!("Remove").into_owned())
+                    .on_click(move |_, window, cx| remove_open_with(index, window, cx)),
+            )
+    });
+    let add = Button::new("add-open-with")
+        .outline()
+        .small()
+        .label(t!("Add an Example").into_owned())
+        .dropdown_caret(true)
+        .dropdown_menu(|mut menu: PopupMenu, _, _| {
+            for example in redpen_core::open_with::examples() {
+                let name = example.name.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(name)
+                        .on_click(move |_, window, cx| add_open_with(example.clone(), window, cx)),
+                );
+            }
+            menu
+        });
+    v_flex()
+        .gap_2()
+        .when(commands.is_empty(), |this| {
+            this.child(
+                div().text_sm().text_color(muted).child(
+                    t!("None yet. Add an example, then change it in the settings file to taste.")
+                        .into_owned(),
+                ),
+            )
+        })
+        .children(rows)
+        .child(h_flex().child(add))
+        .into_any_element()
+}
+
+/// Adds `command` at the end of your Open With commands, under a name of its own if one has it already.
+pub fn add_open_with(mut command: OpenWith, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| {
+        let taken = |name: &str| settings.open_with.iter().any(|kept| kept.name == name);
+        if taken(&command.name) {
+            let base = command.name.clone();
+            command.name = (2..)
+                .map(|n| format!("{base} {n}"))
+                .find(|name| !taken(name))
+                .unwrap_or(base);
+        }
+        settings.open_with.push(command);
+    });
+    menus_again(cx);
+}
+
+/// Removes the Open With command at `index`; the ones after it move up a number.
+pub fn remove_open_with(index: usize, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| {
+        if index < settings.open_with.len() {
+            settings.open_with.remove(index);
+        }
+    });
+    menus_again(cx);
+}
+
 fn searches_section(searches: &[redpen_core::SavedSearch], muted: Hsla) -> AnyElement {
     if searches.is_empty() {
         return div()
@@ -2030,6 +2127,24 @@ fn page(
                             Input::new(&this.clones).small().h(rems(1.75))
                         }))
                         .keywords(["clone", "clones", "folders", "whole files", "context", "repository"]),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("Open With").into_owned())
+                    .description(
+                        t!(
+                            "Your own commands, run in a pull request's folder from Pull Request › Open With, the \
+                             command palette or the agent. Add one from an example, then change it in the settings \
+                             file."
+                        )
+                        .into_owned(),
+                    )
+                    .item(
+                        SettingItem::render(draw(view, s, |_, _, cx| {
+                            open_with_section(&current(cx).open_with, cx.theme().muted_foreground, cx.theme().mono_font_family.clone())
+                        }))
+                        .keywords(["open with", "herdr", "terminal", "editor", "command", "shell", "script"]),
                     ),
             )
             .group(

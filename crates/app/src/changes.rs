@@ -532,6 +532,14 @@ impl ChangesView {
         self.subject.pull()
     }
 
+    /// The clone these Local Changes are in; none for a pull request's.
+    pub fn checkout(&self) -> Option<&Checkout> {
+        match &self.subject {
+            Subject::Local(checkout) => Some(checkout),
+            Subject::Pull(_) => None,
+        }
+    }
+
     /// The key of the pull request these are the changes of; none for Local Changes.
     pub fn pull_key(&self) -> Option<String> {
         self.subject.pull().map(Pull::key)

@@ -62,6 +62,18 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   announces its server and `redpen` command as it starts and reads theirs; the agent gets the tools of those you've
   allowed (`[apps]` in the settings file), asked about at launch (`typecase::found::ask`), at the top of the Agent panel
   and in Settings › Apps, a section of its own (`Section::Apps`, Typecase's `apps_settings`).
+- `open_with.rs`: Open With (`open.with-1`…`9`, Pull Request › Open With, `g 1`… in the lists, and ⌘K by each
+  one's name): your commands from `[[open_with]]` in the settings file (`name`, `command`, `login`;
+  `redpen_core::open_with`, checked as it's run), run by `/bin/sh -c` with your login shell's PATH
+  (`typecase_agent::path::search_path`), or with `login = true` by `$SHELL -l -c` as hooks are. They run in the pull
+  request's folder (a clone of yours with its head commit, not checked out at it, else its Repository Copy) or the
+  open Local Changes' clone, told about it in `REDPEN_FOLDER`, `REDPEN_REPO`, `REDPEN_NUMBER`, `REDPEN_TITLE`,
+  `REDPEN_URL`, `REDPEN_BRANCH`, `REDPEN_BASE`, `REDPEN_HEAD` and `REDPEN_NAME` (`repo#12`). One still running after
+  a few seconds, such as an agent, is left to run. Settings › Reviewing › Open With lists them, with Remove, and
+  adds one from `open_with::examples` (Herdr, herdr-core, Terminal, Ghostty, Zed…). The agent has them too: the
+  `open_with` tool and `redpen open-with [name pull]` (`crates/mcp/src/open_with.rs`, told where the settings file is
+  by `configure_open_with` as the binary starts) list them and run one by name, never a command of the agent's own;
+  a specialist can't.
 - `marks.rs`: Mark… (`m m`), for a word of your own; marks are kept in the database, several to a pull request.
 - `agent.rs`: the Agent panel (`a`, ⌘⇧A), which is Typecase's (`typecase::agent`, over the `typecase-agent` crate),
   set up for Red Pen: a conversation per pull request, the agent chosen in Settings, run in

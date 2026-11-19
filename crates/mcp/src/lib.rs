@@ -20,7 +20,9 @@ use redpen_core::{
 use serde_json::{Value, json};
 
 mod findings;
+mod open_with;
 mod review;
+pub use open_with::configure as configure_open_with;
 pub use review::{Reviewer, review_command, track_command, validate};
 
 /// What names the changes notes are on.
@@ -409,6 +411,7 @@ fn tools() -> Value {
                 "required": ["pull"],
             },
         },
+        open_with::tool(),
     ])
 }
 
@@ -438,6 +441,7 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "read_file" => return read_file(database, arguments),
         "checks" => return checks(database, arguments),
         "definitions" => return definitions(database, arguments),
+        "open_with" => return open_with::call(database, arguments),
         "resolve_note" => {
             let id = arguments
                 .get("id")
@@ -932,6 +936,11 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             json!({ "pull": words.get(1), "path": words.get(2) }),
         ),
         Some("notes") => ("notes", json!({ "pull": words.get(1) })),
+        // `open-with` lists them; `open-with Herdr owner/repo#1` runs one, its name in quotes if it has spaces.
+        Some("open-with") => (
+            "open_with",
+            json!({ "command": words.get(1), "pull": words.get(2) }),
+        ),
         // `search owner/repo#1 pattern [path]`, `-i` anywhere to match either case.
         Some("search") => {
             let ignore_case = words.iter().any(|word| word == "-i");
@@ -1074,7 +1083,8 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`], [`review_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 25] = [
+pub const COMMANDS: [&str; 26] = [
+    "open-with",
     "queue",
     "mine",
     "following",
@@ -1142,6 +1152,9 @@ pub const USAGE: &str = "Usage: redpen <command>
   poll [folder] [--timeout seconds]
                            waits for a round of feedback on the Local Changes there, prints it and exits:
                            0 to act on, 3 if they look good, 2 if the time ran out
+  open-with [name owner/repo#123]
+                           your Open With commands, or runs the one called name in the pull request's folder
+                           (a folder such as . for its Local Changes)
   track owner/repo#123     picks a pull request that asks nothing of you to review, as Review a Pull Request… does
                            (its address works too), so it's listed under Picked and review can be asked about it
   review owner/repo#123 [--prompt name] [--timeout minutes] [--max-tool-calls n]
@@ -2263,7 +2276,8 @@ mod tests {
                 "files",
                 "read_file",
                 "definitions",
-                "checks"
+                "checks",
+                "open_with"
             ]
         );
     }

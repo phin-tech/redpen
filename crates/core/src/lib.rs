@@ -17,6 +17,7 @@ pub mod lists;
 pub mod local;
 mod locale;
 pub mod notes;
+pub mod open_with;
 pub mod prompts;
 pub mod pull;
 pub mod rounds;

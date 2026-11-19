@@ -959,6 +959,37 @@ impl MainView {
         }
     }
 
+    /// Runs your command in `slot` on the open Local Changes' clone, or the pull request a Command acts on
+    /// (`open_with.rs`).
+    fn run_open_with(&mut self, slot: &str, cx: &mut Context<Self>) {
+        // The made-up pull requests have no repository to open.
+        if self.examples(cx) {
+            self.say(t!("The examples have no folder to open.").into_owned(), cx);
+            return;
+        }
+        let local = self
+            .changes
+            .as_ref()
+            .and_then(|changes| changes.read(cx).checkout().cloned());
+        let subject = match (local, self.target_item(cx)) {
+            (Some(checkout), _) => crate::open_with::Source::Local(checkout),
+            (None, Some(item)) => crate::open_with::Source::Pull(Box::new(item.pull)),
+            (None, None) => return,
+        };
+        let opening = crate::open_with::open(slot, subject, cx);
+        cx.spawn(async move |this, cx| {
+            let said = match opening.await {
+                Ok(said) => said,
+                Err(error) => {
+                    tracing::info!("not opened with your command: {error:#}");
+                    format!("{error:#}")
+                }
+            };
+            let _ = this.update(cx, |this, cx| this.say(said, cx));
+        })
+        .detach();
+    }
+
     /// Asks which clone to review the Local Changes of, and opens them over the lists.
     fn pick_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The examples keep what's done to them in memory, and notes on your own code would be lost with them.
@@ -2180,6 +2211,15 @@ impl MainView {
             "ask.own-9" => self.ask_prompt(name, window, cx),
             "queue.changes" => self.open_changes(window, cx),
             "local.open" => self.pick_local(window, cx),
+            "open.with-1" => self.run_open_with(name, cx),
+            "open.with-2" => self.run_open_with(name, cx),
+            "open.with-3" => self.run_open_with(name, cx),
+            "open.with-4" => self.run_open_with(name, cx),
+            "open.with-5" => self.run_open_with(name, cx),
+            "open.with-6" => self.run_open_with(name, cx),
+            "open.with-7" => self.run_open_with(name, cx),
+            "open.with-8" => self.run_open_with(name, cx),
+            "open.with-9" => self.run_open_with(name, cx),
             "queue.pick" => self.pick_pull(window, cx),
             // Notes are written on the changes, so without them open these do nothing.
             "changes.note"
@@ -5789,6 +5829,37 @@ mod tests {
                 entry.name
             );
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_lists_your_own_commands_by_their_names(_: &mut TestAppContext) {
+        let settings = redpen_core::Settings {
+            open_with: vec![
+                redpen_core::open_with::OpenWith {
+                    name: "Herdr".into(),
+                    command: "herdr-app do space.new".into(),
+                    login: false,
+                },
+                redpen_core::open_with::OpenWith {
+                    name: "Zed".into(),
+                    command: "zed .".into(),
+                    login: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let listed: Vec<_> = palette::entries(&settings)
+            .into_iter()
+            .filter(|entry| entry.name.starts_with("open.with-"))
+            .map(|entry| (entry.label, entry.name))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Herdr".to_string(), "open.with-1"),
+                ("Zed".to_string(), "open.with-2")
+            ]
+        );
     }
 
     #[gpui_kit::test]

@@ -44,6 +44,22 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
     for (search, slot) in searches.iter().zip(SLOTS) {
         saved.push(run(search.name.clone().into(), slot));
     }
+    // Your own commands, by the names you gave them, so the palette lists them as Open With › Herdr. With none yet,
+    // the menu says how to add one.
+    let open_with: Vec<MenuItem> = if settings.open_with.is_empty() {
+        vec![run(
+            t!("Add a Command in the Settings File…"),
+            "open.with-1",
+        )]
+    } else {
+        settings
+            .open_with
+            .iter()
+            .zip(crate::open_with::SLOTS)
+            .enumerate()
+            .map(|(at, (command, slot))| run(command.label(at).into(), slot))
+            .collect()
+    };
     let mut ask = vec![];
     for about in [About::Pull, About::Queue] {
         if !ask.is_empty() {
@@ -156,6 +172,7 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
             vec![
                 run(t!("Open in Browser"), "queue.open"),
                 run(t!("Open the Repository in Browser"), "queue.repo"),
+                MenuItem::submenu(menu(t!("Open With"), open_with)),
                 run(t!("Copy Link"), "queue.copy"),
                 run(t!("Copy the Branch Name"), "queue.copy-branch"),
                 run(t!("Show or Hide Preview"), "queue.preview"),

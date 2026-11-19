@@ -50,3 +50,5 @@ into it. You get each round with the `redpen` command, run in the clone.
   request's repository at its head. Prefer it to `search` for "where is this defined".
 - `redpen checks <owner/repo#123> [name]`: a pull request's checks (CI) on its head; with a failing check's name, what
   it wrote and the end of its log. Use it when asked why CI is failing.
+- `redpen open-with [name <owner/repo#123>]`: the user's Open With commands, or runs the one called name in the pull
+  request's folder (`.` for Local Changes). Only when they ask to open it somewhere; you can't add commands.

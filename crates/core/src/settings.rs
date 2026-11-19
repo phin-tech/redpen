@@ -254,6 +254,9 @@ pub struct Settings {
     /// Specialists of yours, and changes to Red Pen's, as `[[specialist]]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub specialist: Vec<crate::specialists::OwnSpecialist>,
+    /// Commands of your own to open a pull request's folder with, as `[[open_with]]`. The first nine have Commands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_with: Vec<crate::open_with::OpenWith>,
 }
 
 /// An MCP server of your own, as the settings file keeps it:
@@ -325,6 +328,7 @@ impl Default for Settings {
             searches: vec![],
             specialists: Default::default(),
             specialist: vec![],
+            open_with: vec![],
         }
     }
 }
@@ -652,6 +656,11 @@ mod tests {
                 agent: Some("pi".to_string()),
                 ..Default::default()
             }],
+            open_with: vec![crate::open_with::OpenWith {
+                name: "Herdr".to_string(),
+                command: "herdr-app do space.new --folder \"$REDPEN_FOLDER\"".to_string(),
+                login: true,
+            }],
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -691,6 +700,7 @@ mod tests {
             // Left as they are, so the file says nothing about them.
             specialists: Default::default(),
             specialist: vec![],
+            open_with: vec![],
         };
         let text = toml::to_string(&settings).unwrap();
         insta::assert_snapshot!(text, @r#"

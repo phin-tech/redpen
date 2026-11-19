@@ -19,6 +19,7 @@ mod login_item;
 mod marks;
 mod menu_bar;
 mod menus;
+mod open_with;
 mod opened;
 mod palette;
 mod picks;
@@ -44,6 +45,13 @@ use gpui_kit::assets::AllAssets;
 rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() {
+    // Where `redpen mcp` and the commands find your Open With commands, and the PATH they're run with.
+    if let (Some(file), Some(home)) = (
+        settings::file("settings.toml"),
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    ) {
+        redpen_mcp::configure_open_with(file, agent::folder(&home).join("bin"));
+    }
     // `"Red Pen" mcp`: the lists for agents, on stdin and stdout, with no window.
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         std::process::exit(mcp());
