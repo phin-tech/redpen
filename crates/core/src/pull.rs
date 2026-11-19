@@ -215,6 +215,12 @@ impl Merge {
         }
     }
 
+    /// Whether the Forge says it can be merged now, whoever's it is: `is:mergeable`. Never where the Forge doesn't
+    /// say.
+    pub fn mergeable(self) -> bool {
+        matches!(self, Merge::Clean | Merge::Unstable | Merge::HasHooks)
+    }
+
     /// Whether the Forge would let it merge, or hasn't said it wouldn't.
     fn allows(self) -> bool {
         matches!(
@@ -730,6 +736,9 @@ pub(crate) mod tests {
         assert_eq!(Merge::from_github("BLOCKED"), Merge::Blocked);
         assert_eq!(Merge::from_github("UNKNOWN"), Merge::Unknown);
         assert_eq!(Merge::from_github(""), Merge::Unknown);
+        assert!(Merge::from_github("UNSTABLE").mergeable());
+        assert!(!Merge::Unknown.mergeable());
+        assert!(!Merge::Behind.mergeable());
     }
 
     #[test]
