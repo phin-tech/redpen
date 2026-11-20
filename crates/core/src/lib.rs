@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod cli;
 pub mod clones;
+pub mod conflicts;
 pub mod copies;
 pub mod crash;
 pub mod database;

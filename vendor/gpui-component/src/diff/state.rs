@@ -45,6 +45,11 @@ pub(crate) enum DisplayRow {
         conflict: usize,
         part: ConflictPart,
     },
+    // REDPEN: custom edited lines rendered for a `DiffConflictResolution::Custom` resolution.
+    CustomConflict {
+        file: usize,
+        conflict: usize,
+    },
     Code {
         file: usize,
         original: Option<usize>,
@@ -60,6 +65,7 @@ impl DisplayRow {
             Self::Hunk { file, .. }
             | Self::Fold { file, .. }
             | Self::Conflict { file, .. }
+            | Self::CustomConflict { file, .. }
             | Self::Code { file, .. } => *file,
         }
     }
@@ -216,6 +222,8 @@ pub struct DiffState {
     expanded: Vec<Vec<Range<usize>>>,
     collapsed: HashSet<SharedString>,
     resolutions: HashMap<(SharedString, usize), DiffConflictResolution>,
+    // REDPEN: custom edited text for conflicts resolved with `DiffConflictResolution::Custom`.
+    custom_resolutions: HashMap<(SharedString, usize), SharedString>,
     file_rows: Vec<FileRows>,
     header_rows: Vec<usize>,
     rows: Rc<Vec<DisplayRow>>,
@@ -353,6 +361,7 @@ impl DiffState {
             min_collapsed_lines: 2,
             collapsed: HashSet::new(),
             resolutions: HashMap::new(),
+            custom_resolutions: HashMap::new(),
             file_rows: Vec::new(),
             header_rows: Vec::new(),
             rows: Rc::default(),
@@ -624,6 +633,7 @@ impl DiffState {
         self.collapsed
             .retain(|path| self.file_ixs.contains_key(path));
         self.resolutions.clear();
+        self.custom_resolutions.clear();
         self.expanded = vec![Vec::new(); self.files.len()];
         self.reset_presentation();
         self.layout = None;
@@ -743,12 +753,65 @@ impl DiffState {
             return;
         }
         let key = (self.files[file].path().clone(), ix);
+        if resolution != Some(DiffConflictResolution::Custom) {
+            self.custom_resolutions.remove(&key);
+        }
         let previous = match resolution {
             Some(resolution) => self.resolutions.insert(key, resolution),
             None => self.resolutions.remove(&key),
         };
         if previous != resolution {
             self.rebuild_at_anchor();
+            cx.notify();
+        }
+    }
+
+    // REDPEN: resolves conflict `ix` in `path` with custom edited text and notifies observers.
+    pub fn resolve_conflict_custom(
+        &mut self,
+        path: &str,
+        ix: usize,
+        text: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.file_ix(path) else {
+            return;
+        };
+        if ix >= self.files[file].conflicts().len() {
+            return;
+        }
+        let key = (self.files[file].path().clone(), ix);
+        self.custom_resolutions.insert(key.clone(), text.into());
+        self.resolutions.insert(key, DiffConflictResolution::Custom);
+        self.rebuild_at_anchor();
+        cx.notify();
+    }
+
+    // REDPEN: the custom edited text for conflict `ix` in `path`, if resolved as Custom.
+    pub fn custom_resolution(&self, path: &str, ix: usize) -> Option<&SharedString> {
+        let file = &self.files[self.file_ix(path)?];
+        self.custom_resolutions.get(&(file.path().clone(), ix))
+    }
+
+    // REDPEN: scrolls the diff so conflict `ix` in `path` is visible.
+    pub fn scroll_to_conflict(&mut self, path: &str, ix: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.file_ix(path) else {
+            return;
+        };
+        if let Some(row_ix) = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                DisplayRow::Conflict {
+                    file: f,
+                    conflict,
+                    part: ConflictPart::Current,
+                } if *f == file && *conflict == ix
+            )
+        }) {
+            self.list.scroll_to(ListOffset {
+                item_ix: row_ix,
+                offset_in_item: px(0.),
+            });
             cx.notify();
         }
     }
@@ -769,9 +832,17 @@ impl DiffState {
             for line in &lines[ix..conflict.source_lines().start] {
                 text.push_str(&source[line.source()]);
             }
-            for range in conflict.kept(resolution) {
-                for line in &lines[range] {
-                    text.push_str(&source[line.source()]);
+            if resolution == DiffConflictResolution::Custom {
+                // REDPEN: splice the custom edited resolution verbatim.
+                let custom = self
+                    .custom_resolutions
+                    .get(&(file.path().clone(), conflict_ix))?;
+                text.push_str(custom);
+            } else {
+                for range in conflict.kept(resolution) {
+                    for line in &lines[range] {
+                        text.push_str(&source[line.source()]);
+                    }
                 }
             }
             ix = conflict.source_lines().end;
@@ -1315,7 +1386,8 @@ impl DiffState {
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
             | DisplayRow::Hunk { .. }
-            | DisplayRow::Conflict { .. } => self
+            | DisplayRow::Conflict { .. }
+            | DisplayRow::CustomConflict { .. } => self
                 .rows
                 .get(ix + 1)
                 .filter(|next| next.file() == file)
@@ -1579,7 +1651,8 @@ fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
             DisplayRow::File(_)
             | DisplayRow::Notice(_)
             | DisplayRow::Hunk { .. }
-            | DisplayRow::Conflict { .. } => {}
+            | DisplayRow::Conflict { .. }
+            | DisplayRow::CustomConflict { .. } => {}
         }
     }
     file_rows
@@ -1822,8 +1895,16 @@ fn project_conflicts(
                         conflict: next,
                         part: ConflictPart::Current,
                     });
-                    for lines in conflict.kept(resolution) {
-                        rows.extend(lines.map(|line| code(line, false)));
+                    if resolution == DiffConflictResolution::Custom {
+                        // REDPEN: display custom edited resolution lines beneath the resolved header.
+                        rows.push(DisplayRow::CustomConflict {
+                            file,
+                            conflict: next,
+                        });
+                    } else {
+                        for lines in conflict.kept(resolution) {
+                            rows.extend(lines.map(|line| code(line, false)));
+                        }
                     }
                 }
             }

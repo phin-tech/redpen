@@ -42,6 +42,7 @@ pub fn tree() -> Binding {
                         ('f', action("whole window", "queue.full")),
                         ('d', action("dismiss", "queue.dismiss")),
                         ('r', action("refresh it", "queue.refresh-one")),
+                        ('x', action("resolve conflicts…", "pull.resolve-conflicts")),
                         ('u', action("undo", "queue.undo")),
                         (
                             's',

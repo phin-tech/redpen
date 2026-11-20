@@ -174,6 +174,28 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Open the Repository in Browser"), "queue.repo"),
                 MenuItem::submenu(menu(t!("Open With"), open_with)),
                 run(t!("Refresh This Pull Request"), "queue.refresh-one"),
+                run(t!("Resolve Conflicts…"), "pull.resolve-conflicts"),
+                MenuItem::submenu(menu(
+                    t!("Resolve Conflicts"),
+                    vec![
+                        run(t!("Next Conflict"), "conflicts.next"),
+                        run(t!("Previous Conflict"), "conflicts.previous"),
+                        MenuItem::separator(),
+                        run(t!("Accept Current Change"), "conflicts.accept-current"),
+                        run(t!("Accept Incoming Change"), "conflicts.accept-incoming"),
+                        run(t!("Accept Both Changes"), "conflicts.accept-both"),
+                        run(t!("Edit Conflict…"), "conflicts.edit"),
+                        run(t!("Undo Conflict Resolution"), "conflicts.undo"),
+                        MenuItem::separator(),
+                        run(t!("Ask Agent about This Conflict"), "conflicts.ask"),
+                        run(t!("Ask Agent about All Conflicts"), "conflicts.ask-all"),
+                        run(t!("Apply Agent's Resolution"), "conflicts.apply-proposal"),
+                        MenuItem::separator(),
+                        run(t!("Save and Stage File"), "conflicts.stage-file"),
+                        run(t!("Continue Merge or Rebase"), "conflicts.continue"),
+                        run(t!("Abort Merge or Rebase…"), "conflicts.abort"),
+                    ],
+                )),
                 MenuItem::submenu(menu(
                     t!("On the Forge"),
                     vec![

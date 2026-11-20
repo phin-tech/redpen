@@ -7,6 +7,7 @@ mod changes;
 mod cli;
 mod clones;
 mod commands;
+mod conflicts;
 mod copies;
 mod crash;
 mod database;

@@ -18,6 +18,9 @@ struct Copies {
     made: HashMap<String, (String, PathBuf)>,
     making: HashSet<String>,
     failed: HashSet<(String, String)>,
+    /// Active conflict resolution worktrees by conversation topic, preferred over the cached Repository Copy
+    /// so the Agent can inspect live conflicted files read-only.
+    conflict_folders: HashMap<String, PathBuf>,
 }
 
 impl Global for Copies {}
@@ -27,11 +30,29 @@ fn topic(pull: &Pull) -> String {
     format!("{}#{}", pull.repo, pull.number)
 }
 
-/// The folder the agent may read in the conversation about `topic`: its pull request's copy at the head it was made
-/// at, if it's been made.
+/// Registers (or clears with `None`) an active conflict worktree for `topic` so the Agent can read it directly.
+pub fn set_conflict_folder(topic: String, folder: Option<PathBuf>, cx: &mut App) {
+    let copies = cx.default_global::<Copies>();
+    match folder {
+        Some(folder) => {
+            copies.conflict_folders.insert(topic, folder);
+        }
+        None => {
+            copies.conflict_folders.remove(&topic);
+        }
+    }
+}
+
+/// The folder the agent may read in the conversation about `topic`: an active conflict worktree if one is open,
+/// otherwise its pull request's copy at the head it was made at.
 pub fn reads(cx: &App, topic: Option<&str>) -> Option<PathBuf> {
     let copies = cx.try_global::<Copies>()?;
-    copies.made.get(topic?).map(|(_, folder)| folder.clone())
+    let topic = topic?;
+    copies
+        .conflict_folders
+        .get(topic)
+        .cloned()
+        .or_else(|| copies.made.get(topic).map(|(_, folder)| folder.clone()))
 }
 
 /// Makes sure `pull` has a copy at its head, finding the one made already or making it in the background. Asked as

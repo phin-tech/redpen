@@ -64,3 +64,18 @@ pub fn of(repo: &str, cx: &mut App) -> Option<Vec<PathBuf>> {
     }
     found.map(|(clones, _)| clones.unwrap_or_default())
 }
+
+/// Records a newly created clone of `repo` in the in-memory index so it is immediately available
+/// without waiting for the next background folder walk.
+pub fn record(repo: &str, path: PathBuf, cx: &mut App) {
+    let clones = cx.default_global::<Clones>();
+    let Some((index, walked, _)) = clones.index.take() else {
+        return;
+    };
+    let mut updated = (*index).clone();
+    let entry = updated.entry(repo.to_lowercase()).or_default();
+    if !entry.contains(&path) {
+        entry.push(path);
+    }
+    clones.index = Some((Arc::new(updated), walked, Instant::now()));
+}

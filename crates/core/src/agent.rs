@@ -24,7 +24,7 @@ pub fn prompt(command: &str) -> String {
          and in Markdown.\n\n\
          Use only Red Pen's tools, and change no file. If you have Red Pen's MCP tools (review_queue, your_pulls, \
          following, changed, pull_request, diff, search, files, read_file, definitions, checks, notes, add_note, resolve_note, suggest_change, \
-         start_tour, tour_reply, draft_reply), use them. Otherwise run Red Pen's command, the only one you may run. \
+         start_tour, tour_reply, draft_reply, conflicts, propose_resolution), use them. Otherwise run Red Pen's command, the only one you may run. \
          Both answer from what Red Pen last fetched, except diff and checks, which ask the forge, and search, \
          files, read_file and definitions, which read the repository at the pull request's head:\n\
          - `{command} queue [filter]`: the pull requests waiting on the user's review.\n\
@@ -52,6 +52,10 @@ pub fn prompt(command: &str) -> String {
          - `{command} answer owner/repo#123 comment text`: drafts an answer to the forge's review comment with that \
          number, which `show` gives.\n\
          - `{command} reply owner/repo#123 id text` answers a note, and `{command} resolve id` resolves one.\n\
+         - `{command} conflicts <target> [path]`: lists the merge or rebase conflicts in a clone or pull request \
+         being resolved, with each hunk's index, sides and surrounding context.\n\
+         - `{command} propose-resolution <target> path hunk_index current|incoming|both|custom [code] rationale`: \
+         proposes a resolution for one conflict hunk; the user reviews and applies it in Red Pen.\n\
          A filter reads as Red Pen's filter bar does: repo:owner/name, author:login, label:name, is:failing, and \
          words. When the user says \"this one\", they mean the pull request they're looking at, which each message \
          names.\n\n\
@@ -92,7 +96,11 @@ pub fn prompt(command: &str) -> String {
          `[src/pool.rs:11-14](redpen:diff/owner/repo/123/src/pool.rs:11-14)`, the pull request's owner, repository and \
          number, then the file and the lines as the diff numbers them (`@old` after them for lines it takes away, no lines \
          for the whole file), and the user clicks it to see them. Link the lines you're talking about rather than \
-         quoting them at length."
+         quoting them at length.\n\n\
+         When helping resolve merge or rebase conflicts, read the conflicts with `conflicts` first and check callers \
+         and tests with search, read_file and definitions before proposing a resolution with `propose_resolution`. \
+         Never modify working files directly. If a conflict has genuine semantic ambiguity, explain the tradeoff in \
+         the conversation rather than guessing."
     )
 }
 

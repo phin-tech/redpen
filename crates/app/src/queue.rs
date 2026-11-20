@@ -352,6 +352,31 @@ impl Queue {
         });
     }
 
+    /// Active Agent-proposed conflict resolutions for `subject`.
+    pub fn conflict_proposals(
+        &self,
+        subject: &str,
+        cx: &App,
+    ) -> Vec<redpen_core::conflicts::ConflictProposal> {
+        self.data(cx, "no conflict proposals", |database| {
+            database.conflict_proposals(subject)
+        })
+    }
+
+    /// Dismisses a conflict resolution proposal by id.
+    pub fn dismiss_conflict_proposal(&self, id: i64, cx: &App) {
+        self.data(cx, "conflict proposal not dismissed", |database| {
+            database.dismiss_conflict_proposal(id)
+        });
+    }
+
+    /// Clears all conflict resolution proposals for `subject`.
+    pub fn clear_conflict_proposals(&self, subject: &str, cx: &App) {
+        self.data(cx, "conflict proposals not cleared", |database| {
+            database.clear_conflict_proposals(subject)
+        });
+    }
+
     /// Rewords the note with `id`, in `ink`, on the changes `pull` names, keeping who wrote it.
     pub fn edit_note(&self, id: i64, body: &str, ink: Ink, pull: &str, cx: &App) {
         self.data(cx, "note not edited", |database| {

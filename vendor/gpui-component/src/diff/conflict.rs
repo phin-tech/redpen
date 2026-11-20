@@ -19,6 +19,8 @@ pub enum DiffConflictResolution {
     Incoming,
     /// Keep the current change followed by the incoming one.
     Both,
+    // REDPEN: keep custom edited text supplied by the application.
+    Custom,
 }
 
 /// Which part of a conflict a row introduces.
@@ -112,6 +114,8 @@ impl DiffConflict {
             DiffConflictResolution::Current => vec![self.current.clone()],
             DiffConflictResolution::Incoming => vec![self.incoming.clone()],
             DiffConflictResolution::Both => vec![self.current.clone(), self.incoming.clone()],
+            // REDPEN: custom text lives in `DiffState::custom_resolutions`.
+            DiffConflictResolution::Custom => Vec::new(),
         }
     }
 }

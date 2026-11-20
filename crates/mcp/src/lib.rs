@@ -411,6 +411,39 @@ fn tools() -> Value {
                 "required": ["pull"],
             },
         },
+        {
+            "name": "conflicts",
+            "description": "Lists active Git merge, rebase, cherry-pick or revert conflicts in a local clone or a \
+                pull request being resolved in Red Pen, showing each conflicted file, its kind, and every hunk's \
+                index, Current/Base/Incoming sides and surrounding context.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "path": { "type": "string", "description": "Only conflicted files whose path contains this." },
+                    "folder": { "type": "string", "description": "Optional explicit worktree folder path when resolving a pull request." },
+                },
+                "required": ["pull"],
+            },
+        },
+        {
+            "name": "propose_resolution",
+            "description": "Proposes a resolution for one conflict hunk in Red Pen's Resolve Conflicts mode. The \
+                proposal appears as a card on that hunk for the user to inspect and apply; it never writes to disk.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                    "folder": { "type": "string", "description": "Optional explicit worktree folder path when resolving a pull request." },
+                    "path": { "type": "string", "description": "Exact path of the conflicted file." },
+                    "hunk_index": { "type": "integer", "description": "Zero-based conflict hunk index from the conflicts tool." },
+                    "choice": { "type": "string", "enum": ["current", "incoming", "both", "custom"], "description": "Which resolution to propose." },
+                    "code": { "type": "string", "description": "Required when choice is custom: exact replacement text for the conflict region." },
+                    "rationale": { "type": "string", "description": "Short explanation of why this resolution is right." },
+                },
+                "required": ["pull", "path", "hunk_index", "choice", "rationale"],
+            },
+        },
         open_with::tool(),
     ])
 }
@@ -441,6 +474,8 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "read_file" => return read_file(database, arguments),
         "checks" => return checks(database, arguments),
         "definitions" => return definitions(database, arguments),
+        "conflicts" => return conflicts_tool(database, arguments),
+        "propose_resolution" => return propose_resolution_tool(database, arguments),
         "open_with" => return open_with::call(database, arguments),
         "resolve_note" => {
             let id = arguments
@@ -1080,13 +1115,40 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             "resolve_note",
             json!({ "id": words.get(1).and_then(|id| id.trim_start_matches('#').parse::<i64>().ok()) }),
         ),
+        Some("conflicts") => (
+            "conflicts",
+            json!({ "pull": words.get(1), "path": words.get(2) }),
+        ),
+        // `propose-resolution <target> <path> <hunk_index> current|incoming|both|custom [code] <rationale>`
+        Some("propose-resolution") => {
+            let choice = words.get(4).map(String::as_str).unwrap_or("");
+            let (code, rationale) = if choice == "custom" {
+                (
+                    words.get(5).cloned(),
+                    words.get(6..).unwrap_or_default().join(" "),
+                )
+            } else {
+                (None, words.get(5..).unwrap_or_default().join(" "))
+            };
+            (
+                "propose_resolution",
+                json!({
+                    "pull": words.get(1),
+                    "path": words.get(2),
+                    "hunk_index": words.get(3).and_then(|n| n.parse::<u64>().ok()),
+                    "choice": choice,
+                    "code": code,
+                    "rationale": rationale,
+                }),
+            )
+        }
         _ => return Err(USAGE.to_string()),
     };
     call(database, tool, &arguments)
 }
 
 /// The first words [`command`] knows, and [`poll_command`], [`review_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 26] = [
+pub const COMMANDS: [&str; 28] = [
     "open-with",
     "queue",
     "mine",
@@ -1107,6 +1169,8 @@ pub const COMMANDS: [&str; 26] = [
     "tour-reply",
     "reply",
     "resolve",
+    "conflicts",
+    "propose-resolution",
     "poll",
     "review",
     "track",
@@ -1149,6 +1213,10 @@ pub const USAGE: &str = "Usage: redpen <command>
                            answers a question asked at a stop of the tour, under that stop in Red Pen
   answer owner/repo#123 comment text
                            drafts an answer to a review comment on the forge, by the number show gives it;
+  conflicts <target> [path]
+                           lists active merge or rebase conflicts in a clone or pull request being resolved
+  propose-resolution <target> path hunk_index current|incoming|both|custom [code] rationale
+                           proposes a conflict resolution for review in Red Pen
                            the user posts it from Red Pen
   reply owner/repo#123 id text   answers a note
   resolve id               marks a note resolved
@@ -2083,6 +2151,228 @@ fn said_on(database: &Database, pull: &Pull) -> Option<Vec<Comment>> {
     Some(comments)
 }
 
+/// Finds the `(subject_key, worktree_root)` for a conflict tool call.
+///
+/// For a local folder, uses that folder and its Local Changes key. For a pull request, uses `pull.key()`
+/// and locates its active conflict worktree from the explicit `folder` argument, Red Pen's managed resolve
+/// cache (`~/Library/Caches/tech.phin.redpen/resolve/<repo>-<number>`), or any local clone with that branch
+/// checked out in a conflicted worktree.
+fn conflict_target(database: &Database, arguments: &Value) -> Result<(String, PathBuf), String> {
+    let wanted = arguments.get("pull").and_then(Value::as_str).unwrap_or("");
+    let explicit_folder = arguments
+        .get("folder")
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    if let Some(dir) = folder(wanted) {
+        let state = redpen_core::conflicts::detect(&dir)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("There are no active conflicts in {}.", dir.display()))?;
+        let key = Checkout::open(&state.root)
+            .map(|checkout| checkout.key())
+            .unwrap_or_else(|_| redpen_core::local::key(&state.root, &state.branch));
+        return Ok((key, state.root));
+    }
+    let item = find(database, arguments)?;
+    let pull = &item.pull;
+    if let Some(dir) = explicit_folder {
+        return Ok((pull.key(), dir));
+    }
+    if let Some(caches) = redpen_core::conflicts::resolve_folder() {
+        let safe_repo: String = pull
+            .repo
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let managed = caches.join(format!("{safe_repo}-{}", pull.number));
+        if managed.is_dir() {
+            return Ok((pull.key(), managed));
+        }
+    }
+    Err(format!(
+        "No active conflict resolution worktree found for {}#{}. Start Resolve Conflicts in Red Pen first, or pass `folder`.",
+        pull.repo, pull.number
+    ))
+}
+
+fn conflicts_tool(database: &Database, arguments: &Value) -> Result<String, String> {
+    let (_subject, root) = conflict_target(database, arguments)?;
+    let filter_path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let state = redpen_core::conflicts::detect(&root)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("There are no active conflicts in {}.", root.display()))?;
+    let mut out = format!(
+        "Operation: {} on branch `{}` (worktree: {})\n",
+        state.operation.kind_name(),
+        state.branch,
+        state.root.display()
+    );
+    if state.files.is_empty() {
+        out.push_str("All conflicted files are staged. Ready to continue.\n");
+        return Ok(out);
+    }
+    let files: Vec<_> = state
+        .files
+        .iter()
+        .filter(|file| filter_path.is_none_or(|needle| file.path.contains(needle)))
+        .collect();
+    if files.is_empty() {
+        return Err(format!(
+            "No conflicted file matches `{}`.",
+            filter_path.unwrap_or("")
+        ));
+    }
+    for file in files {
+        out.push_str(&format!("\n## {}\n", file.path));
+        match &file.kind {
+            redpen_core::conflicts::UnmergedKind::Content => {
+                let text = file.text.as_deref().unwrap_or("");
+                out.push_str(&format!("{} conflict hunk(s)\n", file.hunks.len()));
+                for hunk in &file.hunks {
+                    let (before, after) = redpen_core::conflicts::context_around(
+                        text,
+                        hunk.start_line,
+                        hunk.end_line,
+                        5,
+                    );
+                    out.push_str(&format!(
+                        "\n### Hunk {} (lines {}-{})\n",
+                        hunk.index,
+                        hunk.start_line,
+                        hunk.end_line.saturating_sub(1)
+                    ));
+                    if !before.is_empty() {
+                        out.push_str("Context before:\n```\n");
+                        out.push_str(&before);
+                        out.push_str("```\n");
+                    }
+                    out.push_str(&format!(
+                        "Current ({}):\n```\n{}\n```\n",
+                        hunk.current_label,
+                        hunk.current.trim_end_matches('\n')
+                    ));
+                    if let Some(base) = &hunk.base {
+                        out.push_str(&format!(
+                            "Base ({}):\n```\n{}\n```\n",
+                            hunk.base_label.as_deref().unwrap_or("base"),
+                            base.trim_end_matches('\n')
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "Incoming ({}):\n```\n{}\n```\n",
+                        hunk.incoming_label,
+                        hunk.incoming.trim_end_matches('\n')
+                    ));
+                    if !after.is_empty() {
+                        out.push_str("Context after:\n```\n");
+                        out.push_str(&after);
+                        out.push_str("```\n");
+                    }
+                }
+            }
+            redpen_core::conflicts::UnmergedKind::ModifyDelete { kept } => {
+                out.push_str(&format!(
+                    "Modify/delete conflict (kept by {:?}; deleted on the other side).\n",
+                    kept
+                ));
+            }
+            redpen_core::conflicts::UnmergedKind::BothDeleted => {
+                out.push_str("Deleted on both sides.\n");
+            }
+            redpen_core::conflicts::UnmergedKind::Binary => {
+                out.push_str("Binary file conflict (choose current or incoming).\n");
+            }
+            redpen_core::conflicts::UnmergedKind::MalformedMarkers(why) => {
+                out.push_str(&format!("Malformed conflict markers: {why}\n"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn propose_resolution_tool(database: &Database, arguments: &Value) -> Result<String, String> {
+    let (subject, root) = conflict_target(database, arguments)?;
+    let path = arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or("Which file? Give its exact path.")?;
+    let hunk_index = arguments
+        .get("hunk_index")
+        .and_then(Value::as_u64)
+        .ok_or("Which hunk? Give its zero-based `hunk_index` from the `conflicts` tool.")?
+        as usize;
+    let choice_raw = arguments
+        .get("choice")
+        .and_then(Value::as_str)
+        .ok_or("Give `choice`: current, incoming, both, or custom.")?;
+    let choice = redpen_core::conflicts::ProposalChoice::from_key(choice_raw)
+        .ok_or("`choice` must be one of: current, incoming, both, custom.")?;
+    let rationale = arguments
+        .get("rationale")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .ok_or("Give a short `rationale` explaining why this resolution is right.")?;
+    let code = match choice {
+        redpen_core::conflicts::ProposalChoice::Custom => {
+            let raw = arguments
+                .get("code")
+                .and_then(Value::as_str)
+                .ok_or("Give `code` when `choice` is `custom`.")?;
+            let clean = unfenced(raw);
+            if redpen_core::conflicts::has_conflict_markers(&clean) {
+                return Err(
+                    "The proposed custom `code` still contains conflict markers.".to_string(),
+                );
+            }
+            Some(clean)
+        }
+        _ => None,
+    };
+
+    let state = redpen_core::conflicts::detect(&root)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("There are no active conflicts in {}.", root.display()))?;
+    let file = state
+        .file(path)
+        .ok_or_else(|| format!("{path} isn't currently conflicted."))?;
+    let hunk = file
+        .hunks
+        .get(hunk_index)
+        .ok_or_else(|| format!("{path} has no conflict hunk #{hunk_index}."))?;
+
+    let id = database
+        .propose_conflict(
+            &subject,
+            &redpen_core::conflicts::NewProposal {
+                path: path.to_string(),
+                hunk_index,
+                hunk_hash: hunk.fingerprint.clone(),
+                choice,
+                code,
+                rationale: rationale.to_string(),
+                by: writer(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "Proposed `{}` for {path} hunk #{hunk_index} (proposal #{id}). The user can inspect and apply it in Red Pen.",
+        choice.key()
+    ))
+}
+
 fn verdict(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Approved => "approved",
@@ -2281,6 +2571,8 @@ mod tests {
                 "read_file",
                 "definitions",
                 "checks",
+                "conflicts",
+                "propose_resolution",
                 "open_with"
             ]
         );
@@ -3070,5 +3362,69 @@ diff --git a/README.md b/README.md
         );
         let again = skill_command(&words(&install)).unwrap();
         assert!(again.contains("is up to date"), "{again}");
+    }
+
+    #[test]
+    fn conflicts_and_propose_resolution_read_hunks_and_store_proposals() {
+        let database = database();
+        let root = clone("mcp-conflict");
+        std::fs::write(
+            root.join("pool.rs"),
+            "fn run() {\n    lease();\n    lease_work();\n}\n",
+        )
+        .unwrap();
+        git(&root, &["commit", "--quiet", "-am", "Lease work"]);
+        git(&root, &["switch", "--quiet", "main"]);
+        std::fs::write(root.join("pool.rs"), "fn run() {\n    main_work();\n}\n").unwrap();
+        git(&root, &["commit", "--quiet", "-am", "Main change"]);
+        git(&root, &["switch", "--quiet", "lease"]);
+        let merge = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["merge", "main"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "expected merge conflict");
+
+        let listed = call(
+            &database,
+            "conflicts",
+            json!({ "pull": root.to_string_lossy() }),
+        );
+        assert!(listed.contains("## pool.rs"), "{listed}");
+        assert!(listed.contains("Hunk 0"), "{listed}");
+        assert!(listed.contains("main_work();"), "{listed}");
+
+        let proposed = call(
+            &database,
+            "propose_resolution",
+            json!({
+                "pull": root.to_string_lossy(),
+                "path": "pool.rs",
+                "hunk_index": 0,
+                "choice": "custom",
+                "code": "    lease();\n    main_work();\n",
+                "rationale": "Keep the lease before calling main_work.",
+            }),
+        );
+        assert!(
+            proposed.contains("Proposed `custom` for pool.rs hunk #0"),
+            "{proposed}"
+        );
+
+        let key = Checkout::open(&root).unwrap().key();
+        let kept = database.conflict_proposals(&key).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept[0].code.as_deref(),
+            Some("    lease();\n    main_work();")
+        );
+        assert_eq!(
+            kept[0].rationale,
+            "Keep the lease before calling main_work."
+        );
     }
 }

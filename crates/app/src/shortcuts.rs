@@ -26,6 +26,9 @@ const LIST: &str = "MainView && !Input";
 /// The changes, but not the note being written in them.
 const CHANGES: &str = "Changes && !Input";
 
+/// Resolve Conflicts mode in the changes, outside a text field.
+const CONFLICTS: &str = "Conflicts && !Input";
+
 /// A menu shows the first key bound to its Command, so list the one to show first: `primary-=` before `primary-+`.
 pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-q", "app.quit", None),
@@ -181,6 +184,29 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ),
     // The kit's Input takes Escape for itself, so putting a note away needs a binding on it.
     ("escape", "changes.cancel-note", Some("Composer > Input")),
+    // Resolve Conflicts mode: stepping through hunks, choosing a side, editing inline, staging and continuing.
+    ("]", "conflicts.next", Some(CONFLICTS)),
+    ("[", "conflicts.previous", Some(CONFLICTS)),
+    ("1", "conflicts.accept-current", Some(CONFLICTS)),
+    ("2", "conflicts.accept-incoming", Some(CONFLICTS)),
+    ("3", "conflicts.accept-both", Some(CONFLICTS)),
+    ("e", "conflicts.edit", Some(CONFLICTS)),
+    ("u", "conflicts.undo", Some(CONFLICTS)),
+    ("a", "conflicts.ask", Some(CONFLICTS)),
+    ("shift-a", "conflicts.ask-all", Some(CONFLICTS)),
+    ("enter", "conflicts.apply-proposal", Some(CONFLICTS)),
+    ("primary-s", "conflicts.stage-file", Some(CONFLICTS)),
+    ("primary-enter", "conflicts.continue", Some(CONFLICTS)),
+    (
+        "primary-enter",
+        "conflicts.apply-edit",
+        Some("ConflictEditor > Input"),
+    ),
+    (
+        "escape",
+        "conflicts.cancel-edit",
+        Some("ConflictEditor > Input"),
+    ),
     // Steps back out of what's open; with nothing open, nothing. Hiding the app is ⌘H.
     ("q", "view.back", Some(LIST)),
     ("escape", "view.back", Some(LIST)),

@@ -301,7 +301,7 @@ pub struct ChangesView {
     /// The diff as it came, which says what code each note is on.
     diff: Option<Arc<str>>,
     /// Where the notes are kept: the queue's database.
-    queue: Entity<Queue>,
+    pub(crate) queue: Entity<Queue>,
     notes: Vec<Note>,
     /// What [`Queue::notes_changed`] said when they were read.
     read: i64,
@@ -362,6 +362,8 @@ pub struct ChangesView {
     whole_files: bool,
     /// The Agent panel, when it floats: over the diff, below the heading, so the heading's buttons stay in reach.
     floating_agent: Option<Entity<typecase::agent::AgentPanel>>,
+    /// Active Resolve Conflicts mode, if this clone or pull request is currently resolving merge/rebase conflicts.
+    pub(crate) conflicts: Option<crate::conflicts::ConflictMode>,
     _activation: Option<Subscription>,
     _reading: Task<()>,
 }
@@ -475,6 +477,7 @@ impl ChangesView {
             folded: HashSet::new(),
             whole_files: false,
             floating_agent: None,
+            conflicts: None,
             _activation: None,
             _reading: reading,
         }
@@ -511,7 +514,19 @@ impl ChangesView {
             self.tour_thread_scroll.scroll_to_bottom();
         }
         self.tour_thread = thread;
+        if let Some(mode) = &mut self.conflicts {
+            mode.proposals = queue.conflict_proposals(&self.subject.key(), cx);
+        }
         self.read = changed;
+        cx.notify();
+    }
+
+    pub(crate) fn subject_key(&self) -> String {
+        self.subject.key()
+    }
+
+    pub(crate) fn showing_conflicts_ready(&mut self, cx: &mut Context<Self>) {
+        self.showing = Showing::Files(vec![]);
         cx.notify();
     }
 
@@ -545,9 +560,9 @@ impl ChangesView {
         self.subject.pull().map(Pull::key)
     }
 
-    /// Whether a note or a review is being written, which replacing these changes would throw away.
+    /// Whether a note, review, or inline conflict edit is being written, which replacing these changes would throw away.
     pub fn is_writing(&self) -> bool {
-        self.composing.is_some()
+        self.composing.is_some() || self.is_editing_conflict()
     }
 
     /// Puts the changed files' list away, leaving the diff the whole width, or brings it back.
@@ -2288,6 +2303,32 @@ impl ChangesView {
     /// Reads Local Changes from the clone again: the diff, the House note files and the branch, which may have
     /// changed under it. A pull request's changes come from the queue instead, so this leaves them be.
     pub fn reread(&mut self, cx: &mut Context<Self>) {
+        // When resolving a PR in a worktree, refresh its conflict state from the worktree.
+        if let Some(root) = self
+            .conflicts
+            .as_ref()
+            .filter(|_| self.subject.pull().is_some())
+            .map(|mode| mode.state.root.clone())
+        {
+            if self.rereading.is_some() {
+                return;
+            }
+            let read = cx.background_spawn(async move { redpen_core::conflicts::detect(&root) });
+            self.rereading = Some(cx.spawn(async move |this, cx| {
+                let read = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.rereading = None;
+                    if let Ok(Some(next)) = read
+                        && let Some(mode) = &mut this.conflicts
+                    {
+                        mode.refresh_from(next, &this.state, cx);
+                    }
+                    this.read_notes(true, cx);
+                    cx.notify();
+                });
+            }));
+            return;
+        }
         let Subject::Local(checkout) = &self.subject else {
             return;
         };
@@ -2296,24 +2337,42 @@ impl ChangesView {
         }
         let root = checkout.root.clone();
         let read = cx.background_spawn(async move {
+            let detected_conflicts = redpen_core::conflicts::detect(&root).ok().flatten();
             let checkout = Checkout::open(&root)?;
-            let diff = checkout.diff()?;
+            let diff = if detected_conflicts.is_some() {
+                String::new()
+            } else {
+                checkout.diff()?
+            };
             let house = checkout.house_notes();
-            anyhow::Ok((checkout, diff, house))
+            anyhow::Ok((checkout, diff, house, detected_conflicts))
         });
         self.rereading = Some(cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.rereading = None;
                 match read {
-                    Ok((checkout, diff, house)) => {
+                    Ok((checkout, diff, house, detected_conflicts)) => {
                         this.name = checkout.name();
                         this.subject = Subject::Local(checkout);
                         this.local_house = house;
-                        // The same diff again keeps your place in it; a changed one starts it over.
-                        if this.diff.as_deref() != Some(diff.as_str()) {
-                            this.whole = Some(diff.clone().into());
-                            this.show(diff.into(), cx);
+                        if let Some(conflict_state) = detected_conflicts {
+                            if let Some(mode) = &mut this.conflicts {
+                                mode.refresh_from(conflict_state, &this.state, cx);
+                            } else {
+                                this.enter_conflict_mode(conflict_state, None, cx);
+                            }
+                        } else {
+                            if this.conflicts.take().is_some() {
+                                let topic = this.conflict_topic();
+                                crate::copies::set_conflict_folder(topic, None, cx);
+                                this.diff = None;
+                            }
+                            // The same diff again keeps your place in it; a changed one starts it over.
+                            if this.diff.as_deref() != Some(diff.as_str()) {
+                                this.whole = Some(diff.clone().into());
+                                this.show(diff.into(), cx);
+                            }
                         }
                         // The branch may be another now, with notes of its own.
                         this.read_notes(true, cx);
@@ -4230,6 +4289,108 @@ impl Render for ChangesView {
             }
             .on_click(run("queue.changes"))
         });
+        if self.conflicts.is_some() {
+            let files_hidden = crate::restore::files_hidden(cx);
+            let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
+            let heading = self.render_conflict_heading(agent_button, close_button, cx);
+            let sidebar = self.render_conflict_files(cx);
+            let banner = self.render_conflict_banner(cx);
+            let hunk_body = self.conflict_hunk_body_renderer(cx);
+            let focused_conflict = self
+                .conflicts
+                .as_ref()
+                .and_then(|mode| mode.focused_hunk.clone())
+                .map(|(path, ix)| (SharedString::from(path), ix));
+            let edit_view = view.clone();
+            let ask_view = view.clone();
+            let theme = cx.theme();
+            let diff_view = Diff::new(&self.state)
+                .soft_wrap(true)
+                .focused_conflict(focused_conflict)
+                .on_edit_conflict(move |path, ix, window, cx| {
+                    let _ = edit_view.update(cx, |this, cx| {
+                        this.conflict_start_edit(Some((path.to_string(), ix)), None, window, cx)
+                    });
+                })
+                .on_ask_conflict(move |path, ix, window, cx| {
+                    let _ = ask_view.update(cx, |this, cx| {
+                        if let Some(prompt) =
+                            this.conflict_ask_hunk_prompt(Some((path.to_string(), ix)))
+                        {
+                            cx.emit(Replied {
+                                pull: this.conflict_topic(),
+                                message: prompt,
+                            });
+                            let _ = window;
+                        }
+                    });
+                })
+                .render_conflict_body(hunk_body)
+                .size_full();
+            let body = h_flex()
+                .flex_1()
+                .min_h_0()
+                .on_drag_move(
+                    cx.listener(|this, event: &DragMoveEvent<ResizeFiles>, _, cx| {
+                        let from = f32::from(event.bounds.left());
+                        let rems = (f32::from(event.event.position.x) - from) / f32::from(this.rem);
+                        crate::restore::set_files_width(
+                            Some(rems.clamp(FILES_NARROWEST, FILES_WIDEST)),
+                            cx,
+                        );
+                        cx.notify();
+                    }),
+                )
+                .when(!files_hidden, |row| {
+                    row.child(
+                        div()
+                            .relative()
+                            .h_full()
+                            .flex_none()
+                            .w(rems(files_width))
+                            .child(sidebar)
+                            .child(
+                                resize_handle::<ResizeFiles, ResizeFiles>(
+                                    "conflict-files-edge",
+                                    Axis::Horizontal,
+                                )
+                                .inside(HandleEdge::Trailing)
+                                .on_drag(ResizeFiles, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                                .on_click(
+                                    |event: &ClickEvent, _, cx| {
+                                        if event.click_count() == 2 {
+                                            crate::restore::set_files_width(None, cx);
+                                            cx.refresh_windows();
+                                        }
+                                    },
+                                ),
+                            ),
+                    )
+                })
+                .child(
+                    v_flex().flex_1().min_w_0().h_full().children(banner).child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(diff_view)
+                            .children(
+                                self.floating_agent
+                                    .clone()
+                                    .map(|agent| typecase::shell::floating().child(agent)),
+                            ),
+                    ),
+                );
+            return v_flex()
+                .id("changes")
+                .key_context("Changes Conflicts")
+                .debug_selector(|| "changes-conflicts".into())
+                .size_full()
+                .bg(theme.background)
+                .overflow_hidden()
+                .child(heading)
+                .child(body);
+        }
         // A pull request's Repository Copy may have been made since, to read the whole files from.
         self.widen(cx);
         // Over each file in the diff: whether it's Viewed, its path to copy, and how the diff is shown.
@@ -4362,6 +4523,19 @@ impl Render for ChangesView {
                     .children(ask_menu)
                     .child(show_menu)
                     .children(tour_button)
+                    .when(
+                        self.subject.pull().is_some_and(|pull| pull.conflicts),
+                        |row| {
+                            row.child(
+                                Button::new("changes-resolve-conflicts")
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::GitMerge)
+                                    .label(t!("Resolve Conflicts…").into_owned())
+                                    .on_click(run("pull.resolve-conflicts")),
+                            )
+                        },
+                    )
                     .child(
                         div().tour_target("review").child(
                             Button::new("review")

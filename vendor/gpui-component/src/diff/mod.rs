@@ -196,6 +196,9 @@ type MarkerRenderer = Rc<dyn Fn(&DiffGutterMarker, &mut Window, &mut App) -> Any
 type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
 type ClickHandler = Rc<dyn Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App)>;
 type HoverHandler = Rc<dyn Fn(Option<&DiffLinePosition>, &mut Window, &mut App)>;
+// REDPEN: per-hunk conflict action hooks and inline body slot (custom editor / Agent proposal card).
+type ConflictHandler = Rc<dyn Fn(&SharedString, usize, &mut Window, &mut App)>;
+type ConflictBodyRenderer = Rc<dyn Fn(&SharedString, usize, &mut Window, &mut App) -> Option<AnyElement>>;
 
 #[derive(Default)]
 struct HeaderSlots {
@@ -240,6 +243,11 @@ pub struct Diff {
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
     on_line_hover: Option<HoverHandler>,
+    // REDPEN: per-hunk edit / ask-agent callbacks, focused conflict highlight, and custom inline body slot.
+    on_edit_conflict: Option<ConflictHandler>,
+    on_ask_conflict: Option<ConflictHandler>,
+    conflict_body: Option<ConflictBodyRenderer>,
+    focused_conflict: Option<(SharedString, usize)>,
 }
 
 fn file_renderer<F, E>(render: F) -> FileRenderer
@@ -272,7 +280,40 @@ impl Diff {
             on_add_annotation: None,
             on_line_click: None,
             on_line_hover: None,
+            on_edit_conflict: None,
+            on_ask_conflict: None,
+            conflict_body: None,
+            focused_conflict: None,
         }
+    }
+    // REDPEN: callback for the Edit button on each conflict hunk header.
+    pub fn on_edit_conflict(
+        mut self,
+        handler: impl Fn(&SharedString, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_edit_conflict = Some(Rc::new(handler));
+        self
+    }
+    // REDPEN: callback for the Ask Agent button on each conflict hunk header.
+    pub fn on_ask_conflict(
+        mut self,
+        handler: impl Fn(&SharedString, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_ask_conflict = Some(Rc::new(handler));
+        self
+    }
+    // REDPEN: renders optional application content (such as an inline editor or Agent proposal) under a conflict header.
+    pub fn render_conflict_body(
+        mut self,
+        render: impl Fn(&SharedString, usize, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.conflict_body = Some(Rc::new(render));
+        self
+    }
+    // REDPEN: highlights the active conflict hunk for keyboard navigation.
+    pub fn focused_conflict(mut self, focused: Option<(SharedString, usize)>) -> Self {
+        self.focused_conflict = focused;
+        self
     }
     /// Shows the original and modified line-number lanes. Default is true.
     pub fn line_number(mut self, value: bool) -> Self {
@@ -590,6 +631,10 @@ fn render_diff(
         on_add_annotation: props.on_add_annotation,
         on_line_click: props.on_line_click,
         on_line_hover: props.on_line_hover,
+        on_edit_conflict: props.on_edit_conflict,
+        on_ask_conflict: props.on_ask_conflict,
+        conflict_body: props.conflict_body,
+        focused_conflict: props.focused_conflict,
         selection: state.selection().clone(),
         selected_lines: state.selected_lines(),
         selected: state.selected_span(),
@@ -838,6 +883,10 @@ struct CodePresentation {
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
     on_line_hover: Option<HoverHandler>,
+    on_edit_conflict: Option<ConflictHandler>,
+    on_ask_conflict: Option<ConflictHandler>,
+    conflict_body: Option<ConflictBodyRenderer>,
+    focused_conflict: Option<(SharedString, usize)>,
     selection: gpui_base::TextSelectionHandle,
     selected_lines: Option<DiffLineRange>,
     selected: Option<SelectedLines>,
@@ -954,7 +1003,10 @@ fn render_row(
             file,
             conflict,
             part,
-        } => render_conflict(*file, *conflict, *part, &code, cx),
+        } => render_conflict(*file, *conflict, *part, &code, window, cx),
+        DisplayRow::CustomConflict { file, conflict } => {
+            render_custom_conflict(*file, *conflict, &code, cx)
+        }
         DisplayRow::Code {
             file,
             original,
@@ -1140,14 +1192,22 @@ fn render_conflict(
     ix: usize,
     part: ConflictPart,
     code: &CodePresentation,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let document = &code.files[file];
+    let path = document.path().clone();
     let conflict = &document.conflicts()[ix];
-    let resolution = code.state.read(cx).conflict_resolution(document.path(), ix);
+    let resolution = code.state.read(cx).conflict_resolution(&path, ix);
+    let focused = code
+        .focused_conflict
+        .as_ref()
+        .is_some_and(|(p, c)| *p == path && *c == ix)
+        && part == ConflictPart::Current;
+    let key = file * 100_000 + ix;
     let choose = |id: &'static str, label: String, resolution: Option<DiffConflictResolution>| {
         let state = code.state.clone();
-        Button::new((id, ix))
+        Button::new((id, key))
             .ghost()
             .xsmall()
             .w_auto()
@@ -1158,6 +1218,31 @@ fn render_conflict(
                 })
             })
     };
+    let edit_button = code.on_edit_conflict.clone().map(|handler| {
+        let path = path.clone();
+        Button::new(("edit-conflict", key))
+            .ghost()
+            .xsmall()
+            .w_auto()
+            .label("Edit")
+            .on_click(move |_, window, cx| handler(&path, ix, window, cx))
+    });
+    let ask_button = code.on_ask_conflict.clone().map(|handler| {
+        let path = path.clone();
+        Button::new(("ask-conflict", key))
+            .ghost()
+            .xsmall()
+            .w_auto()
+            .label("Ask Agent")
+            .on_click(move |_, window, cx| handler(&path, ix, window, cx))
+    });
+    let extra_body = if part == ConflictPart::Current {
+        code.conflict_body
+            .as_ref()
+            .and_then(|render| render(&path, ix, window, cx))
+    } else {
+        None
+    };
     let row = h_flex()
         .w_full()
         .h_6()
@@ -1165,49 +1250,106 @@ fn render_conflict(
         .gap_2()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .bg(conflict_tint(Some(part), cx).opacity(0.25));
-    if let Some(resolution) = resolution {
+        .bg(conflict_tint(Some(part), cx).opacity(0.25))
+        .when(focused, |row| {
+            // REDPEN: mark the keyboard-focused conflict hunk with a subtle primary accent bar on the left.
+            row.border_l_2().border_color(cx.theme().primary)
+        });
+    let header = if let Some(resolution) = resolution {
         let label = match resolution {
-            DiffConflictResolution::Current => t!("Diff.AcceptedCurrent"),
-            DiffConflictResolution::Incoming => t!("Diff.AcceptedIncoming"),
-            _ => t!("Diff.AcceptedBoth"),
+            DiffConflictResolution::Current => t!("Diff.AcceptedCurrent").to_string(),
+            DiffConflictResolution::Incoming => t!("Diff.AcceptedIncoming").to_string(),
+            DiffConflictResolution::Custom => "Edited".to_string(),
+            _ => t!("Diff.AcceptedBoth").to_string(),
         };
-        return row
-            .bg(cx.theme().muted.opacity(0.35))
-            .child(label.to_string())
+        row.bg(cx.theme().muted.opacity(0.35))
+            .child(div().font_medium().child(label))
+            .child(div().flex_1())
+            .children(edit_button)
             .child(choose(
                 "undo-resolution",
                 t!("Diff.UndoResolution").to_string(),
                 None,
             ))
-            .into_any_element();
-    }
-    let title = match part {
-        ConflictPart::Current => t!("Diff.CurrentChange"),
-        ConflictPart::Base => t!("Diff.BaseChange"),
-        ConflictPart::Incoming => t!("Diff.IncomingChange"),
+    } else {
+        let title = match part {
+            ConflictPart::Current => t!("Diff.CurrentChange"),
+            ConflictPart::Base => t!("Diff.BaseChange"),
+            ConflictPart::Incoming => t!("Diff.IncomingChange"),
+        };
+        let label = conflict.label(part).clone();
+        row.child(div().font_medium().child(title.to_string()))
+            .when(!label.is_empty(), |this| this.child(label))
+            .when(part == ConflictPart::Current, |this| {
+                this.child(div().flex_1())
+                    .child(choose(
+                        "accept-current",
+                        t!("Diff.AcceptCurrent").to_string(),
+                        Some(DiffConflictResolution::Current),
+                    ))
+                    .child(choose(
+                        "accept-incoming",
+                        t!("Diff.AcceptIncoming").to_string(),
+                        Some(DiffConflictResolution::Incoming),
+                    ))
+                    .child(choose(
+                        "accept-both",
+                        t!("Diff.AcceptBoth").to_string(),
+                        Some(DiffConflictResolution::Both),
+                    ))
+                    .children(edit_button)
+                    .children(ask_button)
+            })
     };
-    let label = conflict.label(part).clone();
-    row.child(div().font_medium().child(title.to_string()))
-        .when(!label.is_empty(), |this| this.child(label))
-        .when(part == ConflictPart::Current, |this| {
-            this.child(div().flex_1())
-                .child(choose(
-                    "accept-current",
-                    t!("Diff.AcceptCurrent").to_string(),
-                    Some(DiffConflictResolution::Current),
-                ))
-                .child(choose(
-                    "accept-incoming",
-                    t!("Diff.AcceptIncoming").to_string(),
-                    Some(DiffConflictResolution::Incoming),
-                ))
-                .child(choose(
-                    "accept-both",
-                    t!("Diff.AcceptBoth").to_string(),
-                    Some(DiffConflictResolution::Both),
-                ))
-        })
+    if let Some(body) = extra_body {
+        v_flex()
+            .w_full()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    } else {
+        header.into_any_element()
+    }
+}
+
+// REDPEN: renders the custom edited lines of a `DiffConflictResolution::Custom` resolution.
+fn render_custom_conflict(
+    file: usize,
+    ix: usize,
+    code: &CodePresentation,
+    cx: &App,
+) -> AnyElement {
+    let document = &code.files[file];
+    let text = code
+        .state
+        .read(cx)
+        .custom_resolution(document.path(), ix)
+        .cloned()
+        .unwrap_or_default();
+    let lines: Vec<String> = if text.is_empty() {
+        vec!["(empty)".to_string()]
+    } else {
+        text.lines().map(str::to_string).collect()
+    };
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .py_1()
+        .px_3()
+        .bg(theme.success.opacity(0.08))
+        .font_family(theme.mono_font_family.clone())
+        .text_size(code.font_size)
+        .text_color(theme.foreground)
+        .children(lines.into_iter().map(|line| {
+            div()
+                .w_full()
+                .line_height(code.row_height)
+                .child(if line.is_empty() {
+                    " ".to_string()
+                } else {
+                    line
+                })
+        }))
         .into_any_element()
 }
 

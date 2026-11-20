@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use crate::conflicts::{ConflictProposal, NewProposal, ProposalChoice};
 use crate::notes::{Ink, Lines, NewNote, Note, Side};
 use crate::rounds::{Round, verdict_from_key, verdict_key};
 use crate::{Account, Comment, Forge, Hold, Pull, Seen, TokenSource};
@@ -166,6 +167,23 @@ const MIGRATIONS: &[&str] = &[
         fingerprint TEXT NOT NULL,
         PRIMARY KEY (subject, path)
     );",
+    // 21: Agent-proposed conflict resolutions for a subject's conflicted hunks, keyed by hunk fingerprint so stale
+    // proposals never apply to a different hunk.
+    "CREATE TABLE conflict_proposals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject TEXT NOT NULL,
+        path TEXT NOT NULL,
+        hunk_index INTEGER NOT NULL,
+        hunk_hash TEXT NOT NULL,
+        choice TEXT NOT NULL,
+        code TEXT,
+        rationale TEXT NOT NULL,
+        by TEXT NOT NULL,
+        at TEXT NOT NULL,
+        dismissed INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (subject, path, hunk_hash)
+    );
+    CREATE INDEX conflict_proposals_by_subject ON conflict_proposals (subject);",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -805,10 +823,93 @@ impl Database {
                     + COALESCE(SUM(edits), 0) * 179424673
                     + (SELECT COALESCE(MAX(id), 0) * 1299709 + COUNT(*) * 15485863 FROM tours)
                     + (SELECT COALESCE(MAX(id), 0) * 32452843 + COUNT(*) * 49979687 FROM tour_thread)
+                    + (SELECT COALESCE(MAX(id), 0) * 67867967 + COUNT(*) * 86028121 + COALESCE(SUM(dismissed), 0) * 104395301 FROM conflict_proposals)
              FROM notes",
             [],
             |row| row.get(0),
         )?)
+    }
+
+    /// Saves or replaces an Agent's proposed conflict resolution for a hunk on `subject`.
+    pub fn propose_conflict(
+        &self,
+        subject: &str,
+        proposal: &NewProposal,
+    ) -> Result<i64, DatabaseError> {
+        self.connection.execute(
+            "INSERT INTO conflict_proposals (subject, path, hunk_index, hunk_hash, choice, code, rationale, by, at, dismissed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)
+             ON CONFLICT (subject, path, hunk_hash) DO UPDATE SET
+                hunk_index = excluded.hunk_index,
+                choice = excluded.choice,
+                code = excluded.code,
+                rationale = excluded.rationale,
+                by = excluded.by,
+                at = excluded.at,
+                dismissed = 0",
+            params![
+                subject,
+                proposal.path,
+                proposal.hunk_index as i64,
+                proposal.hunk_hash,
+                proposal.choice.key(),
+                proposal.code,
+                proposal.rationale,
+                proposal.by,
+                Timestamp::now().to_string(),
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    /// Active (non-dismissed) conflict resolution proposals for `subject`.
+    pub fn conflict_proposals(
+        &self,
+        subject: &str,
+    ) -> Result<Vec<ConflictProposal>, DatabaseError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, subject, path, hunk_index, hunk_hash, choice, code, rationale, by, at, dismissed
+             FROM conflict_proposals
+             WHERE subject = ?1 AND dismissed = 0
+             ORDER BY path, hunk_index, id",
+        )?;
+        let rows = statement.query_map(params![subject], |row| {
+            let choice: String = row.get(5)?;
+            let at: String = row.get(9)?;
+            let dismissed: i64 = row.get(10)?;
+            Ok(ConflictProposal {
+                id: row.get(0)?,
+                subject: row.get(1)?,
+                path: row.get(2)?,
+                hunk_index: row.get::<_, i64>(3)?.max(0) as usize,
+                hunk_hash: row.get(4)?,
+                choice: ProposalChoice::from_key(&choice).unwrap_or(ProposalChoice::Custom),
+                code: row.get(6)?,
+                rationale: row.get(7)?,
+                by: row.get(8)?,
+                at: at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
+                dismissed: dismissed != 0,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Dismisses a conflict proposal so it no longer shows on the hunk.
+    pub fn dismiss_conflict_proposal(&self, id: i64) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "UPDATE conflict_proposals SET dismissed = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Clears all conflict proposals for `subject` once its conflicts finish or abort.
+    pub fn clear_conflict_proposals(&self, subject: &str) -> Result<(), DatabaseError> {
+        self.connection.execute(
+            "DELETE FROM conflict_proposals WHERE subject = ?1",
+            params![subject],
+        )?;
+        Ok(())
     }
 
     /// Keeps `tour` as the tour of the changes `pull` names (by `Pull::key`, or a Local Changes key), in place of any
@@ -1052,6 +1153,64 @@ mod tests {
             .set_viewed("1:acme/api#1", "src/a.rs", None)
             .unwrap();
         assert!(database.viewed("1:acme/api#1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn conflict_proposals_are_kept_replaced_dismissed_and_cleared() {
+        use crate::conflicts::{NewProposal, ProposalChoice};
+        let database = Database::in_memory().unwrap();
+        let before = database.notes_changed().unwrap();
+        let id = database
+            .propose_conflict(
+                "local:/src/app#feat",
+                &NewProposal {
+                    path: "src/lib.rs".into(),
+                    hunk_index: 0,
+                    hunk_hash: "h1".into(),
+                    choice: ProposalChoice::Incoming,
+                    code: None,
+                    rationale: "Incoming handles timeouts.".into(),
+                    by: "Claude Code".into(),
+                },
+            )
+            .unwrap();
+        assert_ne!(database.notes_changed().unwrap(), before);
+        let list = database.conflict_proposals("local:/src/app#feat").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].choice, ProposalChoice::Incoming);
+
+        // Replacing same hunk updates in place.
+        database
+            .propose_conflict(
+                "local:/src/app#feat",
+                &NewProposal {
+                    path: "src/lib.rs".into(),
+                    hunk_index: 0,
+                    hunk_hash: "h1".into(),
+                    choice: ProposalChoice::Custom,
+                    code: Some("retry(4)\n".into()),
+                    rationale: "Keep both values averaged.".into(),
+                    by: "Claude Code".into(),
+                },
+            )
+            .unwrap();
+        let list = database.conflict_proposals("local:/src/app#feat").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].choice, ProposalChoice::Custom);
+        assert_eq!(list[0].code.as_deref(), Some("retry(4)\n"));
+
+        let mid = database.notes_changed().unwrap();
+        database.dismiss_conflict_proposal(id).unwrap();
+        assert_ne!(database.notes_changed().unwrap(), mid);
+        assert!(
+            database
+                .conflict_proposals("local:/src/app#feat")
+                .unwrap()
+                .is_empty()
+        );
+        database
+            .clear_conflict_proposals("local:/src/app#feat")
+            .unwrap();
     }
 
     #[test]

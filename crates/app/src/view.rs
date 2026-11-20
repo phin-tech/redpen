@@ -612,7 +612,12 @@ impl MainView {
                 AgentEvent::Slash(name) => {
                     // `/specialists` and `/stop-specialists` first, as a prompt of yours by either name would only
                     // be one agent's answer where several were asked for.
-                    if let Some(command) = specialists::slash_command(name) {
+                    if let Some(command) = specialists::slash_command(name).or_else(|| {
+                        crate::conflicts::SLASH
+                            .iter()
+                            .find(|(slash, _, _)| *slash == name)
+                            .map(|(_, command, _)| *command)
+                    }) {
                         this.run(command, window, cx);
                         return;
                     }
@@ -986,6 +991,87 @@ impl MainView {
                 Err(error) => this.say(format!("{error:#}"), cx),
             });
         });
+    }
+
+    /// Starts Resolve Conflicts mode for the pull request a Command acts on, in a local clone or managed worktree.
+    fn resolve_pull_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            self.say(
+                t!("These are made up, so there's no local clone to resolve conflicts in.")
+                    .into_owned(),
+                cx,
+            );
+            return;
+        }
+        let Some(item) = self.target_item(cx) else {
+            return;
+        };
+        let pull = item.pull.clone();
+        let clones = crate::clones::of(&pull.repo, cx).unwrap_or_default();
+        let account = crate::database::accounts(cx)
+            .into_iter()
+            .find(|account| account.id == pull.account);
+        let folders = redpen_core::clones::folders(
+            &settings::current(cx).clones,
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .as_deref(),
+        );
+        let host = account.as_ref().map(|acc| acc.host.as_str()).unwrap_or("");
+        let default_clone_dest =
+            redpen_core::conflicts::suggested_clone_path(&folders, host, &pull.repo);
+        let this = cx.entity().downgrade();
+        let queue = self.queue.clone();
+        crate::conflicts::open_pr_resolve_dialog(
+            pull.clone(),
+            account,
+            clones,
+            default_clone_dest,
+            window,
+            cx,
+            move |result, window, cx| match result {
+                Ok(redpen_core::conflicts::StartOutcome::Conflicted { session, state }) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.show_changes(true, window, cx);
+                        if let Some(changes) = this.changes.clone() {
+                            changes.update(cx, |changes, cx| {
+                                changes.enter_conflict_mode(state, Some(session), cx);
+                            });
+                            this.keep_tab_of(&changes, cx);
+                        }
+                    });
+                }
+                Ok(redpen_core::conflicts::StartOutcome::Clean { session }) => {
+                    let branch = session.branch.clone();
+                    let pull = pull.clone();
+                    let queue = queue.clone();
+                    let mut toast =
+                        typecase::Toast::new(t!("Merged cleanly with no conflicts").into_owned())
+                            .key("conflict-done")
+                            .stays();
+                    if let Some(queue) = queue {
+                        toast = toast.action(
+                            t!("Push %{branch}…", branch = branch).into_owned(),
+                            move |window, cx| {
+                                crate::conflicts::confirm_push_dialog(
+                                    session.clone(),
+                                    Some(pull.clone()),
+                                    queue.clone(),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        );
+                    }
+                    toast.show(window, cx);
+                }
+                Err(error) => {
+                    typecase::Toast::error(format!("{error:#}"))
+                        .key("conflict-start")
+                        .show(window, cx);
+                }
+            },
+        );
     }
 
     /// Fetches the pull request a Command acts on again, alone, rather than every Account's lists.
@@ -2111,6 +2197,11 @@ impl MainView {
                 "queue.previous" => {
                     return changes.update(cx, |changes, cx| changes.step_file(-1, cx));
                 }
+                // Cancel an inline custom conflict edit first before closing the changes.
+                "view.back" if changes.read(cx).is_editing_conflict() => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_cancel_edit(window, cx));
+                }
                 // A tour's card is put away first, so Escape doesn't close the changes it's walking through.
                 "view.back" if changes.read(cx).tour_shown() => {
                     return changes.update(cx, |changes, cx| changes.tour_hide(cx));
@@ -2208,6 +2299,100 @@ impl MainView {
                 }
                 "changes.cancel-note" => {
                     return changes.update(cx, |changes, cx| changes.cancel_note(window, cx));
+                }
+                "conflicts.next" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_step(true, cx));
+                }
+                "conflicts.previous" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_step(false, cx));
+                }
+                "conflicts.accept-current" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_choose(
+                            Some(gpui_kit::component::diff::DiffConflictResolution::Current),
+                            window,
+                            cx,
+                        )
+                    });
+                }
+                "conflicts.accept-incoming" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_choose(
+                            Some(gpui_kit::component::diff::DiffConflictResolution::Incoming),
+                            window,
+                            cx,
+                        )
+                    });
+                }
+                "conflicts.accept-both" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_choose(
+                            Some(gpui_kit::component::diff::DiffConflictResolution::Both),
+                            window,
+                            cx,
+                        )
+                    });
+                }
+                "conflicts.undo" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_choose(None, window, cx));
+                }
+                "conflicts.edit" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_start_edit(None, None, window, cx)
+                    });
+                }
+                "conflicts.apply-edit" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_apply_edit(window, cx));
+                }
+                "conflicts.cancel-edit" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_cancel_edit(window, cx));
+                }
+                "conflicts.apply-proposal" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_apply_proposal(None, window, cx)
+                    });
+                }
+                "conflicts.stage-file" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_stage_file(None, window, cx)
+                    });
+                }
+                "conflicts.continue" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_continue(window, cx));
+                }
+                "conflicts.abort" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_abort(window, cx));
+                }
+                "conflicts.ask" => {
+                    let topic = changes.read(cx).conflict_topic();
+                    if let Some(prompt) = changes.read(cx).conflict_ask_hunk_prompt(None) {
+                        self.reply_to_agent(
+                            &Replied {
+                                pull: topic,
+                                message: prompt,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    return;
+                }
+                "conflicts.ask-all" => {
+                    let topic = changes.read(cx).conflict_topic();
+                    if let Some(prompt) = changes.read(cx).conflict_ask_all_prompt() {
+                        self.reply_to_agent(
+                            &Replied {
+                                pull: topic,
+                                message: prompt,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    return;
                 }
                 _ => {}
             }
@@ -2312,7 +2497,22 @@ impl MainView {
             | "changes.viewed"
             | "changes.folder"
             | "changes.copy-path"
-            | "changes.whole-files" => {}
+            | "changes.whole-files"
+            | "conflicts.next"
+            | "conflicts.previous"
+            | "conflicts.accept-current"
+            | "conflicts.accept-incoming"
+            | "conflicts.accept-both"
+            | "conflicts.edit"
+            | "conflicts.undo"
+            | "conflicts.ask"
+            | "conflicts.ask-all"
+            | "conflicts.apply-proposal"
+            | "conflicts.stage-file"
+            | "conflicts.continue"
+            | "conflicts.abort"
+            | "conflicts.apply-edit"
+            | "conflicts.cancel-edit" => {}
             // Without the changes, there's nothing selected to ask about, so it's the panel alone.
             "changes.ask" => self.toggle_agent(window, cx),
             "agent.float" => {
@@ -2530,6 +2730,7 @@ impl MainView {
             "pull.reviewers" => self.pull_action(name, window, cx),
             "pull.label" => self.pull_action(name, window, cx),
             "pull.unlabel" => self.pull_action(name, window, cx),
+            "pull.resolve-conflicts" => self.resolve_pull_conflicts(window, cx),
 
             "queue.refresh" if self.examples(cx) => {
                 self.say(
@@ -3770,6 +3971,21 @@ fn status_badges(pull: &redpen_core::Pull, cx: &App) -> impl IntoElement + use<>
                 IconName::TriangleAlert,
                 t!("Merge conflicts").into_owned(),
             ))
+            .child(
+                gpui_kit::component::button::Button::new("resolve-conflicts-pr")
+                    .outline()
+                    .xsmall()
+                    .icon(IconName::GitMerge)
+                    .label(t!("Resolve Conflicts…").into_owned())
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(
+                            Box::new(RunAction {
+                                name: "pull.resolve-conflicts",
+                            }),
+                            cx,
+                        );
+                    }),
+            )
         })
         .when(pull.draft, |row| {
             row.child(badge(
@@ -6036,5 +6252,104 @@ mod tests {
             gpui_kit::init(cx);
             theme::init(cx);
         });
+    }
+
+    #[gpui_kit::test]
+    fn local_conflicts_enter_resolve_mode_accept_stage_and_continue(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        let root = std::env::temp_dir().join(format!("redpen-ui-conflicts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_EDITOR", "true")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(git(&["init", "--quiet", "--initial-branch=main"]));
+        std::fs::write(root.join("pool.rs"), "fn retry() -> u32 {\n    1\n}\n").unwrap();
+        assert!(git(&["add", "."]));
+        assert!(git(&["commit", "-qm", "init"]));
+        assert!(git(&["switch", "-qc", "lease"]));
+        std::fs::write(root.join("pool.rs"), "fn retry() -> u32 {\n    5\n}\n").unwrap();
+        assert!(git(&["commit", "-qam", "lease retries"]));
+        assert!(git(&["switch", "-q", "main"]));
+        std::fs::write(root.join("pool.rs"), "fn retry() -> u32 {\n    3\n}\n").unwrap();
+        assert!(git(&["commit", "-qam", "main retries"]));
+        assert!(git(&["switch", "-q", "lease"]));
+        assert!(!git(&["merge", "main"]), "merge should conflict");
+
+        let checkout = redpen_core::local::Checkout::open(&root).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_local(checkout, window, cx));
+        });
+        // Wait for background conflict detection to populate ChangesView.
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let in_conflicts = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_some())
+            });
+            if in_conflicts {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let in_conflicts = view.read_with(cx, |view, cx| {
+            view.changes
+                .as_ref()
+                .is_some_and(|c| c.read(cx).conflicts.is_some())
+        });
+        assert!(
+            in_conflicts,
+            "conflicted clone opens in Resolve Conflicts mode"
+        );
+
+        // Accept incoming change, save & stage, then continue the merge.
+        run(&view, "conflicts.accept-incoming", cx);
+        run(&view, "conflicts.stage-file", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let staged = view.read_with(cx, |view, cx| {
+                view.changes.as_ref().is_some_and(|c| {
+                    c.read(cx)
+                        .conflicts
+                        .as_ref()
+                        .is_some_and(|m| m.ready_to_continue())
+                })
+            });
+            if staged {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        run(&view, "conflicts.continue", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let done = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_none())
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("pool.rs")).unwrap(),
+            "fn retry() -> u32 {\n    3\n}\n"
+        );
+        assert_eq!(redpen_core::conflicts::detect(&root).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
