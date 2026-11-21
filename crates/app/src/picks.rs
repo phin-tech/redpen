@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::*;
 use rust_i18n::t;
 
@@ -52,11 +52,15 @@ pub fn ask(
     {
         let keep = keep.clone();
         window
-            .subscribe(&address, cx, move |_, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && keep(window, cx) {
-                    window.close_dialog(cx);
-                }
-            })
+            .subscribe(
+                &address,
+                cx,
+                move |_, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } if keep(window, cx) => window.close_dialog(cx),
+                    InputEvent::Change => window.refresh(),
+                    _ => {}
+                },
+            )
             .detach();
     }
     let first_build = Cell::new(true);
@@ -66,6 +70,7 @@ pub fn ask(
         }
         let keep = keep.clone();
         let muted = cx.theme().muted_foreground;
+        let empty = address.read(cx).value().trim().is_empty();
         dialog
             // In rems, so it grows with the text size in Settings.
             .w(rems(28.).to_pixels(window.rem_size()))
@@ -73,7 +78,11 @@ pub fn ask(
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Input::new(&address).h(px(32.)))
+                    .child(crate::form::field(
+                        t!("Pull request").into_owned(),
+                        Input::new(&address).h(rems(2.5)),
+                        cx,
+                    ))
                     .child(div().text_sm().text_color(muted).child(t!(
                         "One that hasn't asked you. It's listed under Picked until it's merged or closed, or you dismiss it."
                     ))),
@@ -85,7 +94,10 @@ pub fn ask(
                             .trigger(|button| button.label(t!("Cancel").into_owned())),
                     )
                     .child(DialogAction::new().child(
-                        Button::new("pick").primary().label(t!("Review").into_owned()),
+                        Button::new("pick")
+                            .primary()
+                            .disabled(empty)
+                            .label(t!("Review").into_owned()),
                     )),
             )
             .on_ok(move |_, window, cx| keep(window, cx))

@@ -184,17 +184,28 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ),
     // The kit's Input takes Escape for itself, so putting a note away needs a binding on it.
     ("escape", "changes.cancel-note", Some("Composer > Input")),
-    // Resolve Conflicts mode: stepping through hunks, choosing a side, editing inline, staging and continuing.
+    // Resolve Conflicts mode: stepping through conflicts, choosing a side, editing inline, staging and continuing.
     ("]", "conflicts.next", Some(CONFLICTS)),
     ("[", "conflicts.previous", Some(CONFLICTS)),
+    ("shift-]", "conflicts.next-unresolved", Some(CONFLICTS)),
+    ("shift-[", "conflicts.previous-unresolved", Some(CONFLICTS)),
     ("1", "conflicts.accept-current", Some(CONFLICTS)),
     ("2", "conflicts.accept-incoming", Some(CONFLICTS)),
     ("3", "conflicts.accept-both", Some(CONFLICTS)),
     ("e", "conflicts.edit", Some(CONFLICTS)),
     ("u", "conflicts.undo", Some(CONFLICTS)),
+    ("b", "conflicts.toggle-base", Some(CONFLICTS)),
+    ("v", "conflicts.toggle-view", Some(CONFLICTS)),
+    ("o", "conflicts.toggle-commit-diff", Some(CONFLICTS)),
     ("a", "conflicts.ask", Some(CONFLICTS)),
     ("shift-a", "conflicts.ask-all", Some(CONFLICTS)),
+    ("p", "conflicts.plan", Some(CONFLICTS)),
     ("enter", "conflicts.apply-proposal", Some(CONFLICTS)),
+    (
+        "shift-enter",
+        "conflicts.apply-all-proposals",
+        Some(CONFLICTS),
+    ),
     ("primary-s", "conflicts.stage-file", Some(CONFLICTS)),
     ("primary-enter", "conflicts.continue", Some(CONFLICTS)),
     (

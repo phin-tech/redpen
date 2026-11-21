@@ -8,6 +8,7 @@ use redpen_core::Appearance;
 use crate::guides::Guide;
 use crate::{about, cli, logging, palette, queue, settings, view, welcome};
 use rust_i18n::t;
+use typecase::Toast;
 
 /// Every Command, by name. Menus and shortcuts name these, and a test holds them to this list.
 pub const COMMANDS: &[&str] = &[
@@ -87,6 +88,7 @@ pub const COMMANDS: &[&str] = &[
     "conflicts.accept-both",
     "conflicts.accept-current",
     "conflicts.accept-incoming",
+    "conflicts.apply-all-proposals",
     "conflicts.apply-edit",
     "conflicts.apply-proposal",
     "conflicts.ask",
@@ -95,8 +97,15 @@ pub const COMMANDS: &[&str] = &[
     "conflicts.continue",
     "conflicts.edit",
     "conflicts.next",
+    "conflicts.next-unresolved",
+    "conflicts.plan",
     "conflicts.previous",
+    "conflicts.previous-unresolved",
+    "conflicts.skip-commit",
     "conflicts.stage-file",
+    "conflicts.toggle-base",
+    "conflicts.toggle-commit-diff",
+    "conflicts.toggle-view",
     "conflicts.undo",
     "file.close",
     "file.new",
@@ -209,8 +218,81 @@ pub const COMMANDS: &[&str] = &[
     "window.zoom",
 ];
 
+/// Runs a Command that needs no window. False if it needs a window or belongs to one.
+pub fn run_app(name: &str, cx: &mut App) -> bool {
+    match name {
+        "app.tour" => {
+            view::open_guide(Guide::Overview, cx);
+        }
+        "guide.review" => {
+            view::open_guide(Guide::Review, cx);
+        }
+        "guide.triage" => {
+            view::open_guide(Guide::Triage, cx);
+        }
+        "guide.local" => {
+            view::open_guide(Guide::Local, cx);
+        }
+        "guide.agent" => {
+            view::open_guide(Guide::Agent, cx);
+        }
+        "app.welcome" => welcome::open(cx),
+        "app.examples" => {
+            view::open_examples(cx);
+        }
+        "app.logs" => logging::reveal(cx),
+        "app.settings" => settings::open(cx),
+        "app.hide" => cx.hide(),
+        "app.hide-others" => cx.hide_other_apps(),
+        "app.show-all" => cx.unhide_other_apps(),
+        "app.quit" => cx.quit(),
+        "file.new" => {
+            view::open(false, cx);
+        }
+        "queue.refresh" => {
+            if let Some(queue) = queue::get(cx) {
+                queue.update(cx, |queue, cx| queue.refresh(cx));
+            }
+        }
+        "window.front" => {
+            if cx.windows().is_empty() {
+                view::open(false, cx);
+            }
+            cx.activate(true);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Runs a Command when no window handled it — for instance, after every window is closed while Red Pen stays in the
+/// menu bar. Commands that show a dialog open a window first.
+pub fn run_without_window(name: &str, cx: &mut App) -> bool {
+    if run_app(name, cx) {
+        return true;
+    }
+    match name {
+        "app.about" | "app.check-updates" | "app.keys" | "app.install-cli"
+        | "app.install-skill" => {
+            cx.activate(true);
+            let front = cx
+                .active_window()
+                .or_else(|| cx.windows().first().copied())
+                .or_else(|| view::open(false, cx));
+            if let Some(front) = front {
+                let _ = front.update(cx, |_, window, cx| run(name, window, cx));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Runs a Command that isn't one window's own, in `window`. False if it's not one of these.
 pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
+    if run_app(name, cx) {
+        return true;
+    }
     match name {
         "app.about" => about::about(window, cx),
         "app.check-updates" => {
@@ -239,45 +321,12 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
             window,
             cx,
         ),
-        "app.tour" => {
-            view::open_guide(Guide::Overview, cx);
-        }
-        "guide.review" => {
-            view::open_guide(Guide::Review, cx);
-        }
-        "guide.triage" => {
-            view::open_guide(Guide::Triage, cx);
-        }
-        "guide.local" => {
-            view::open_guide(Guide::Local, cx);
-        }
-        "guide.agent" => {
-            view::open_guide(Guide::Agent, cx);
-        }
-        "app.welcome" => welcome::open(cx),
-        "app.examples" => {
-            view::open_examples(cx);
-        }
-        "app.logs" => logging::reveal(cx),
         "app.palette" => palette::open(window, cx, None),
-        "app.settings" => settings::open(cx),
-        "app.hide" => cx.hide(),
-        "app.hide-others" => cx.hide_other_apps(),
-        "app.show-all" => cx.unhide_other_apps(),
-        "app.quit" => cx.quit(),
-        "file.new" => {
-            view::open(false, cx);
-        }
         "file.close" => window.remove_window(),
         // A window with no tabs of its own closes, as the Mac's ⌘W does.
         "tab.close" => window.remove_window(),
         // Only the main window has tabs, or anything to step back out of.
         "tab.next" | "tab.previous" | "tab.keep" | "view.back" => {}
-        "queue.refresh" => {
-            if let Some(queue) = queue::get(cx) {
-                queue.update(cx, |queue, cx| queue.refresh(cx));
-            }
-        }
         // A lasting choice, the same one as in Settings.
         "view.dark" => {
             let dark = cx.theme().mode == ThemeMode::Dark;
@@ -294,7 +343,6 @@ pub fn run(name: &str, window: &mut Window, cx: &mut App) -> bool {
         "window.minimize" => window.minimize_window(),
         "window.zoom" => window.zoom_window(),
         "window.fullscreen" => window.toggle_fullscreen(),
-        "window.front" => cx.activate(true),
         _ => return false,
     }
     true
@@ -314,11 +362,95 @@ fn install(title: String, work: fn() -> anyhow::Result<String>, window: &mut Win
         .detach();
 }
 
-/// Shows a message on `window`, with an OK button.
+/// Says how something went, in a Toast that goes by itself: a result isn't worth a window that waits to be dismissed.
 pub fn tell(title: &str, detail: &str, window: &mut Window, cx: &mut App) {
-    let answer = window.prompt(PromptLevel::Info, title, Some(detail), &[&*t!("OK")], cx);
-    cx.background_spawn(async move {
-        let _ = answer.await;
-    })
-    .detach();
+    Toast::new(format!("{title}. {detail}"))
+        .key("command-result")
+        .show(window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::{
+        AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, Render,
+        TestAppContext, Window, div,
+    };
+
+    use super::{run, run_without_window};
+    use crate::shortcuts::RunAction;
+
+    struct WindowView {
+        focus: FocusHandle,
+        handled: Rc<Cell<usize>>,
+    }
+
+    impl Render for WindowView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let handled = self.handled.clone();
+            div()
+                .track_focus(&self.focus)
+                .on_action(move |action: &RunAction, window, cx| {
+                    handled.set(handled.get() + 1);
+                    run(action.name, window, cx);
+                })
+        }
+    }
+
+    #[gpui_kit::test]
+    fn app_commands_run_when_no_windows_are_open(cx: &mut TestAppContext) {
+        let ran = Rc::new(Cell::new(false));
+        let ran_flag = ran.clone();
+        cx.update(|cx| {
+            cx.on_action(move |action: &RunAction, cx| {
+                if run_without_window(action.name, cx) {
+                    ran_flag.set(true);
+                }
+            });
+            cx.dispatch_action(&RunAction { name: "app.quit" });
+        });
+        cx.run_until_parked();
+        assert!(
+            ran.get(),
+            "app.quit is handled at the app level even when every window is closed"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn app_level_action_handler_does_not_double_run_when_a_window_handles_it(
+        cx: &mut TestAppContext,
+    ) {
+        let window_handled = Rc::new(Cell::new(0));
+        let app_handled = Rc::new(Cell::new(0));
+        let wh = window_handled.clone();
+        let ah = app_handled.clone();
+        cx.update(|cx| {
+            cx.on_action(move |action: &RunAction, cx| {
+                ah.set(ah.get() + 1);
+                run_without_window(action.name, cx);
+            });
+        });
+        let handle = cx.add_window(|window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            WindowView { focus, handled: wh }
+        });
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_action(Box::new(RunAction { name: "tab.next" }), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            window_handled.get(),
+            1,
+            "the open window handles the action"
+        );
+        assert_eq!(
+            app_handled.get(),
+            0,
+            "the app-level fallback does not run when the window already handled it"
+        );
+    }
 }

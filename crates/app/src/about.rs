@@ -3,6 +3,8 @@
 
 use std::sync::{Arc, LazyLock};
 
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use redpen_core::{Settings, prompts, version};
@@ -21,9 +23,9 @@ static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
 });
 
 pub fn about(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
+    window.open_dialog(cx, |dialog, window, cx| {
         let muted = cx.theme().muted_foreground;
-        dialog.w(px(340.)).child(
+        dialog.w(rems(26.).to_pixels(window.rem_size())).child(
             v_flex()
                 .items_center()
                 .gap_2()
@@ -67,7 +69,9 @@ pub fn key_groups(settings: &Settings) -> Vec<(SharedString, Vec<(String, String
             .iter()
             .find(|(_, bound, _)| bound == name)
             .map(|(keys, _, _)| keys);
-        let slot = SLOTS.contains(name) || prompts::OWN_SLOTS.contains(name);
+        let slot = SLOTS.contains(name)
+            || prompts::OWN_SLOTS.contains(name)
+            || crate::open_with::SLOTS.contains(name);
         if !listed && first == Some(shortcut) && !slot {
             others.push((name.to_string(), shortcuts::symbols(shortcut)));
         }
@@ -78,31 +82,105 @@ pub fn key_groups(settings: &Settings) -> Vec<(SharedString, Vec<(String, String
     groups
 }
 
+/// What a Command with no menu item is called, where its name is all the list has to go on.
+fn unlisted(name: &str) -> String {
+    match name {
+        "window.fullscreen" => t!("Enter Full Screen").into_owned(),
+        "window.zoom" => t!("Zoom Window").into_owned(),
+        "window.front" => t!("Bring All to Front").into_owned(),
+        "agent.leave" => t!("Leave the Agent Panel").into_owned(),
+        "changes.note" => t!("Leave a Note on the Selection").into_owned(),
+        "changes.ink" => t!("Change the Note's Ink or Verdict").into_owned(),
+        "changes.cancel-note" => t!("Cancel Writing the Note").into_owned(),
+        "conflicts.apply-edit" => t!("Apply the Conflict Edit").into_owned(),
+        "conflicts.cancel-edit" => t!("Cancel Editing the Conflict").into_owned(),
+        "queue.preview-down" => t!("Scroll Preview Down").into_owned(),
+        "queue.preview-up" => t!("Scroll Preview Up").into_owned(),
+        _ => name.to_string(),
+    }
+}
+
 pub fn keys(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
-        let muted = cx.theme().muted_foreground;
-        let groups = key_groups(&crate::settings::current(cx));
+    let search =
+        cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search keys…").into_owned()));
+    // The list is drawn from what's typed, so it's drawn again at each change.
+    window
+        .subscribe(&search, cx, |_, event: &InputEvent, window, _| {
+            if matches!(event, InputEvent::Change) {
+                window.refresh();
+            }
+        })
+        .detach();
+    let scroll = ScrollHandle::new();
+    let first_build = std::cell::Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first_build.replace(false) {
+            search.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let typed = search.read(cx).value().trim().to_lowercase();
+        let groups: Vec<_> = key_groups(&crate::settings::current(cx))
+            .into_iter()
+            .map(|(menu, rows)| {
+                let rows: Vec<(String, String)> = rows
+                    .into_iter()
+                    .map(|(label, key)| (unlisted(&label), key))
+                    .filter(|(label, key)| {
+                        typed.is_empty()
+                            || label.to_lowercase().contains(&typed)
+                            || key.to_lowercase().contains(&typed)
+                    })
+                    .collect();
+                (menu, rows)
+            })
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect();
         // Taller than a small window, so it scrolls.
-        dialog.w(px(420.)).title(t!("Keys").into_owned()).child(
-            v_flex()
-                .id("keys")
-                .max_h(px(420.))
-                .overflow_y_scroll()
-                .gap_4()
-                .pb_2()
-                .children(groups.into_iter().map(|(menu, rows)| {
-                    v_flex()
-                        .gap_1()
-                        .child(div().text_sm().font_semibold().child(menu))
-                        .children(rows.into_iter().map(|(label, key)| {
-                            h_flex()
-                                .justify_between()
-                                .text_sm()
-                                .child(label)
-                                .child(div().text_color(muted).child(key))
-                        }))
-                })),
-        )
+        dialog
+            .w(rems(32.).to_pixels(window.rem_size()))
+            .title(t!("Keys").into_owned())
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(Input::new(&search).h(rems(2.5)))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                v_flex()
+                                    .id("keys")
+                                    .max_h(rems(30.))
+                                    .track_scroll(&scroll)
+                                    .overflow_y_scroll()
+                                    .gap_4()
+                                    .pb_2()
+                                    .children(groups.into_iter().map(|(menu, rows)| {
+                                        v_flex()
+                                            .gap_1()
+                                            .child(div().text_sm().font_semibold().child(menu))
+                                            .children(rows.into_iter().map(|(label, key)| {
+                                                h_flex()
+                                                    .justify_between()
+                                                    .text_sm()
+                                                    .child(label)
+                                                    // As Welcome shows a key, in a chip of its own.
+                                                    .child(
+                                                        div()
+                                                            .px_1p5()
+                                                            .rounded_sm()
+                                                            .border_1()
+                                                            .border_color(border)
+                                                            .text_xs()
+                                                            .text_color(muted)
+                                                            .child(key),
+                                                    )
+                                            }))
+                                    })),
+                            )
+                            .vertical_scrollbar(&scroll),
+                    ),
+            )
     });
 }
 

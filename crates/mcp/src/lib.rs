@@ -428,16 +428,16 @@ fn tools() -> Value {
         },
         {
             "name": "propose_resolution",
-            "description": "Proposes a resolution for one conflict hunk in Red Pen's Resolve Conflicts mode. The \
-                proposal appears as a card on that hunk for the user to inspect and apply; it never writes to disk.",
+            "description": "Proposes a resolution for one conflict hunk (or special file conflict) in Red Pen's Resolve Conflicts mode. The \
+                proposal appears as a card on that conflict for the user to inspect and apply; it never writes to disk.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "pull": { "type": "string", "description": PULL_OR_FOLDER },
                     "folder": { "type": "string", "description": "Optional explicit worktree folder path when resolving a pull request." },
                     "path": { "type": "string", "description": "Exact path of the conflicted file." },
-                    "hunk_index": { "type": "integer", "description": "Zero-based conflict hunk index from the conflicts tool." },
-                    "choice": { "type": "string", "enum": ["current", "incoming", "both", "custom"], "description": "Which resolution to propose." },
+                    "hunk_index": { "type": "integer", "description": "Zero-based conflict hunk index from the conflicts tool (use 0 for special file conflicts)." },
+                    "choice": { "type": "string", "enum": ["current", "incoming", "both", "custom", "keep_file", "delete_file"], "description": "Which resolution to propose (use keep_file or delete_file for Modify/Delete conflicts)." },
                     "code": { "type": "string", "description": "Required when choice is custom: exact replacement text for the conflict region." },
                     "rationale": { "type": "string", "description": "Short explanation of why this resolution is right." },
                 },
@@ -2212,11 +2212,53 @@ fn conflicts_tool(database: &Database, arguments: &Value) -> Result<String, Stri
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("There are no active conflicts in {}.", root.display()))?;
     let mut out = format!(
-        "Operation: {} on branch `{}` (worktree: {})\n",
+        "Operation: {} on branch `{}` (worktree: {})\nCurrent side: {}{}\nIncoming side: {}{}\n",
         state.operation.kind_name(),
         state.branch,
-        state.root.display()
+        state.root.display(),
+        state.sides.current_title,
+        state
+            .sides
+            .current_detail
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default(),
+        state.sides.incoming_title,
+        state
+            .sides
+            .incoming_detail
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default(),
     );
+    if !state.commits.is_empty() {
+        out.push_str("\nCommit queue:\n");
+        for (ix, step) in state.commits.iter().enumerate() {
+            let marker = match step.status {
+                redpen_core::conflicts::CommitStatus::Applied => "[done]",
+                redpen_core::conflicts::CommitStatus::Current => "[current]",
+                redpen_core::conflicts::CommitStatus::Pending => "[pending]",
+            };
+            out.push_str(&format!(
+                "  {}. {marker} {} {}\n",
+                ix + 1,
+                step.short_sha,
+                step.subject
+            ));
+        }
+    }
+    if let Some(commit) = &state.stopped_commit {
+        out.push_str(&format!(
+            "\nActive commit: {} by {}\nMessage:\n{}\n",
+            commit.short_sha,
+            commit.author,
+            commit.message.trim()
+        ));
+        if let Ok(patch) = redpen_core::conflicts::original_commit_patch(&state.root, &commit.sha) {
+            let clipped: String = patch.lines().take(120).collect::<Vec<_>>().join("\n");
+            out.push_str(&format!("Original commit diff:\n```diff\n{clipped}\n```\n"));
+        }
+    }
     if state.files.is_empty() {
         out.push_str("All conflicted files are staged. Ready to continue.\n");
         return Ok(out);
@@ -2316,9 +2358,10 @@ fn propose_resolution_tool(database: &Database, arguments: &Value) -> Result<Str
     let choice_raw = arguments
         .get("choice")
         .and_then(Value::as_str)
-        .ok_or("Give `choice`: current, incoming, both, or custom.")?;
-    let choice = redpen_core::conflicts::ProposalChoice::from_key(choice_raw)
-        .ok_or("`choice` must be one of: current, incoming, both, custom.")?;
+        .ok_or("Give `choice`: current, incoming, both, custom, keep_file, or delete_file.")?;
+    let choice = redpen_core::conflicts::ProposalChoice::from_key(choice_raw).ok_or(
+        "`choice` must be one of: current, incoming, both, custom, keep_file, or delete_file.",
+    )?;
     let rationale = arguments
         .get("rationale")
         .and_then(Value::as_str)
@@ -2348,10 +2391,52 @@ fn propose_resolution_tool(database: &Database, arguments: &Value) -> Result<Str
     let file = state
         .file(path)
         .ok_or_else(|| format!("{path} isn't currently conflicted."))?;
-    let hunk = file
-        .hunks
-        .get(hunk_index)
-        .ok_or_else(|| format!("{path} has no conflict hunk #{hunk_index}."))?;
+    let hunk_hash = match &file.kind {
+        redpen_core::conflicts::UnmergedKind::Content => {
+            if matches!(
+                choice,
+                redpen_core::conflicts::ProposalChoice::KeepFile
+                    | redpen_core::conflicts::ProposalChoice::DeleteFile
+            ) {
+                return Err(format!(
+                    "{path} is a text conflict; choose current, incoming, both, or custom."
+                ));
+            }
+            let hunk = file
+                .hunks
+                .get(hunk_index)
+                .ok_or_else(|| format!("{path} has no conflict hunk #{hunk_index}."))?;
+            hunk.fingerprint.clone()
+        }
+        redpen_core::conflicts::UnmergedKind::ModifyDelete { .. }
+        | redpen_core::conflicts::UnmergedKind::BothDeleted => {
+            if !matches!(
+                choice,
+                redpen_core::conflicts::ProposalChoice::KeepFile
+                    | redpen_core::conflicts::ProposalChoice::DeleteFile
+            ) {
+                return Err(format!(
+                    "{path} is a file-level conflict; choose `keep_file` or `delete_file`."
+                ));
+            }
+            format!("special:{path}")
+        }
+        redpen_core::conflicts::UnmergedKind::Binary => {
+            if !matches!(
+                choice,
+                redpen_core::conflicts::ProposalChoice::Current
+                    | redpen_core::conflicts::ProposalChoice::Incoming
+            ) {
+                return Err(format!(
+                    "{path} is a binary conflict; choose `current` or `incoming`."
+                ));
+            }
+            format!("special:{path}")
+        }
+        redpen_core::conflicts::UnmergedKind::MalformedMarkers(why) => {
+            return Err(format!("{path} has malformed conflict markers: {why}"));
+        }
+    };
 
     let id = database
         .propose_conflict(
@@ -2359,7 +2444,7 @@ fn propose_resolution_tool(database: &Database, arguments: &Value) -> Result<Str
             &redpen_core::conflicts::NewProposal {
                 path: path.to_string(),
                 hunk_index,
-                hunk_hash: hunk.fingerprint.clone(),
+                hunk_hash,
                 choice,
                 code,
                 rationale: rationale.to_string(),

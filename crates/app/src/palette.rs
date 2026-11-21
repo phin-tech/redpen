@@ -84,9 +84,14 @@ fn pull_keys() -> [(&'static str, String, &'static str); 4] {
 
 /// Each Command in the menus but the palette's own, with its keys and menu beside it.
 fn commands(cx: &App) -> Vec<Command<Target>> {
-    entries(&settings::current(cx))
+    let mut entries: Vec<_> = entries(&settings::current(cx))
         .into_iter()
         .filter(|entry| entry.name != NAME)
+        .collect();
+    // The app menu's housekeeping (Hide Others, About) goes last, under what's done to pull requests.
+    entries.sort_by_key(|entry| entry.menu == "Red Pen");
+    entries
+        .into_iter()
         .map(|entry| {
             let command = Command::new(entry.label, Target::Command(entry.name))
                 .group(entry.menu.to_string());
@@ -120,7 +125,8 @@ pub fn open(window: &mut Window, cx: &mut App, pulls: Option<(Source<Target>, Li
             .clone();
         // The palette draws its own card, so the dialog only places it and gives it a backdrop.
         dialog
-            .w(px(560.))
+            // Base rem is 13px, so 43rem (~559px) keeps room for right-aligned shortcuts.
+            .w(rems(43.).to_pixels(window.rem_size()))
             .p_0()
             .min_h(px(0.))
             .bg(transparent_black())
@@ -137,8 +143,14 @@ fn make(
     cx: &mut App,
 ) -> Entity<Palette> {
     let (source, listen) = pulls.unzip();
+    // `#` only lists pull requests where the window has a queue to list.
+    let placeholder = if source.is_some() {
+        t!("Type a command, or # for pull requests…")
+    } else {
+        t!("Type a command…")
+    };
     let palette = cx.new(|cx| {
-        let palette = CommandPalette::new(&t!("run"), commands, window, cx);
+        let palette = CommandPalette::new(&placeholder, commands, window, cx);
         match source {
             Some(source) => palette.source(source),
             None => palette,

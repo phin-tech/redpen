@@ -163,6 +163,28 @@ impl Cards {
     }
 }
 
+/// How much the Agent helps while resolving merge or rebase conflicts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConflictAgent {
+    /// Ask the Agent per conflict (`a`) or per commit (`⇧A`); proposals appear inline.
+    #[default]
+    OnDemand,
+    /// Automatically ask the Agent to propose resolutions when entering each commit; you still review and apply.
+    PerCommit,
+    /// Keep conflict resolution manual without automatic prompts or Agent toolbar emphasis.
+    Manual,
+}
+
+impl ConflictAgent {
+    /// Every choice, in the order the Settings window lists them.
+    pub const ALL: [ConflictAgent; 3] = [
+        ConflictAgent::OnDemand,
+        ConflictAgent::PerCommit,
+        ConflictAgent::Manual,
+    ];
+}
+
 /// The ACP agent the Agent panel runs when the agent is one, from the ACP registry or a command of your own: Typecase's,
 /// kept in the settings as it is.
 pub use typecase_agent::AcpChoice;
@@ -211,6 +233,8 @@ pub struct Settings {
     /// The Agent panel floats over the right of the pull request, leaving the diff its width, rather than taking a
     /// column of the window beside it.
     pub agent_floating: bool,
+    /// How the Agent helps in Resolve Conflicts mode: on demand, proposing per commit, or manual only.
+    pub conflict_agent: ConflictAgent,
     /// The folders your clones are in, to read a pull request's whole files from when one has its head commit, as
     /// `clones::folders` reads them; none for the usual ones (`clones::USUAL`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -317,6 +341,7 @@ impl Default for Settings {
             note_in_ink: false,
             agent: AgentKind::default(),
             agent_floating: false,
+            conflict_agent: ConflictAgent::default(),
             clones: vec![],
             excluded: vec![],
             limited_to: vec![],
@@ -627,6 +652,7 @@ mod tests {
             note_in_ink: true,
             agent: AgentKind::Acp,
             agent_floating: true,
+            conflict_agent: super::ConflictAgent::PerCommit,
             clones: vec!["~/src".to_string()],
             excluded: vec![Excluded {
                 repo: "acme/legacy".to_string(),
@@ -685,6 +711,7 @@ mod tests {
             note_in_ink: false,
             agent: AgentKind::Claude,
             agent_floating: false,
+            conflict_agent: super::ConflictAgent::OnDemand,
             clones: vec![],
             excluded: vec![],
             limited_to: vec![],
@@ -720,6 +747,7 @@ mod tests {
         note_in_ink = false
         agent = "claude"
         agent_floating = false
+        conflict_agent = "on-demand"
         excluded = []
         limited_to = []
 

@@ -754,7 +754,7 @@ impl SettingsView {
             .children(self.said_at(Tried::CommandLine, cx))
             .child(row(
                 "install-cli",
-                t!("Install redpen Command").into_owned(),
+                t!("Install the redpen Command").into_owned(),
                 command,
                 cli::install_command,
                 cx,
@@ -1140,6 +1140,7 @@ impl SettingsView {
             .children(said)
             .child(v_flex().gap_3().children(accounts.iter().zip(inputs).map(|(account, orgs)| {
                 let id = account.id;
+                let login = account.login.clone();
                 let how = match account.token {
                     TokenSource::Gh => t!("through gh"),
                     TokenSource::Keychain => t!("token in the Keychain"),
@@ -1163,11 +1164,24 @@ impl SettingsView {
                             .ghost()
                             .small()
                             .label(t!("Remove").into_owned())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                database::remove_account(id, cx);
-                                this.orgs.remove(&id);
-                                queue::refresh(cx);
-                                cx.notify();
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                let settings = cx.entity().downgrade();
+                                crate::confirm::confirm(
+                                    t!("Remove %{login}?", login = login).into_owned(),
+                                    t!("Red Pen stops fetching its pull requests. The token stays with the Forge, where you can revoke it.").into_owned(),
+                                    t!("Remove").into_owned(),
+                                    true,
+                                    window,
+                                    cx,
+                                    move |_, cx| {
+                                        database::remove_account(id, cx);
+                                        let _ = settings.update(cx, |this, cx| {
+                                            this.orgs.remove(&id);
+                                            queue::refresh(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                );
                             })),
                     );
                 v_flex()
@@ -1192,11 +1206,11 @@ impl SettingsView {
                                 });
                             })
                     })
-                    .child(div().w(px(170.)).child(Input::new(&self.host)))
+                    .child(div().w(rems(13.)).child(Input::new(&self.host)))
                     .child(div().flex_1().child(Input::new(&self.token)))
                     .child(
                         Button::new("add-account")
-                            .primary()
+                            .outline()
                             .label(t!("Add").into_owned())
                             .loading(self.checking)
                             .on_click(cx.listener(|this, _, window, cx| this.add_account(window, cx))),
@@ -1953,9 +1967,10 @@ fn page(
                         item(
                             t!("Get beta versions"),
                             resets(
-                                SettingField::render(draw(view, s, |_, _, cx| {
+                                SettingField::render(draw(view, s, move |_, _, cx| {
                                     Switch::new("beta")
                                         .checked(current(cx).beta_updates)
+                                        .disabled(!sparkle)
                                         .on_click(|on, window, cx| set_beta_updates(*on, window, cx))
                                 })),
                                 |now, default| now.beta_updates != default.beta_updates,
@@ -1964,7 +1979,8 @@ fn page(
                                 },
                             ),
                         )
-                        .description(t!("They come before a release.").into_owned()),
+                        .description(t!("They come before a release.").into_owned())
+                        .disabled(!sparkle),
                     )
                     .item(
                         item(
@@ -2282,7 +2298,10 @@ fn page(
                     SettingItem::render(draw(view, s, |_, _, cx| {
                         let ink = cx.theme().danger.opacity(0.75);
                         crate::changes::note_words(
-                            v_flex().pl_3().py_1().border_l_2().border_color(ink),
+                            v_flex()
+                                .gap_1()
+                                .py_1()
+                                .child(crate::changes::rule(ink, false, current(cx).wavy_notes)),
                             ink,
                             true,
                             cx,
@@ -2361,6 +2380,51 @@ fn page(
                             .into_owned(),
                     )
                     .keywords(["agent", "panel", "float", "floating", "dock", "docked", "beside", "overlay"]),
+                )
+                .item(
+                    item(
+                        t!("Resolving conflicts"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let options = [
+                                    t!("On demand").into_owned(),
+                                    t!("Propose per commit").into_owned(),
+                                    t!("Manual only").into_owned(),
+                                ];
+                                let chosen = redpen_core::ConflictAgent::ALL
+                                    .iter()
+                                    .position(|mode| *mode == current(cx).conflict_agent);
+                                Choice::new("conflict-agent", options, chosen).on_choose(
+                                    |ix, window, cx| {
+                                        change(window, cx, |settings| {
+                                            settings.conflict_agent =
+                                                redpen_core::ConflictAgent::ALL[ix];
+                                        });
+                                    },
+                                )
+                            })),
+                            |now, default| now.conflict_agent != default.conflict_agent,
+                            |window, cx| {
+                                change(window, cx, |settings| {
+                                    settings.conflict_agent =
+                                        redpen_core::ConflictAgent::default();
+                                });
+                            },
+                        ),
+                    )
+                    .description(
+                        t!("Propose per commit asks the agent for suggestions as each conflicting commit opens; you still review and apply every change.")
+                            .into_owned(),
+                    )
+                    .keywords([
+                        "conflict",
+                        "conflicts",
+                        "merge",
+                        "rebase",
+                        "resolve",
+                        "propose",
+                        "commit",
+                    ]),
                 ),
             )
             .group(

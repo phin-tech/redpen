@@ -6,14 +6,18 @@
 
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use jiff::Timestamp;
 
 use crate::copies::Remote;
 use crate::diffs::fingerprint;
 use crate::write_atomically;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// What kind of Git operation is paused on conflicts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +58,73 @@ impl ConflictOperation {
     pub fn can_abort(&self) -> bool {
         !matches!(self, ConflictOperation::Unmerged)
     }
+
+    /// Whether `skip_operation` can skip the paused commit (rebase, cherry-pick, or revert).
+    pub fn can_skip(&self) -> bool {
+        matches!(
+            self,
+            ConflictOperation::Rebase { .. }
+                | ConflictOperation::CherryPick
+                | ConflictOperation::Revert
+        )
+    }
+}
+
+/// Progress state of one commit in a multi-commit rebase, cherry-pick, or revert sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitStatus {
+    Applied,
+    Current,
+    Pending,
+}
+
+/// One commit in an active multi-commit sequence (`done`, currently stopped, or `todo`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitStep {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub status: CommitStatus,
+    /// Todo verb such as `pick`, `reword`, `squash`, `fixup`, or `revert`.
+    pub command: Option<String>,
+}
+
+/// Details of the commit currently paused on a conflict (rebase, cherry-pick, or revert).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedCommit {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub body: String,
+    pub author: String,
+    pub message: String,
+}
+
+/// Clear, human-readable labels for Current (`ours`) vs Incoming (`theirs`), accounting for Git's
+/// inverted sides during a rebase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideLabels {
+    pub current_title: String,
+    pub current_detail: Option<String>,
+    pub incoming_title: String,
+    pub incoming_detail: Option<String>,
+}
+
+/// Compact commit summary shown for merge-side commit provenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSummary {
+    pub short_sha: String,
+    pub subject: String,
+}
+
+/// Preview metadata for special (non-marker) conflicts like Modify/Delete and Binary files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecialPreview {
+    pub current_bytes: Option<usize>,
+    pub incoming_bytes: Option<usize>,
+    pub base_bytes: Option<usize>,
+    pub kept_text: Option<String>,
+    pub kept_diff: Option<String>,
 }
 
 /// Which side of a modify/delete conflict kept the file.
@@ -116,6 +187,14 @@ pub struct ConflictState {
     pub branch: String,
     pub operation: ConflictOperation,
     pub files: Vec<ConflictedFile>,
+    /// Commit sequence for multi-commit operations (rebase, multi-commit cherry-pick/revert).
+    pub commits: Vec<CommitStep>,
+    /// Details of the commit currently paused on a conflict, when applicable.
+    pub stopped_commit: Option<StoppedCommit>,
+    /// Pre-filled commit message for continuing this step (`rebase-merge/message`, `MERGE_MSG`, etc.).
+    pub commit_message: Option<String>,
+    /// Clear, side-aware labels for Current (`ours`) and Incoming (`theirs`).
+    pub sides: SideLabels,
 }
 
 impl ConflictState {
@@ -147,13 +226,15 @@ pub enum SpecialResolution {
     KeepIncoming,
 }
 
-/// What happened after running `continue_operation`.
+/// What happened after running `continue_operation` or `skip_operation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContinueOutcome {
     /// The merge, rebase, cherry-pick or revert completed.
     Done,
     /// A multi-commit operation advanced to another commit that also has conflicts.
     NextStep(ConflictState),
+    /// Continuing a rebase, cherry-pick, or revert resulted in an empty commit; the user can skip it.
+    EmptyCommit(ConflictState),
 }
 
 /// How to bring a conflicting pull request up to date with its base.
@@ -163,13 +244,15 @@ pub enum ResolveStrategy {
     Rebase,
 }
 
-/// How an Agent proposes to resolve a conflict hunk.
+/// How an Agent proposes to resolve a conflict hunk or special file conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProposalChoice {
     Current,
     Incoming,
     Both,
     Custom,
+    KeepFile,
+    DeleteFile,
 }
 
 impl ProposalChoice {
@@ -179,6 +262,8 @@ impl ProposalChoice {
             ProposalChoice::Incoming => "incoming",
             ProposalChoice::Both => "both",
             ProposalChoice::Custom => "custom",
+            ProposalChoice::KeepFile => "keep_file",
+            ProposalChoice::DeleteFile => "delete_file",
         }
     }
 
@@ -188,6 +273,8 @@ impl ProposalChoice {
             "incoming" => Some(ProposalChoice::Incoming),
             "both" => Some(ProposalChoice::Both),
             "custom" => Some(ProposalChoice::Custom),
+            "keep_file" => Some(ProposalChoice::KeepFile),
+            "delete_file" => Some(ProposalChoice::DeleteFile),
             _ => None,
         }
     }
@@ -246,7 +333,7 @@ pub struct PrResolveSession {
 pub enum StartOutcome {
     Conflicted {
         session: PrResolveSession,
-        state: ConflictState,
+        state: Box<ConflictState>,
     },
     Clean {
         session: PrResolveSession,
@@ -294,7 +381,7 @@ pub fn detect(path: &Path) -> Result<Option<ConflictState>, ConflictError> {
         if p.is_absolute() { p } else { root.join(p) }
     };
 
-    let operation = detect_operation(&git_dir);
+    let operation = detect_operation(&root, &git_dir);
     let unmerged = read_unmerged(&root)?;
 
     let Some(operation) =
@@ -320,29 +407,41 @@ pub fn detect(path: &Path) -> Result<Option<ConflictState>, ConflictError> {
 
     let mut files = Vec::with_capacity(unmerged.len());
     for (xy, rel) in unmerged {
-        files.push(classify_file(&root, &xy, rel)?);
+        let mut file = classify_file(&root, &xy, rel)?;
+        if file.kind == UnmergedKind::Content && file.hunks.iter().any(|h| h.base.is_none()) {
+            fill_missing_bases(&root, &file.path, &mut file.hunks);
+        }
+        files.push(file);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let (commits, stopped_commit, commit_message) =
+        read_commit_context(&root, &git_dir, &operation);
+    let sides = build_side_labels(&branch, &operation, stopped_commit.as_ref());
 
     Ok(Some(ConflictState {
         root,
         branch,
         operation,
         files,
+        commits,
+        stopped_commit,
+        commit_message,
+        sides,
     }))
 }
 
-fn detect_operation(git_dir: &Path) -> Option<ConflictOperation> {
+fn detect_operation(root: &Path, git_dir: &Path) -> Option<ConflictOperation> {
     if git_dir.join("rebase-merge").is_dir() {
         let dir = git_dir.join("rebase-merge");
         let step = read_usize(&dir.join("msgnum")).zip(read_usize(&dir.join("end")));
-        let onto = read_trimmed(&dir.join("onto")).map(|s| short(&s).to_string());
+        let onto = read_trimmed(&dir.join("onto")).map(|s| friendly_ref_name(root, &s));
         return Some(ConflictOperation::Rebase { onto, step });
     }
     if git_dir.join("rebase-apply").is_dir() {
         let dir = git_dir.join("rebase-apply");
         let step = read_usize(&dir.join("next")).zip(read_usize(&dir.join("last")));
-        let onto = read_trimmed(&dir.join("onto")).map(|s| short(&s).to_string());
+        let onto = read_trimmed(&dir.join("onto")).map(|s| friendly_ref_name(root, &s));
         return Some(ConflictOperation::Rebase { onto, step });
     }
     if git_dir.join("MERGE_HEAD").is_file() {
@@ -357,6 +456,624 @@ fn detect_operation(git_dir: &Path) -> Option<ConflictOperation> {
         return Some(ConflictOperation::Revert);
     }
     None
+}
+
+/// Resolves a commit SHA to a friendly branch name when one points directly at it (preferring
+/// local branches over remote-tracking branches), falling back to a 7-character short SHA.
+fn friendly_ref_name(root: &Path, sha: &str) -> String {
+    if let Ok(raw) = git_read(
+        root,
+        &[
+            "for-each-ref",
+            "--points-at",
+            sha,
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    ) {
+        let refs: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.ends_with("/HEAD"))
+            .collect();
+        if let Some(local) = refs.iter().find(|r| !r.contains('/')) {
+            return (*local).to_string();
+        }
+        if let Some(first) = refs.first() {
+            return (*first).to_string();
+        }
+    }
+    short(sha).to_string()
+}
+
+fn read_commit_context(
+    root: &Path,
+    git_dir: &Path,
+    operation: &ConflictOperation,
+) -> (Vec<CommitStep>, Option<StoppedCommit>, Option<String>) {
+    match operation {
+        ConflictOperation::Rebase { .. } => {
+            let dir = if git_dir.join("rebase-merge").is_dir() {
+                git_dir.join("rebase-merge")
+            } else {
+                git_dir.join("rebase-apply")
+            };
+            let stopped_sha = read_trimmed(&dir.join("stopped-sha"))
+                .or_else(|| read_trimmed(&git_dir.join("REBASE_HEAD")))
+                .or_else(|| read_trimmed(&dir.join("original-commit")));
+            let stopped = stopped_sha
+                .as_deref()
+                .and_then(|sha| read_stopped_commit(root, sha));
+            let message = read_raw_message(&dir.join("message"))
+                .or_else(|| read_raw_message(&dir.join("msg")))
+                .or_else(|| stopped.as_ref().map(|c| c.message.clone()));
+
+            let mut commits = Vec::new();
+            let done_lines = fs::read_to_string(dir.join("done")).unwrap_or_default();
+            let todo_lines = fs::read_to_string(dir.join("git-rebase-todo")).unwrap_or_default();
+
+            let mut done_steps = parse_todo_steps(&done_lines, CommitStatus::Applied);
+            let mut marked_current = false;
+            if let Some(ref target) = stopped_sha {
+                for step in done_steps.iter_mut().rev() {
+                    if shas_match(&step.sha, target) {
+                        step.status = CommitStatus::Current;
+                        marked_current = true;
+                        break;
+                    }
+                }
+            }
+            commits.extend(done_steps);
+            if !marked_current && let Some(ref cur) = stopped {
+                commits.push(CommitStep {
+                    sha: cur.sha.clone(),
+                    short_sha: cur.short_sha.clone(),
+                    subject: cur.subject.clone(),
+                    status: CommitStatus::Current,
+                    command: Some("pick".to_string()),
+                });
+            }
+            commits.extend(parse_todo_steps(&todo_lines, CommitStatus::Pending));
+            (commits, stopped, message)
+        }
+        ConflictOperation::CherryPick => {
+            let stopped = read_trimmed(&git_dir.join("CHERRY_PICK_HEAD"))
+                .and_then(|sha| read_stopped_commit(root, &sha));
+            let message = read_raw_message(&git_dir.join("MERGE_MSG"))
+                .or_else(|| stopped.as_ref().map(|c| c.message.clone()));
+            let commits = read_sequencer_steps(git_dir, stopped.as_ref(), "pick");
+            (commits, stopped, message)
+        }
+        ConflictOperation::Revert => {
+            let stopped = read_trimmed(&git_dir.join("REVERT_HEAD"))
+                .and_then(|sha| read_stopped_commit(root, &sha));
+            let message = read_raw_message(&git_dir.join("MERGE_MSG"))
+                .or_else(|| stopped.as_ref().map(|c| c.message.clone()));
+            let commits = read_sequencer_steps(git_dir, stopped.as_ref(), "revert");
+            (commits, stopped, message)
+        }
+        ConflictOperation::Merge { .. } => {
+            let message = read_raw_message(&git_dir.join("MERGE_MSG"));
+            (Vec::new(), None, message)
+        }
+        ConflictOperation::Unmerged => (Vec::new(), None, None),
+    }
+}
+
+fn read_sequencer_steps(
+    git_dir: &Path,
+    stopped: Option<&StoppedCommit>,
+    verb: &str,
+) -> Vec<CommitStep> {
+    let todo_path = git_dir.join("sequencer/todo");
+    let Ok(todo_text) = fs::read_to_string(&todo_path) else {
+        return Vec::new();
+    };
+    let mut commits = Vec::new();
+    let parsed = parse_todo_steps(&todo_text, CommitStatus::Pending);
+    if let Some(cur) = stopped {
+        let has_cur = parsed.iter().any(|step| shas_match(&step.sha, &cur.sha));
+        if !has_cur {
+            commits.push(CommitStep {
+                sha: cur.sha.clone(),
+                short_sha: cur.short_sha.clone(),
+                subject: cur.subject.clone(),
+                status: CommitStatus::Current,
+                command: Some(verb.to_string()),
+            });
+        }
+    }
+    for mut step in parsed {
+        if let Some(cur) = stopped
+            && shas_match(&step.sha, &cur.sha)
+        {
+            step.status = CommitStatus::Current;
+        }
+        commits.push(step);
+    }
+    if commits.len() <= 1 {
+        return Vec::new();
+    }
+    commits
+}
+
+fn parse_todo_steps(text: &str, status: CommitStatus) -> Vec<CommitStep> {
+    let mut steps = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(3, char::is_whitespace);
+        let Some(cmd) = parts.next() else { continue };
+        let normalized = match cmd {
+            "pick" | "p" => "pick",
+            "reword" | "r" => "reword",
+            "edit" | "e" => "edit",
+            "squash" | "s" => "squash",
+            "fixup" | "f" => "fixup",
+            "revert" => "revert",
+            _ => continue,
+        };
+        let rest = parts.next().unwrap_or("").trim();
+        // `fixup -C <sha>` / `fixup -c <sha>` carry a flag before the SHA.
+        let (sha, subject) = if rest.starts_with('-') {
+            let tail = parts.next().unwrap_or("").trim();
+            let mut tail_parts = tail.splitn(2, char::is_whitespace);
+            let sha = tail_parts.next().unwrap_or("").trim();
+            let subj = tail_parts.next().unwrap_or("").trim();
+            (sha, subj)
+        } else {
+            let subj = parts.next().unwrap_or("").trim();
+            (rest, subj)
+        };
+        if sha.len() < 4 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let subject = subject
+            .strip_prefix("# ")
+            .unwrap_or(subject)
+            .trim()
+            .to_string();
+        steps.push(CommitStep {
+            sha: sha.to_string(),
+            short_sha: short(sha).to_string(),
+            subject,
+            status,
+            command: Some(normalized.to_string()),
+        });
+    }
+    steps
+}
+
+fn shas_match(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && (a.starts_with(b) || b.starts_with(a))
+}
+
+fn read_stopped_commit(root: &Path, sha: &str) -> Option<StoppedCommit> {
+    let out = git_read(
+        root,
+        &["show", "-s", "--format=%H%x1f%h%x1f%an%x1f%s%x1f%b", sha],
+    )
+    .ok()?;
+    let mut parts = out.splitn(5, '\x1f');
+    let full = parts.next()?.trim().to_string();
+    let short_sha = parts.next()?.trim().to_string();
+    let author = parts.next()?.trim().to_string();
+    let subject = parts.next()?.trim().to_string();
+    let body = parts.next().unwrap_or("").trim().to_string();
+    let message = if body.is_empty() {
+        format!("{subject}\n")
+    } else {
+        format!("{subject}\n\n{body}\n")
+    };
+    Some(StoppedCommit {
+        sha: full,
+        short_sha,
+        subject,
+        body,
+        author,
+        message,
+    })
+}
+
+fn read_raw_message(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    // Strip Git's `#` comment lines from default MERGE_MSG / rebase message files.
+    let cleaned: Vec<&str> = raw
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let joined = cleaned.join("\n").trim().to_string();
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn build_side_labels(
+    branch: &str,
+    operation: &ConflictOperation,
+    stopped: Option<&StoppedCommit>,
+) -> SideLabels {
+    match operation {
+        ConflictOperation::Merge { incoming } => SideLabels {
+            current_title: branch.to_string(),
+            current_detail: Some("HEAD".to_string()),
+            incoming_title: incoming.clone().unwrap_or_else(|| "Incoming".to_string()),
+            incoming_detail: Some("MERGE_HEAD".to_string()),
+        },
+        ConflictOperation::Rebase { onto, .. } => {
+            let onto_name = onto.as_deref().unwrap_or("target");
+            let (inc_title, inc_detail) = match stopped {
+                Some(commit) => (
+                    format!("Commit {}", commit.short_sha),
+                    (!commit.subject.is_empty()).then(|| commit.subject.clone()),
+                ),
+                None => (branch.to_string(), Some("Replayed commit".to_string())),
+            };
+            SideLabels {
+                current_title: format!("Onto {onto_name}"),
+                current_detail: Some("Rebased so far".to_string()),
+                incoming_title: inc_title,
+                incoming_detail: inc_detail,
+            }
+        }
+        ConflictOperation::CherryPick => {
+            let (inc_title, inc_detail) = match stopped {
+                Some(commit) => (
+                    format!("Picked {}", commit.short_sha),
+                    (!commit.subject.is_empty()).then(|| commit.subject.clone()),
+                ),
+                None => ("Cherry-picked commit".to_string(), None),
+            };
+            SideLabels {
+                current_title: branch.to_string(),
+                current_detail: Some("HEAD".to_string()),
+                incoming_title: inc_title,
+                incoming_detail: inc_detail,
+            }
+        }
+        ConflictOperation::Revert => {
+            let (inc_title, inc_detail) = match stopped {
+                Some(commit) => (
+                    format!("Reverting {}", commit.short_sha),
+                    (!commit.subject.is_empty()).then(|| commit.subject.clone()),
+                ),
+                None => ("Reverted commit".to_string(), None),
+            };
+            SideLabels {
+                current_title: branch.to_string(),
+                current_detail: Some("HEAD".to_string()),
+                incoming_title: inc_title,
+                incoming_detail: inc_detail,
+            }
+        }
+        ConflictOperation::Unmerged => SideLabels {
+            current_title: branch.to_string(),
+            current_detail: Some("Current".to_string()),
+            incoming_title: "Incoming".to_string(),
+            incoming_detail: None,
+        },
+    }
+}
+
+/// Reconstructs diff3 `base` sections from Git's index stages (`:1:`, `:2:`, `:3:`) for conflicts
+/// started outside Red Pen without `merge.conflictStyle=diff3`/`zdiff3`. Never touches the worktree.
+fn fill_missing_bases(root: &Path, path: &str, hunks: &mut [ConflictHunk]) {
+    let Some(base_bytes) = git_show_stage(root, 1, path) else {
+        return;
+    };
+    let Some(ours_bytes) = git_show_stage(root, 2, path) else {
+        return;
+    };
+    let Some(theirs_bytes) = git_show_stage(root, 3, path) else {
+        return;
+    };
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("redpen-diff3-{pid}-{seq}"));
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let ours_p = dir.join("ours");
+    let base_p = dir.join("base");
+    let theirs_p = dir.join("theirs");
+    let ok = fs::write(&ours_p, &ours_bytes).is_ok()
+        && fs::write(&base_p, &base_bytes).is_ok()
+        && fs::write(&theirs_p, &theirs_bytes).is_ok();
+    if ok
+        && let Ok(output) = Command::new("git")
+            .args(["merge-file", "--diff3", "-p"])
+            .arg(&ours_p)
+            .arg(&base_p)
+            .arg(&theirs_p)
+            .output()
+    {
+        let merged = String::from_utf8_lossy(&output.stdout);
+        if let Ok(diff3_hunks) = parse_hunks(&merged) {
+            let same_count = diff3_hunks.len() == hunks.len();
+            for (ix, hunk) in hunks.iter_mut().enumerate() {
+                if hunk.base.is_some() {
+                    continue;
+                }
+                let matched = diff3_hunks
+                    .iter()
+                    .find(|d| d.current == hunk.current && d.incoming == hunk.incoming)
+                    .or_else(|| same_count.then(|| diff3_hunks.get(ix)).flatten());
+                if let Some(d) = matched
+                    && let Some(ref b) = d.base
+                {
+                    hunk.base = Some(b.clone());
+                    hunk.base_label = Some("base".to_string());
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn git_show_stage(root: &Path, stage: u8, path: &str) -> Option<Vec<u8>> {
+    let spec = format!(":{stage}:{path}");
+    let output = run_git(root, &["show", &spec], true, false).ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// Returns the original patch (`git show --stat --patch`) of a commit, used to show commit intent
+/// during rebase, cherry-pick, or revert conflict resolution.
+pub fn original_commit_patch(root: &Path, sha: &str) -> Result<String, ConflictError> {
+    git_read(root, &["show", "--no-color", "--stat", "--patch", sha])
+}
+
+/// Returns `(current_commits, incoming_commits)` that modified `path` since the merge base during
+/// an active merge conflict.
+pub fn merge_file_commits(root: &Path, path: &str) -> (Vec<CommitSummary>, Vec<CommitSummary>) {
+    let Ok(base) = git_read(root, &["merge-base", "HEAD", "MERGE_HEAD"]) else {
+        return (Vec::new(), Vec::new());
+    };
+    let base = base.trim();
+    if base.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let current = log_summaries(root, &format!("{base}..HEAD"), path);
+    let incoming = log_summaries(root, &format!("{base}..MERGE_HEAD"), path);
+    (current, incoming)
+}
+
+fn log_summaries(root: &Path, range: &str, path: &str) -> Vec<CommitSummary> {
+    let Ok(raw) = git_read(
+        root,
+        &[
+            "log",
+            "--no-merges",
+            "--format=%h%x09%s",
+            "-n",
+            "8",
+            range,
+            "--",
+            path,
+        ],
+    ) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter_map(|line| {
+            let (sha, subject) = line.split_once('\t')?;
+            Some(CommitSummary {
+                short_sha: sha.trim().to_string(),
+                subject: subject.trim().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Reads preview metadata for a special (non-marker) conflict: byte sizes for each Git stage,
+/// plus the kept file's text and diff against the common base for `ModifyDelete` conflicts.
+pub fn special_preview(root: &Path, file: &ConflictedFile) -> SpecialPreview {
+    let base_bytes = git_show_stage(root, 1, &file.path);
+    let current_bytes = git_show_stage(root, 2, &file.path);
+    let incoming_bytes = git_show_stage(root, 3, &file.path);
+    let mut preview = SpecialPreview {
+        base_bytes: base_bytes.as_ref().map(Vec::len),
+        current_bytes: current_bytes.as_ref().map(Vec::len),
+        incoming_bytes: incoming_bytes.as_ref().map(Vec::len),
+        kept_text: None,
+        kept_diff: None,
+    };
+    if let UnmergedKind::ModifyDelete { kept } = file.kind {
+        let kept_raw = match kept {
+            ConflictSide::Current => current_bytes.as_deref(),
+            ConflictSide::Incoming => incoming_bytes.as_deref(),
+        };
+        if let Some(bytes) = kept_raw
+            && !bytes.contains(&0)
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            let clipped: String = text.lines().take(120).collect::<Vec<_>>().join("\n");
+            preview.kept_text = Some(clipped);
+            if let Some(base_raw) = base_bytes.as_deref()
+                && !base_raw.contains(&0)
+                && let Ok(base_text) = std::str::from_utf8(base_raw)
+                && let Some(diff) = diff_two_strings(&file.path, base_text, text)
+            {
+                preview.kept_diff = Some(diff);
+            }
+        }
+    }
+    preview
+}
+
+/// Generates a unified diff preview of the commit's buffered resolutions against `HEAD` without
+/// mutating the working tree.
+pub fn preview_commit_diff(
+    root: &Path,
+    text_files: &[(String, String)],
+    special_files: &[(String, SpecialResolution)],
+) -> String {
+    let mut out = String::new();
+    for (path, resolved) in text_files {
+        let head_text = git_read(root, &["show", &format!("HEAD:{path}")]).unwrap_or_default();
+        if let Some(diff) = diff_two_strings(path, &head_text, resolved) {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&diff);
+        }
+    }
+    for (path, res) in special_files {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let summary = match res {
+            SpecialResolution::KeepFile => format!("--- {path}\n+++ {path} (kept)\n"),
+            SpecialResolution::DeleteFile => format!("--- {path}\n+++ /dev/null (deleted)\n"),
+            SpecialResolution::KeepCurrent => format!("--- {path}\n+++ {path} (kept current)\n"),
+            SpecialResolution::KeepIncoming => {
+                format!("--- {path}\n+++ {path} (kept incoming)\n")
+            }
+        };
+        out.push_str(&summary);
+    }
+    out
+}
+
+fn diff_two_strings(path: &str, old: &str, new: &str) -> Option<String> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("redpen-diff-{pid}-{seq}"));
+    fs::create_dir_all(&dir).ok()?;
+    let old_p = dir.join("old");
+    let new_p = dir.join("new");
+    let _ = fs::write(&old_p, old);
+    let _ = fs::write(&new_p, new);
+    let output = Command::new("git")
+        .args(["diff", "--no-index", "--no-color", "--unified=3"])
+        .arg(&old_p)
+        .arg(&new_p)
+        .output()
+        .ok();
+    let _ = fs::remove_dir_all(&dir);
+    let output = output?;
+    let raw = String::from_utf8_lossy(&output.stdout);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    // Replace temp paths in the unified header with the real repository path.
+    let mut cleaned = String::new();
+    for line in raw.lines() {
+        if line.starts_with("diff --git ") {
+            cleaned.push_str(&format!("diff --git a/{path} b/{path}\n"));
+        } else if line.starts_with("--- ") {
+            cleaned.push_str(&format!("--- a/{path}\n"));
+        } else if line.starts_with("+++ ") {
+            cleaned.push_str(&format!("+++ b/{path}\n"));
+        } else {
+            cleaned.push_str(line);
+            cleaned.push('\n');
+        }
+    }
+    Some(cleaned)
+}
+
+/// Byte ranges of a line partitioned into unchanged (`false`) and changed (`true`) segments.
+pub type DiffSpans = Vec<(Range<usize>, bool)>;
+
+/// Computes intra-line token diff spans between `a` and `b`, returning `(a_spans, b_spans)` where
+/// each `(byte_range, changed)` entry partitions the string in order.
+pub fn inline_diff_spans(a: &str, b: &str) -> (DiffSpans, DiffSpans) {
+    let a_tokens = split_tokens(a);
+    let b_tokens = split_tokens(b);
+    let n = a_tokens.len();
+    let m = b_tokens.len();
+    // Guard against quadratic blowup on very long minified lines.
+    if n == 0 || m == 0 || n * m > 40_000 {
+        let a_out = if a.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0..a.len(), a != b)]
+        };
+        let b_out = if b.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0..b.len(), a != b)]
+        };
+        return (a_out, b_out);
+    }
+
+    let mut dp = vec![0u32; (n + 1) * (m + 1)];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let idx = i * (m + 1) + j;
+            if a[a_tokens[i].clone()] == b[b_tokens[j].clone()] {
+                dp[idx] = dp[(i + 1) * (m + 1) + (j + 1)] + 1;
+            } else {
+                dp[idx] = dp[(i + 1) * (m + 1) + j].max(dp[i * (m + 1) + (j + 1)]);
+            }
+        }
+    }
+
+    let mut a_changed = vec![true; n];
+    let mut b_changed = vec![true; m];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[a_tokens[i].clone()] == b[b_tokens[j].clone()] {
+            a_changed[i] = false;
+            b_changed[j] = false;
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * (m + 1) + j] >= dp[i * (m + 1) + (j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    (
+        merge_token_spans(&a_tokens, &a_changed),
+        merge_token_spans(&b_tokens, &b_changed),
+    )
+}
+
+fn split_tokens(s: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start: Option<(usize, u8)> = None;
+    let kind_of = |c: char| -> u8 {
+        if c.is_alphanumeric() || c == '_' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
+    for (idx, c) in s.char_indices() {
+        let k = kind_of(c);
+        match start {
+            Some((_, prev_k)) if prev_k == k && k != 2 => {}
+            Some((st, _)) => {
+                out.push(st..idx);
+                start = Some((idx, k));
+            }
+            None => start = Some((idx, k)),
+        }
+    }
+    if let Some((st, _)) = start {
+        out.push(st..s.len());
+    }
+    out
+}
+
+fn merge_token_spans(tokens: &[Range<usize>], changed: &[bool]) -> Vec<(Range<usize>, bool)> {
+    let mut merged: Vec<(Range<usize>, bool)> = Vec::new();
+    for (range, &is_changed) in tokens.iter().zip(changed.iter()) {
+        if let Some((last_range, last_changed)) = merged.last_mut()
+            && *last_changed == is_changed
+            && last_range.end == range.start
+        {
+            last_range.end = range.end;
+        } else {
+            merged.push((range.clone(), is_changed));
+        }
+    }
+    merged
 }
 
 fn parse_merge_msg_branch(path: &Path) -> Option<String> {
@@ -690,6 +1407,17 @@ pub fn continue_operation(
     root: &Path,
     operation: &ConflictOperation,
 ) -> Result<ContinueOutcome, ConflictError> {
+    continue_operation_with_message(root, operation, None)
+}
+
+/// Continues an in-progress merge, rebase, cherry-pick, or revert, optionally replacing the commit
+/// message with `message`. Detects when a rebase/cherry-pick/revert commit becomes empty after
+/// resolution and returns `ContinueOutcome::EmptyCommit` so the caller can offer Skip Commit.
+pub fn continue_operation_with_message(
+    root: &Path,
+    operation: &ConflictOperation,
+    message: Option<&str>,
+) -> Result<ContinueOutcome, ConflictError> {
     if !operation.can_continue() {
         return Err(ConflictError::NoOperation("continue"));
     }
@@ -704,17 +1432,127 @@ pub fn continue_operation(
         ConflictOperation::Revert => &["revert", "--continue"],
         ConflictOperation::Unmerged => unreachable!("checked above"),
     };
+    let output = run_git_with_message(root, args, message)?;
+    if output.status.success() {
+        return Ok(ContinueOutcome::Done);
+    }
+    if let Ok(Some(next)) = detect(root) {
+        if !next.files.is_empty() {
+            return Ok(ContinueOutcome::NextStep(next));
+        }
+        if operation.can_skip() && is_empty_commit_output(&output) {
+            return Ok(ContinueOutcome::EmptyCommit(next));
+        }
+    }
+    Err(failed(args.first().copied().unwrap_or("git"), &output))
+}
+
+/// Skips the current commit during a rebase, cherry-pick, or revert (for example when its changes
+/// are already present on the base branch).
+pub fn skip_operation(
+    root: &Path,
+    operation: &ConflictOperation,
+) -> Result<ContinueOutcome, ConflictError> {
+    if !operation.can_skip() {
+        return Err(ConflictError::NoOperation("skip"));
+    }
+    let args: &[&str] = match operation {
+        ConflictOperation::Rebase { .. } => &["rebase", "--skip"],
+        ConflictOperation::CherryPick => &["cherry-pick", "--skip"],
+        ConflictOperation::Revert => &["revert", "--skip"],
+        ConflictOperation::Merge { .. } | ConflictOperation::Unmerged => {
+            unreachable!("checked above")
+        }
+    };
     let output = run_git(root, args, false, true)?;
     if output.status.success() {
         return Ok(ContinueOutcome::Done);
     }
-    // A multi-commit rebase (or cherry-pick sequence) can immediately pause on the next commit's conflicts.
-    if let Ok(Some(next)) = detect(root)
-        && !next.files.is_empty()
-    {
-        return Ok(ContinueOutcome::NextStep(next));
+    if let Ok(Some(next)) = detect(root) {
+        if !next.files.is_empty() {
+            return Ok(ContinueOutcome::NextStep(next));
+        }
+        if is_empty_commit_output(&output) {
+            return Ok(ContinueOutcome::EmptyCommit(next));
+        }
     }
     Err(failed(args.first().copied().unwrap_or("git"), &output))
+}
+
+/// Writes and stages all buffered text resolutions and special-file resolutions for the current commit.
+pub fn stage_all(
+    root: &Path,
+    text_files: &[(String, String)],
+    special_files: &[(String, SpecialResolution)],
+) -> Result<(), ConflictError> {
+    for (path, resolved) in text_files {
+        if has_conflict_markers(resolved) {
+            return Err(ConflictError::Git {
+                doing: "stage".to_string(),
+                said: format!("conflict markers remain in {path}"),
+            });
+        }
+    }
+    for (path, resolved) in text_files {
+        write_and_stage(root, path, resolved)?;
+    }
+    for (path, resolution) in special_files {
+        resolve_special(root, path, *resolution)?;
+    }
+    Ok(())
+}
+
+/// Atomically writes and stages all buffered resolutions for the current commit, then continues the
+/// Git operation (optionally using `message` as the commit message).
+pub fn stage_and_continue(
+    root: &Path,
+    operation: &ConflictOperation,
+    text_files: &[(String, String)],
+    special_files: &[(String, SpecialResolution)],
+    message: Option<&str>,
+) -> Result<ContinueOutcome, ConflictError> {
+    stage_all(root, text_files, special_files)?;
+    continue_operation_with_message(root, operation, message)
+}
+
+fn is_empty_commit_output(output: &Output) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    let combined = format!("{stderr}\n{stdout}");
+    combined.contains("previous cherry-pick is now empty")
+        || combined.contains("no changes - did you forget to use 'git add'")
+        || combined.contains("nothing to commit")
+        || combined.contains("git rebase --skip")
+}
+
+fn run_git_with_message(
+    root: &Path,
+    args: &[&str],
+    message: Option<&str>,
+) -> Result<Output, ConflictError> {
+    let Some(msg) = message.map(str::trim).filter(|m| !m.is_empty()) else {
+        return run_git(root, args, false, true);
+    };
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let msg_path = std::env::temp_dir().join(format!("redpen-commit-msg-{pid}-{seq}.txt"));
+    let mut with_nl = msg.to_string();
+    with_nl.push('\n');
+    fs::write(&msg_path, with_nl).map_err(|error| ConflictError::Disk {
+        path: msg_path.clone(),
+        error,
+    })?;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=off"])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("REDPEN_COMMIT_MSG", &msg_path)
+        .env("GIT_EDITOR", "sh -c 'cp \"$REDPEN_COMMIT_MSG\" \"$1\"' _");
+    let output = cmd.output().map_err(ConflictError::NoGit);
+    let _ = fs::remove_file(&msg_path);
+    output
 }
 
 /// Aborts an in-progress merge, rebase, cherry-pick, or revert.
@@ -858,7 +1696,7 @@ pub fn start_pr_resolution(
                     branch: branch.to_string(),
                     base: base.to_string(),
                 },
-                state,
+                state: Box::new(state),
             });
         }
         if !is_clean(&wt.path)? {
@@ -916,22 +1754,45 @@ pub fn start_pr_resolution(
 
 fn run_strategy(session: PrResolveSession) -> Result<StartOutcome, ConflictError> {
     let target = format!("origin/{}", session.base);
-    let args: [&str; 2] = match session.strategy {
-        ResolveStrategy::Merge => ["merge", &target],
-        ResolveStrategy::Rebase => ["rebase", &target],
+    let args: [&str; 4] = match session.strategy {
+        ResolveStrategy::Merge => ["-c", "merge.conflictStyle=zdiff3", "merge", &target],
+        ResolveStrategy::Rebase => ["-c", "merge.conflictStyle=zdiff3", "rebase", &target],
     };
     let output = run_git(&session.worktree, &args, false, true)?;
     if output.status.success() {
         return Ok(StartOutcome::Clean { session });
     }
     if let Some(state) = detect(&session.worktree)? {
-        return Ok(StartOutcome::Conflicted { session, state });
+        return Ok(StartOutcome::Conflicted {
+            session,
+            state: Box::new(state),
+        });
     }
     // If git failed without entering a conflict state, remove any managed worktree we just created.
     if session.managed {
         let _ = cleanup_session(&session);
     }
-    Err(failed(args[0], &output))
+    Err(failed(args[2], &output))
+}
+
+/// Summarizes the commit(s) that `push_resolved` will push to `origin/<branch>`, for previewing
+/// before the user confirms the push.
+pub fn push_preview(session: &PrResolveSession) -> Option<String> {
+    let range = format!("origin/{}..HEAD", session.branch);
+    let log = git_read(
+        &session.worktree,
+        &["log", "--stat", "--no-color", "-n", "5", &range],
+    )
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+    if log.is_some() {
+        return log;
+    }
+    git_read(&session.worktree, &["show", "--stat", "--no-color", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Pushes the resolved branch in `session` back to `origin`. Uses `--force-with-lease` when rebased.
@@ -1360,6 +2221,11 @@ mod tests {
             continue_operation(&session.worktree, &state.operation).unwrap(),
             ContinueOutcome::Done
         );
+        let preview = push_preview(&session).expect("push preview summarizes the merge commit");
+        assert!(
+            preview.contains("app.rs"),
+            "preview lists resolved files: {preview}"
+        );
         push_resolved(&session, None).unwrap();
         cleanup_session(&session).unwrap();
         assert!(!session.worktree.exists());
@@ -1436,5 +2302,133 @@ mod tests {
         let config = fs::read_to_string(cloned.join(".git/config")).unwrap();
         assert!(!config.contains("c2VjcmV0"), "{config}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multi_commit_rebase_exposes_commit_queue_side_labels_and_original_patch() {
+        let root = temp_repo("rebase-queue");
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        fs::write(root.join("b.txt"), "one\n").unwrap();
+        must_git(&root, &["add", "."]);
+        must_git(&root, &["commit", "-qm", "base"]);
+
+        must_git(&root, &["switch", "-qc", "work"]);
+        fs::write(root.join("a.txt"), "work-a\n").unwrap();
+        must_git(&root, &["commit", "-qam", "change a"]);
+        fs::write(root.join("b.txt"), "work-b\n").unwrap();
+        must_git(&root, &["commit", "-qam", "change b"]);
+
+        must_git(&root, &["switch", "-q", "main"]);
+        fs::write(root.join("a.txt"), "main-a\n").unwrap();
+        fs::write(root.join("b.txt"), "main-b\n").unwrap();
+        must_git(&root, &["commit", "-qam", "main changes"]);
+
+        must_git(&root, &["switch", "-q", "work"]);
+        assert!(!git(&root, &["rebase", "main"]));
+
+        let first = detect(&root).unwrap().expect("first rebase conflict");
+        assert_eq!(first.commits.len(), 2, "{:?}", first.commits);
+        assert_eq!(first.commits[0].status, CommitStatus::Current);
+        assert_eq!(first.commits[0].subject, "change a");
+        assert_eq!(first.commits[1].status, CommitStatus::Pending);
+        assert_eq!(first.commits[1].subject, "change b");
+        let stopped = first.stopped_commit.as_ref().expect("stopped commit");
+        assert_eq!(stopped.subject, "change a");
+        assert_eq!(first.sides.current_title, "Onto main");
+        assert!(first.sides.incoming_title.starts_with("Commit "));
+        assert_eq!(first.sides.incoming_detail.as_deref(), Some("change a"));
+        // Even without diff3 config, base is reconstructed from stage :1:.
+        assert_eq!(first.files[0].hunks[0].base.as_deref(), Some("one\n"));
+        let patch = original_commit_patch(&root, &stopped.sha).unwrap();
+        assert!(patch.contains("work-a"), "{patch}");
+
+        // Stage and continue with an edited commit message; advances to commit 2.
+        let outcome = stage_and_continue(
+            &root,
+            &first.operation,
+            &[("a.txt".to_string(), "both-a\n".to_string())],
+            &[],
+            Some("reworded change a"),
+        )
+        .unwrap();
+        let ContinueOutcome::NextStep(second) = outcome else {
+            panic!("expected second step, got {outcome:?}");
+        };
+        assert_eq!(second.commits.len(), 2);
+        assert_eq!(second.commits[0].status, CommitStatus::Applied);
+        assert_eq!(second.commits[1].status, CommitStatus::Current);
+        assert_eq!(second.commits[1].subject, "change b");
+        let prev_msg = git_read(&root, &["log", "-1", "--format=%s"]).unwrap();
+        assert_eq!(prev_msg.trim(), "reworded change a");
+
+        // Resolving commit 2 identically to main produces an empty commit or finishes; skip handles empty cleanly.
+        let outcome2 = stage_and_continue(
+            &root,
+            &second.operation,
+            &[("b.txt".to_string(), "main-b\n".to_string())],
+            &[],
+            None,
+        )
+        .unwrap();
+        match outcome2 {
+            ContinueOutcome::Done => {}
+            ContinueOutcome::EmptyCommit(empty_state) => {
+                assert_eq!(
+                    skip_operation(&root, &empty_state.operation).unwrap(),
+                    ContinueOutcome::Done
+                );
+            }
+            ContinueOutcome::NextStep(other) => panic!("unexpected next step: {other:?}"),
+        }
+        assert_eq!(detect(&root).unwrap(), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merge_conflict_reconstructs_base_and_lists_contributing_commits() {
+        let root = temp_repo("merge-base-commits");
+        fs::write(root.join("lib.rs"), "let n = 1;\n").unwrap();
+        must_git(&root, &["add", "."]);
+        must_git(&root, &["commit", "-qm", "init"]);
+
+        must_git(&root, &["switch", "-qc", "feat"]);
+        fs::write(root.join("lib.rs"), "let n = 2;\n").unwrap();
+        must_git(&root, &["commit", "-qam", "feat bumps n"]);
+
+        must_git(&root, &["switch", "-q", "main"]);
+        fs::write(root.join("lib.rs"), "let n = 3;\n").unwrap();
+        must_git(&root, &["commit", "-qam", "main bumps n"]);
+
+        assert!(!git(&root, &["merge", "feat"]));
+        let state = detect(&root).unwrap().expect("merge conflict");
+        assert_eq!(
+            state.files[0].hunks[0].base.as_deref(),
+            Some("let n = 1;\n")
+        );
+        let (cur, inc) = merge_file_commits(&root, "lib.rs");
+        assert_eq!(cur.len(), 1);
+        assert_eq!(cur[0].subject, "main bumps n");
+        assert_eq!(inc.len(), 1);
+        assert_eq!(inc[0].subject, "feat bumps n");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_diff_spans_highlight_only_changed_tokens() {
+        let a = "let timeout = base * 2;";
+        let b = "let timeout = base * 3 + jitter;";
+        let (sa, sb) = inline_diff_spans(a, b);
+        let a_changed: Vec<&str> = sa
+            .iter()
+            .filter(|(_, ch)| *ch)
+            .map(|(r, _)| &a[r.clone()])
+            .collect();
+        let b_changed: Vec<&str> = sb
+            .iter()
+            .filter(|(_, ch)| *ch)
+            .map(|(r, _)| &b[r.clone()])
+            .collect();
+        assert_eq!(a_changed, vec!["2"]);
+        assert_eq!(b_changed, vec!["3 + jitter"]);
     }
 }

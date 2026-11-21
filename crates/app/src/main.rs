@@ -7,10 +7,12 @@ mod changes;
 mod cli;
 mod clones;
 mod commands;
+mod confirm;
 mod conflicts;
 mod copies;
 mod crash;
 mod database;
+mod form;
 mod guides;
 mod hooks;
 mod language;
@@ -94,6 +96,10 @@ fn main() {
         specialists::init(cx);
         validate::init(cx);
         cx.bind_keys(shortcuts::bindings());
+        // Closing the last window leaves Red Pen in the menu bar; handle Commands like ⌘Q and ⌘N with no window open.
+        cx.on_action(|action: &shortcuts::RunAction, cx| {
+            commands::run_without_window(action.name, cx);
+        });
         // The element inspector (⌥⌘I), in `just inspect` builds only.
         #[cfg(feature = "devtools")]
         gpui_devtools::init(cx);

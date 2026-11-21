@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
@@ -35,13 +36,19 @@ pub fn save(query: String, window: &mut Window, cx: &mut App) {
             .placeholder(t!("Name").into_owned())
             .default_value(offered)
     });
+    // Return reaches both the box and the dialog, so only the first counts.
+    let done = Rc::new(Cell::new(false));
     let keep = {
         let name = name.clone();
         Rc::new(move |window: &mut Window, cx: &mut App| {
+            if done.get() {
+                return true;
+            }
             let typed = name.read(cx).value().trim().to_string();
             if typed.is_empty() {
                 return false;
             }
+            done.set(true);
             settings::save_search(&typed, &query, window, cx);
             true
         })
@@ -50,11 +57,15 @@ pub fn save(query: String, window: &mut Window, cx: &mut App) {
     {
         let keep = keep.clone();
         window
-            .subscribe(&name, cx, move |_, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) && keep(window, cx) {
-                    window.close_dialog(cx);
-                }
-            })
+            .subscribe(
+                &name,
+                cx,
+                move |_, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } if keep(window, cx) => window.close_dialog(cx),
+                    InputEvent::Change => window.refresh(),
+                    _ => {}
+                },
+            )
             .detach();
     }
     let first_build = Cell::new(true);
@@ -63,10 +74,15 @@ pub fn save(query: String, window: &mut Window, cx: &mut App) {
             name.read(cx).focus_handle(cx).focus(window, cx);
         }
         let keep = keep.clone();
+        let empty = name.read(cx).value().trim().is_empty();
         dialog
-            .w(px(360.))
+            .w(rems(28.).to_pixels(window.rem_size()))
             .title(t!("Save Search").into_owned())
-            .child(Input::new(&name).h(px(32.)))
+            .child(crate::form::field(
+                t!("Name").into_owned(),
+                Input::new(&name).h(rems(2.5)),
+                cx,
+            ))
             .footer(
                 DialogFooter::new()
                     .child(
@@ -74,8 +90,12 @@ pub fn save(query: String, window: &mut Window, cx: &mut App) {
                             .trigger(|button| button.label(t!("Cancel").into_owned())),
                     )
                     .child(
-                        DialogAction::new()
-                            .child(Button::new("save").primary().label(t!("Save").into_owned())),
+                        DialogAction::new().child(
+                            Button::new("save")
+                                .primary()
+                                .disabled(empty)
+                                .label(t!("Save").into_owned()),
+                        ),
                     ),
             )
             .on_ok(move |_, window, cx| keep(window, cx))
@@ -106,17 +126,21 @@ pub fn pick(
             state.update(cx, |state, cx| state.focus(window, cx));
         }
         let show = show.clone();
-        dialog.w(px(480.)).p_0().close_button(false).child(
-            Command::new(&state)
-                .items(items.clone())
-                .placeholder(t!("Jump to a saved search").into_owned())
-                .max_h(px(320.))
-                .bordered(false)
-                .on_confirm(move |path, window, cx| {
-                    // Closing first puts focus back on the view the search is for.
-                    window.close_dialog(cx);
-                    show(path.row, window, cx);
-                }),
-        )
+        dialog
+            .w(rems(37.).to_pixels(window.rem_size()))
+            .p_0()
+            .close_button(false)
+            .child(
+                Command::new(&state)
+                    .items(items.clone())
+                    .placeholder(t!("Jump to a saved search").into_owned())
+                    .max_h(rems(24.))
+                    .bordered(false)
+                    .on_confirm(move |path, window, cx| {
+                        // Closing first puts focus back on the view the search is for.
+                        window.close_dialog(cx);
+                        show(path.row, window, cx);
+                    }),
+            )
     });
 }

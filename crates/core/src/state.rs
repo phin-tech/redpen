@@ -50,6 +50,15 @@ pub struct State {
     /// The agent, model and effort last chosen to validate a comment with, offered first the next time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validator: Option<Validator>,
+    /// Whether Resolve Conflicts shows the common Base ancestor in the focused view (sticky across conflicts).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict_show_base: bool,
+    /// Whether Resolve Conflicts opens in the full-file Diff view instead of the focused conflict-by-conflict view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict_file_view: bool,
+    /// The PR conflict resolution strategy last chosen (`"merge"` or `"rebase"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_strategy: Option<String>,
 }
 
 /// An agent chosen to validate comments: which, and its model and effort.
@@ -186,6 +195,9 @@ mod tests {
                     Some("high".into()),
                 ),
             }),
+            conflict_show_base: true,
+            conflict_file_view: true,
+            conflict_strategy: Some("rebase".to_string()),
         };
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);

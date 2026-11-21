@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, v_flex};
 use gpui_kit::*;
 use redpen_core::notes::Review;
 use redpen_core::{Pull, Verdict};
@@ -88,7 +88,7 @@ pub fn run(
                 if approve {
                     t!("Approve %{pull}", pull = label)
                 } else {
-                    t!("Ask for Changes to %{pull}", pull = label)
+                    t!("Request Changes to %{pull}", pull = label)
                 }
                 .into_owned(),
                 if approve {
@@ -100,7 +100,7 @@ pub fn run(
                 if approve {
                     t!("Approve")
                 } else {
-                    t!("Ask for Changes")
+                    t!("Request Changes")
                 }
                 .into_owned(),
                 !approve,
@@ -296,6 +296,8 @@ fn ask(
     cx: &mut App,
     give: impl Fn(String, &mut App) + 'static,
 ) {
+    // The placeholder says what's asked, so it's the field's name as well.
+    let field_name = placeholder.clone();
     let text = cx.new(|cx| {
         TextareaState::new(window, cx)
             .auto_grow(3, 12)
@@ -322,15 +324,17 @@ fn ask(
     {
         let keep = keep.clone();
         window
-            .subscribe(&text, cx, move |_, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter {
-                    secondary: true, ..
-                } = event
-                    && keep(window, cx)
-                {
-                    window.close_dialog(cx);
-                }
-            })
+            .subscribe(
+                &text,
+                cx,
+                move |_, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } if keep(window, cx) => window.close_dialog(cx),
+                    InputEvent::Change if needed => window.refresh(),
+                    _ => {}
+                },
+            )
             .detach();
     }
     let first_build = Cell::new(true);
@@ -340,17 +344,25 @@ fn ask(
         }
         let keep = keep.clone();
         let muted = cx.theme().muted_foreground;
+        let empty = needed && text.read(cx).value().trim().is_empty();
         dialog
             // In rems, so it grows with the text size in Settings.
             .w(rems(32.).to_pixels(window.rem_size()))
             .title(title.clone())
             .child(
-                v_flex().gap_2().child(Textarea::new(&text)).child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(t!("⌘Return to send").into_owned()),
-                ),
+                v_flex()
+                    .gap_2()
+                    .child(crate::form::field(
+                        field_name.clone(),
+                        Textarea::new(&text),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(t!("⌘↩ to send").into_owned()),
+                    ),
             )
             .footer(
                 DialogFooter::new()
@@ -359,8 +371,12 @@ fn ask(
                             .trigger(|button| button.label(t!("Cancel").into_owned())),
                     )
                     .child(
-                        DialogAction::new()
-                            .child(Button::new("act").primary().label(button.clone())),
+                        DialogAction::new().child(
+                            Button::new("act")
+                                .primary()
+                                .disabled(empty)
+                                .label(button.clone()),
+                        ),
                     ),
             )
             .on_ok(move |_, window, cx| keep(window, cx))
@@ -373,21 +389,17 @@ fn confirm(
     detail: String,
     window: &mut Window,
     cx: &mut App,
-    yes: impl FnOnce(&mut App) + 'static,
+    yes: impl Fn(&mut App) + 'static,
 ) {
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &title,
-        Some(&detail),
-        &[&*t!("Merge"), &*t!("Cancel")],
+    crate::confirm::confirm(
+        title,
+        detail,
+        t!("Merge").into_owned(),
+        false,
+        window,
         cx,
+        move |_, cx| yes(cx),
     );
-    cx.spawn(async move |cx| {
-        if answer.await == Ok(0) {
-            cx.update(yes);
-        }
-    })
-    .detach();
 }
 
 #[cfg(test)]

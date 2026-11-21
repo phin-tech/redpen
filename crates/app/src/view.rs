@@ -57,6 +57,8 @@ pub fn open(remembered: bool, cx: &mut App) -> Option<AnyWindowHandle> {
             view.keeps_tabs = true;
             view.reopen_tabs(window, cx);
         }
+        // If cached pull requests are already loaded and no remembered tab is taking over, select the first right away.
+        view.open_first(cx);
         view
     })
 }
@@ -295,6 +297,9 @@ pub struct MainView {
     /// of its description), so it's noted as seen once you move on. Passing over it with `j` and `k` isn't reading it,
     /// though the middle column shows it, so what's new on it stays marked.
     engaged: bool,
+    /// Whether the first row has been selected for you, once, as the queue first filled, so the middle column opens
+    /// ready to read instead of empty.
+    opened_first: bool,
     /// Bots' comments shown in the conversation, not folded away.
     show_bots: bool,
     /// The leader menu behind `,`, and where its keys have got to.
@@ -303,6 +308,10 @@ pub struct MainView {
     date_prompt: Option<(Entity<DatePrompt>, Subscription)>,
     /// A word on what the last Command did, in the footer, such as a command copied.
     said: Option<String>,
+    /// Whether `said` is a failure, so its Toast shows as an error.
+    said_error: bool,
+    /// What of `said` has gone by in a Toast, so a message is shown once and still there for tests to read.
+    toasted: Option<String>,
     preview_scroll: ScrollHandle,
     filter: Entity<FilterBar>,
     /// The Saved Searches in the sidebar, Typecase's list over the ones in the settings.
@@ -363,6 +372,7 @@ impl MainView {
         });
         let observed = queue.as_ref().map(|queue| {
             cx.observe(queue, |this: &mut MainView, _, cx| {
+                this.open_first(cx);
                 this.fill_changes(cx);
                 this.want_talk(cx);
                 this.follow_reading(cx);
@@ -374,7 +384,7 @@ impl MainView {
             FilterBar::new(
                 redpen_core::filter_kinds(),
                 move |key, cx| filter_choices(choices.as_ref(), key, cx),
-                t!("Filter by repo:, org:, author:, +label, is:, or words").into_owned(),
+                t!("Filter pull requests…").into_owned(),
                 window,
                 cx,
             )
@@ -427,12 +437,15 @@ impl MainView {
             preview: true,
             in_preview: false,
             engaged: false,
+            opened_first: false,
             full: false,
             looking: None,
             show_bots: false,
             leader: Leader::new(leader::tree()),
             date_prompt: None,
             said: None,
+            said_error: false,
+            toasted: None,
             preview_scroll: ScrollHandle::new(),
             _appearance: appearance,
             _bounds: bounds,
@@ -723,8 +736,14 @@ impl MainView {
             return;
         };
         match specialists::start(&item, cx.entity().downgrade(), cx) {
-            Ok(()) => self.said = None,
-            Err(why) => self.said = Some(why),
+            Ok(()) => {
+                self.said = None;
+                self.said_error = false;
+            }
+            Err(why) => {
+                self.said = Some(why);
+                self.said_error = true;
+            }
         }
         cx.notify();
     }
@@ -926,7 +945,7 @@ impl MainView {
                     this.select_key(&key, window, cx);
                     this.say(t!("Picked to review: it's under Picked.").into_owned(), cx);
                 }
-                Err(error) => this.say(format!("{error:#}"), cx),
+                Err(error) => this.say_error(format!("{error:#}"), cx),
             });
         })
         .detach();
@@ -988,7 +1007,7 @@ impl MainView {
                         cx.spawn(async move |_, _| refreshing.await).detach();
                     }
                 }
-                Err(error) => this.say(format!("{error:#}"), cx),
+                Err(error) => this.say_error(format!("{error:#}"), cx),
             });
         });
     }
@@ -1021,7 +1040,6 @@ impl MainView {
         let default_clone_dest =
             redpen_core::conflicts::suggested_clone_path(&folders, host, &pull.repo);
         let this = cx.entity().downgrade();
-        let queue = self.queue.clone();
         crate::conflicts::open_pr_resolve_dialog(
             pull.clone(),
             account,
@@ -1035,35 +1053,22 @@ impl MainView {
                         this.show_changes(true, window, cx);
                         if let Some(changes) = this.changes.clone() {
                             changes.update(cx, |changes, cx| {
-                                changes.enter_conflict_mode(state, Some(session), cx);
+                                changes.enter_conflict_mode(*state, Some(session), cx);
                             });
                             this.keep_tab_of(&changes, cx);
                         }
                     });
                 }
                 Ok(redpen_core::conflicts::StartOutcome::Clean { session }) => {
-                    let branch = session.branch.clone();
-                    let pull = pull.clone();
-                    let queue = queue.clone();
-                    let mut toast =
-                        typecase::Toast::new(t!("Merged cleanly with no conflicts").into_owned())
-                            .key("conflict-done")
-                            .stays();
-                    if let Some(queue) = queue {
-                        toast = toast.action(
-                            t!("Push %{branch}…", branch = branch).into_owned(),
-                            move |window, cx| {
-                                crate::conflicts::confirm_push_dialog(
-                                    session.clone(),
-                                    Some(pull.clone()),
-                                    queue.clone(),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        );
-                    }
-                    toast.show(window, cx);
+                    let _ = this.update(cx, |this, cx| {
+                        this.show_changes(true, window, cx);
+                        if let Some(changes) = this.changes.clone() {
+                            changes.update(cx, |changes, cx| {
+                                changes.enter_ready_to_push(session, cx);
+                            });
+                            this.keep_tab_of(&changes, cx);
+                        }
+                    });
                 }
                 Err(error) => {
                     typecase::Toast::error(format!("{error:#}"))
@@ -1090,15 +1095,15 @@ impl MainView {
         self.say(t!("Refreshing %{pull}…", pull = name).into_owned(), cx);
         let refreshing = queue.update(cx, |queue, cx| queue.refresh_one(&item.pull, cx));
         cx.spawn(async move |this, cx| {
-            let said = match refreshing.await {
-                Ok(said) => said,
+            let outcome = refreshing.await;
+            let _ = this.update(cx, |this, cx| match outcome {
+                Ok(said) => this.say(said, cx),
                 Err(error) => {
                     let error = error
                         .context(t!("%{pull} couldn't be refreshed", pull = name).into_owned());
-                    format!("{error:#}")
+                    this.say_error(format!("{error:#}"), cx);
                 }
-            };
-            let _ = this.update(cx, |this, cx| this.say(said, cx));
+            });
         })
         .detach();
     }
@@ -1874,6 +1879,7 @@ impl MainView {
                             .icon(IconName::Close)
                             .ghost()
                             .xsmall()
+                            .accessibility_label(t!("Close Tab").into_owned())
                             .tooltip(t!("Close Tab").into_owned())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -1896,7 +1902,7 @@ impl MainView {
             .id("tabs-strip")
             .w_full()
             .gap_1()
-            .px_2()
+            .px_4()
             .py_1p5()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
@@ -2090,6 +2096,25 @@ impl MainView {
     /// move while they're open. Local Changes belong to no row, so only a click on one replaces them.
     fn follow_selection(&mut self, follow: Follow, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_tab(Some(follow), window, cx);
+    }
+
+    /// Selects the first row once, when the queue first has one and nothing is selected, unread (`engaged` stays false,
+    /// as passing over a row with `j` does). Not for made-up pull requests, whose windows set their own selection.
+    fn open_first(&mut self, cx: &mut Context<Self>) {
+        if self.opened_first || self.selected.is_some() || self.reopening.is_some() {
+            return;
+        }
+        if self
+            .queue
+            .as_ref()
+            .is_none_or(|queue| queue.read(cx).made_up())
+        {
+            return;
+        }
+        if self.lists(cx).rows().next().is_some() {
+            self.opened_first = true;
+            self.select(0, cx);
+        }
     }
 
     fn select(&mut self, to: isize, cx: &mut Context<Self>) {
@@ -2301,10 +2326,33 @@ impl MainView {
                     return changes.update(cx, |changes, cx| changes.cancel_note(window, cx));
                 }
                 "conflicts.next" => {
-                    return changes.update(cx, |changes, cx| changes.conflict_step(true, cx));
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_step(true, false, cx));
                 }
                 "conflicts.previous" => {
-                    return changes.update(cx, |changes, cx| changes.conflict_step(false, cx));
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_step(false, false, cx));
+                }
+                "conflicts.next-unresolved" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_step(true, true, cx));
+                }
+                "conflicts.previous-unresolved" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_step(false, true, cx));
+                }
+                "conflicts.toggle-base" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_toggle_base(cx));
+                }
+                "conflicts.toggle-view" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_toggle_view(cx));
+                }
+                "conflicts.toggle-commit-diff" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_toggle_commit_context(cx));
+                }
+                "conflicts.skip-commit" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.conflict_skip_commit(window, cx));
                 }
                 "conflicts.accept-current" => {
                     return changes.update(cx, |changes, cx| {
@@ -2354,6 +2402,14 @@ impl MainView {
                     return changes.update(cx, |changes, cx| {
                         changes.conflict_apply_proposal(None, window, cx)
                     });
+                }
+                "conflicts.apply-all-proposals" => {
+                    return changes.update(cx, |changes, cx| {
+                        changes.conflict_apply_all_proposals(window, cx)
+                    });
+                }
+                "conflicts.plan" => {
+                    return changes.update(cx, |changes, cx| changes.conflict_toggle_plan(cx));
                 }
                 "conflicts.stage-file" => {
                     return changes.update(cx, |changes, cx| {
@@ -2500,6 +2556,12 @@ impl MainView {
             | "changes.whole-files"
             | "conflicts.next"
             | "conflicts.previous"
+            | "conflicts.next-unresolved"
+            | "conflicts.previous-unresolved"
+            | "conflicts.toggle-base"
+            | "conflicts.toggle-view"
+            | "conflicts.toggle-commit-diff"
+            | "conflicts.skip-commit"
             | "conflicts.accept-current"
             | "conflicts.accept-incoming"
             | "conflicts.accept-both"
@@ -2508,6 +2570,8 @@ impl MainView {
             | "conflicts.ask"
             | "conflicts.ask-all"
             | "conflicts.apply-proposal"
+            | "conflicts.apply-all-proposals"
+            | "conflicts.plan"
             | "conflicts.stage-file"
             | "conflicts.continue"
             | "conflicts.abort"
@@ -2892,6 +2956,13 @@ impl MainView {
 
     pub fn say(&mut self, said: String, cx: &mut Context<Self>) {
         self.said = Some(said);
+        self.said_error = false;
+        cx.notify();
+    }
+
+    fn say_error(&mut self, said: String, cx: &mut Context<Self>) {
+        self.said = Some(said);
+        self.said_error = true;
         cx.notify();
     }
 
@@ -2941,7 +3012,7 @@ impl MainView {
         let command = if merge {
             if stack.github.is_none() {
                 return self.say(
-                    t!("GitHub keeps no stack for this one: copy gh stack link first (, s l).")
+                    t!("GitHub keeps no stack for this one: copy gh stack link first (Space s l).")
                         .into_owned(),
                     cx,
                 );
@@ -3068,15 +3139,26 @@ impl MainView {
             )
             .when(bots > 0, |this| {
                 let said = if self.show_bots {
-                    t!("%{count} from bots shown · b hides them", count = bots)
+                    t!("%{count} from bots shown · Hide", count = bots)
                 } else {
-                    t!("%{count} from bots hidden · b shows them", count = bots)
+                    t!("%{count} from bots hidden · Show", count = bots)
                 };
                 this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(said.into_owned()),
+                    h_flex().child(
+                        crate::changes::Hinted {
+                            button: gpui_kit::component::button::Button::new("toggle-bots")
+                                .ghost()
+                                .xsmall()
+                                .label(said.into_owned()),
+                            id: ElementId::from("toggle-bots-hint"),
+                            title: t!("Bots' Comments").into_owned(),
+                            detail: t!("Shows or hides what bots wrote.").into_owned(),
+                            key: Some("b"),
+                        }
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(RunAction { name: "queue.bots" }), cx);
+                        }),
+                    ),
                 )
             })
             .children(comments.into_iter().enumerate().map(|(index, comment)| {
@@ -3317,10 +3399,16 @@ impl MainView {
                                                 .child(check.name.clone()),
                                         )
                                         .child(
-                                            div()
-                                                .flex_none()
-                                                .text_color(theme.muted_foreground)
-                                                .child(check.said.replace('_', " ")),
+                                            match check.state {
+                                                Checks::Failing => Tag::danger(),
+                                                Checks::Pending => Tag::warning(),
+                                                Checks::Passing => Tag::success(),
+                                                Checks::None => Tag::secondary(),
+                                            }
+                                            .outline()
+                                            .rounded_full()
+                                            .flex_none()
+                                            .child(check.said.replace('_', " ")),
                                         ),
                                 )
                                 .when_some(output, |text, output| {
@@ -3344,7 +3432,11 @@ impl MainView {
                                     .cursor_pointer()
                                     .hover(|link| link.underline())
                                     .on_click(move |_, _, cx| cx.open_url(&url))
-                                    .child(t!("Details").into_owned()),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(t!("Details").into_owned())
+                                    .child(Icon::new(IconName::ExternalLink).xsmall()),
                             )
                         })
                 }))
@@ -3375,15 +3467,15 @@ impl MainView {
                     .when(refreshing, |heading| heading.child(Spinner::new().small())),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{}#{} · {}",
-                        pull.repo,
-                        pull.number,
-                        short_head(&pull.head)
-                    )),
+                div().text_sm().text_color(theme.muted_foreground).child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .flex_wrap()
+                        .child(format!("{}#{} ·", pull.repo, pull.number))
+                        // A commit is code, so it's set as the branch names are.
+                        .child(shell::code_chip(short_head(&pull.head).to_string(), cx)),
+                ),
             )
             .child(body)
             .into_any_element()
@@ -3393,7 +3485,7 @@ impl MainView {
     fn preview_pane(&self, item: &Item, full: bool, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
-        let fact = |label: String, value: String| {
+        let fact_of = |label: String, value: AnyElement| {
             h_flex()
                 .gap_2()
                 .text_sm()
@@ -3406,6 +3498,7 @@ impl MainView {
                 )
                 .child(div().flex_1().min_w_0().child(value))
         };
+        let fact = |label: String, value: String| fact_of(label, value.into_any_element());
         let reviews = if pull.reviews.is_empty() {
             t!("none yet").into_owned()
         } else {
@@ -3482,7 +3575,11 @@ impl MainView {
                                     cx,
                                 );
                             })
-                            .child(format!("{}#{}", pull.repo, pull.number)),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(format!("{}#{}", pull.repo, pull.number))
+                            .child(Icon::new(IconName::ExternalLink).xsmall()),
                     )
                     // Free to shrink, so a long status wraps in a narrow column rather than running off its edge.
                     .child(div().min_w_0().child(format!(" · {}", item.status()))),
@@ -3506,20 +3603,27 @@ impl MainView {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(
-                        command_button("preview-changes", t!("Review Changes"), "queue.changes")
-                            .primary(),
-                    )
+                    .child(command_button(
+                        "preview-changes",
+                        t!("Review Changes"),
+                        "queue.changes",
+                    ))
                     .child(command_button(
                         "preview-agent",
                         t!("Ask the Agent"),
                         "agent.toggle",
                     ))
-                    .child(command_button(
-                        "preview-browser",
-                        t!("Open in Browser"),
-                        "queue.open",
-                    )),
+                    // The pull request's address above opens it in the browser, so it needs no button of its own.
+                    .when(pull.conflicts, |row| {
+                        row.child(
+                            command_button(
+                                "resolve-conflicts-pr",
+                                t!("Resolve Conflicts…"),
+                                "pull.resolve-conflicts",
+                            )
+                            .icon(IconName::GitMerge),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -3529,15 +3633,39 @@ impl MainView {
                         t!("Opened").into_owned(),
                         t!("%{age} ago", age = age(pull.opened)).into_owned(),
                     ))
-                    .child(fact(t!("Checks").into_owned(), checks.into_owned()))
+                    .child(fact_of(
+                        t!("Checks").into_owned(),
+                        // The shape as well as the word, as the queue's lane draws it.
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .when_some(
+                                match pull.checks {
+                                    Checks::Failing => Some((IconName::CircleX, theme.danger)),
+                                    Checks::Pending => Some((IconName::Clock, theme.warning)),
+                                    Checks::Passing => Some((IconName::CircleCheck, theme.success)),
+                                    Checks::None => None,
+                                },
+                                |row, (icon, color)| {
+                                    row.child(Icon::new(icon).xsmall().text_color(color))
+                                },
+                            )
+                            .child(checks.into_owned())
+                            .into_any_element(),
+                    ))
                     .child(fact(t!("Reviews").into_owned(), reviews))
                     .when(!asked.is_empty(), |facts| {
                         facts.child(fact(t!("Asked").into_owned(), asked.join(", ")))
                     })
                     .when(!item.marks.is_empty(), |facts| {
-                        let said: Vec<String> =
-                            item.marks.iter().map(|mark| mark_said(mark)).collect();
-                        facts.child(fact(t!("Marked").into_owned(), said.join(", ")))
+                        facts.child(fact_of(
+                            t!("Marked").into_owned(),
+                            h_flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .children(item.marks.iter().map(|mark| mark_chip(mark, theme)))
+                                .into_any_element(),
+                        ))
                     })
                     .when_some(item.stack.as_ref(), |facts, stack| {
                         let order: Vec<String> = stack
@@ -3890,7 +4018,7 @@ impl MainView {
             }
             None => (false, None, vec![], 0, None, 0, 0),
         };
-        let mut said: Vec<String> = self.said.iter().cloned().collect();
+        let mut said: Vec<String> = vec![];
         if let Some((pull, stopping)) = specialists::running(cx) {
             said.push(if stopping {
                 t!("Stopping the specialists…").into_owned()
@@ -3971,21 +4099,6 @@ fn status_badges(pull: &redpen_core::Pull, cx: &App) -> impl IntoElement + use<>
                 IconName::TriangleAlert,
                 t!("Merge conflicts").into_owned(),
             ))
-            .child(
-                gpui_kit::component::button::Button::new("resolve-conflicts-pr")
-                    .outline()
-                    .xsmall()
-                    .icon(IconName::GitMerge)
-                    .label(t!("Resolve Conflicts…").into_owned())
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(
-                            Box::new(RunAction {
-                                name: "pull.resolve-conflicts",
-                            }),
-                            cx,
-                        );
-                    }),
-            )
         })
         .when(pull.draft, |row| {
             row.child(badge(
@@ -4014,6 +4127,7 @@ fn status_badges(pull: &redpen_core::Pull, cx: &App) -> impl IntoElement + use<>
                         .ghost()
                         .xsmall()
                         .icon(IconName::Copy)
+                        .accessibility_label(t!("Copy the Branch Name").into_owned())
                         .tooltip(t!("Copy the Branch Name").into_owned())
                         .on_click(|_, window, cx| {
                             window.dispatch_action(
@@ -4056,11 +4170,15 @@ fn checks_said(checks: Checks) -> Option<String> {
 
 /// Your mark, drawn plainly so it doesn't pass for one of the Forge's labels.
 fn mark_chip(mark: &str, theme: &gpui_kit::component::Theme) -> impl IntoElement {
-    Tag::custom(theme.foreground, theme.foreground, theme.foreground)
-        .outline()
-        .rounded_full()
-        .flex_none()
-        .child(mark_said(mark))
+    Tag::custom(
+        theme.muted_foreground,
+        theme.muted_foreground,
+        theme.muted_foreground,
+    )
+    .outline()
+    .rounded_full()
+    .flex_none()
+    .child(mark_said(mark))
 }
 
 /// A label, drawn neutral with a dot of its colour, so a row of them doesn't outshout the title and what's new. The
@@ -4227,6 +4345,21 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Whatever moved the selection, the tabs follow it before anything's drawn.
         self.follow_tab(None, window, cx);
+        // What was said goes by in a Toast, not a line that stays in the footer.
+        if self.said != self.toasted {
+            if let Some(said) = self.said.clone() {
+                let error = self.said_error;
+                window.defer(cx, move |window, cx| {
+                    let toast = if error {
+                        typecase::Toast::error(said)
+                    } else {
+                        typecase::Toast::new(said)
+                    };
+                    toast.key("said").show(window, cx);
+                });
+            }
+            self.toasted = self.said.clone();
+        }
         // The Agent panel is drawn as the settings place it, floating or docked.
         let floating = self.agent_floats(cx);
         if let Some((panel, _)) = &self.agent {
@@ -4750,7 +4883,7 @@ impl Render for MainView {
                         .flex()
                         .justify_center()
                         .items_start()
-                        .pt(px(72.))
+                        .pt(rems(4.5))
                         .child(prompt),
                 )
             })
@@ -6350,6 +6483,448 @@ mod tests {
             "fn retry() -> u32 {\n    3\n}\n"
         );
         assert_eq!(redpen_core::conflicts::detect(&root).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui_kit::test]
+    fn a_multi_commit_rebase_steps_conflict_by_conflict_and_commit_by_commit(
+        cx: &mut TestAppContext,
+    ) {
+        let root = std::env::temp_dir().join(format!("redpen-rebase-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_EDITOR", "true")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(git(&["init", "--quiet", "--initial-branch=main"]));
+        std::fs::write(root.join("a.rs"), "const A: u32 = 1;\n").unwrap();
+        std::fs::write(root.join("b.rs"), "const B: u32 = 1;\n").unwrap();
+        assert!(git(&["add", "."]));
+        assert!(git(&["commit", "-qm", "base"]));
+
+        assert!(git(&["switch", "-qc", "work"]));
+        std::fs::write(root.join("a.rs"), "const A: u32 = 2;\n").unwrap();
+        assert!(git(&["commit", "-qam", "bump a"]));
+        std::fs::write(root.join("b.rs"), "const B: u32 = 2;\n").unwrap();
+        assert!(git(&["commit", "-qam", "bump b"]));
+
+        assert!(git(&["switch", "-q", "main"]));
+        std::fs::write(root.join("a.rs"), "const A: u32 = 3;\n").unwrap();
+        std::fs::write(root.join("b.rs"), "const B: u32 = 3;\n").unwrap();
+        assert!(git(&["commit", "-qam", "main updates"]));
+
+        assert!(git(&["switch", "-q", "work"]));
+        assert!(!git(&["rebase", "main"]));
+
+        let (view, cx) = showing_three(cx);
+        let checkout = redpen_core::local::Checkout::open(&root).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_local(checkout, window, cx));
+        });
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let ready = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_some())
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        // Focused view starts on commit 1 of 2 with the commit queue populated.
+        view.read_with(cx, |view, cx| {
+            let mode = view
+                .changes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .conflicts
+                .as_ref()
+                .unwrap();
+            assert!(!mode.file_view);
+            assert_eq!(mode.state.commits.len(), 2);
+            assert_eq!(mode.state.sides.current_title, "Onto main");
+            assert!(!mode.commit_ready_screen);
+        });
+
+        // Toggle Base (b), toggle Commit Context (o), then pick Incoming (2) -> auto-advances to Commit Ready.
+        run(&view, "conflicts.toggle-base", cx);
+        run(&view, "conflicts.toggle-commit-diff", cx);
+        run(&view, "conflicts.accept-incoming", cx);
+        view.read_with(cx, |view, cx| {
+            let mode = view
+                .changes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .conflicts
+                .as_ref()
+                .unwrap();
+            assert!(mode.show_base, "sticky base toggle enabled");
+            assert!(
+                mode.commit_ready_screen,
+                "auto-advances to Commit Ready after last conflict in commit 1"
+            );
+        });
+
+        // Apply Commit & Continue (⌘↩) directly without manual per-file staging -> advances to commit 2 of 2!
+        run(&view, "conflicts.continue", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let on_second = view.read_with(cx, |view, cx| {
+                view.changes.as_ref().is_some_and(|c| {
+                    c.read(cx)
+                        .conflicts
+                        .as_ref()
+                        .is_some_and(|m| m.state.file("b.rs").is_some())
+                })
+            });
+            if on_second {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        view.read_with(cx, |view, cx| {
+            let mode = view
+                .changes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .conflicts
+                .as_ref()
+                .unwrap();
+            assert!(mode.show_base, "sticky base toggle persists across commits");
+            assert!(!mode.commit_ready_screen);
+            assert!(mode.state.file("b.rs").is_some());
+        });
+
+        // Resolve commit 2 by keeping both and apply -> rebase completes cleanly.
+        run(&view, "conflicts.accept-both", cx);
+        run(&view, "conflicts.continue", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let done = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_none())
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(redpen_core::conflicts::detect(&root).unwrap(), None);
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.rs")).unwrap(),
+            "const A: u32 = 2;\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.rs")).unwrap(),
+            "const B: u32 = 3;\nconst B: u32 = 2;\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui_kit::test]
+    fn agent_plan_lists_all_proposals_and_applies_them_at_once(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!("redpen-plan-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_EDITOR", "true")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(git(&["init", "--quiet", "--initial-branch=main"]));
+        std::fs::write(root.join("a.rs"), "const A: u32 = 1;\n").unwrap();
+        std::fs::write(root.join("b.rs"), "const B: u32 = 1;\n").unwrap();
+        assert!(git(&["add", "."]));
+        assert!(git(&["commit", "-qm", "base"]));
+
+        assert!(git(&["switch", "-qc", "feat"]));
+        std::fs::write(root.join("a.rs"), "const A: u32 = 2;\n").unwrap();
+        std::fs::write(root.join("b.rs"), "const B: u32 = 2;\n").unwrap();
+        assert!(git(&["commit", "-qam", "feat"]));
+
+        assert!(git(&["switch", "-q", "main"]));
+        std::fs::write(root.join("a.rs"), "const A: u32 = 3;\n").unwrap();
+        std::fs::write(root.join("b.rs"), "const B: u32 = 3;\n").unwrap();
+        assert!(git(&["commit", "-qam", "main"]));
+
+        assert!(!git(&["merge", "feat"]));
+
+        let (view, cx) = showing_three(cx);
+        let checkout = redpen_core::local::Checkout::open(&root).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_local(checkout, window, cx));
+        });
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let ready = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_some())
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+
+        // Seed two Agent proposals matching both hunks and open the Agent Plan view.
+        cx.update(|_, cx| {
+            let changes = view.read(cx).changes.clone().unwrap();
+            changes.update(cx, |changes, cx| {
+                let subject = changes.conflict_subject_key();
+                let mode = changes.conflicts.as_mut().unwrap();
+                let ha = mode.state.file("a.rs").unwrap().hunks[0]
+                    .fingerprint
+                    .clone();
+                let hb = mode.state.file("b.rs").unwrap().hunks[0]
+                    .fingerprint
+                    .clone();
+                mode.proposals = vec![
+                    redpen_core::conflicts::ConflictProposal {
+                        id: 1,
+                        subject: subject.clone(),
+                        path: "a.rs".into(),
+                        hunk_index: 0,
+                        hunk_hash: ha,
+                        choice: redpen_core::conflicts::ProposalChoice::Custom,
+                        code: Some("const A: u32 = 23;\n".into()),
+                        rationale: "Combine main and feat values.".into(),
+                        by: "Claude Code".into(),
+                        at: jiff::Timestamp::UNIX_EPOCH,
+                        dismissed: false,
+                    },
+                    redpen_core::conflicts::ConflictProposal {
+                        id: 2,
+                        subject,
+                        path: "b.rs".into(),
+                        hunk_index: 0,
+                        hunk_hash: hb,
+                        choice: redpen_core::conflicts::ProposalChoice::Incoming,
+                        code: None,
+                        rationale: "Keep feat's B.".into(),
+                        by: "Claude Code".into(),
+                        at: jiff::Timestamp::UNIX_EPOCH,
+                        dismissed: false,
+                    },
+                ];
+                cx.notify();
+            });
+        });
+
+        run(&view, "conflicts.plan", cx);
+        view.read_with(cx, |view, cx| {
+            let mode = view
+                .changes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .conflicts
+                .as_ref()
+                .unwrap();
+            assert!(mode.plan_screen);
+            assert_eq!(mode.active_proposals().len(), 2);
+        });
+
+        // Apply all proposals in one shot -> moves straight to Commit Ready.
+        run(&view, "conflicts.apply-all-proposals", cx);
+        view.read_with(cx, |view, cx| {
+            let mode = view
+                .changes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .conflicts
+                .as_ref()
+                .unwrap();
+            assert!(!mode.plan_screen);
+            assert!(mode.commit_ready_screen);
+        });
+
+        // Finish Merge (⌘↩) applies both files and finishes cleanly.
+        run(&view, "conflicts.continue", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let done = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_none())
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.rs")).unwrap(),
+            "const A: u32 = 23;\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b.rs")).unwrap(),
+            "const B: u32 = 2;\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui_kit::test]
+    fn finishing_a_pr_merge_shows_ready_to_push_and_pushes_to_origin(cx: &mut TestAppContext) {
+        let root =
+            std::env::temp_dir().join(format!("redpen-ready-to-push-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bare = root.join("origin.git");
+        let clone = root.join("clone");
+        let wt_parent = root.join("worktrees");
+        std::fs::create_dir_all(&bare).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&bare, &["init", "--bare", "-b", "main"]);
+        git(
+            &root,
+            &["clone", bare.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+        git(&clone, &["checkout", "-B", "main"]);
+        std::fs::write(clone.join("app.rs"), "fn v() -> u32 { 1 }\n").unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "-m", "init"]);
+        git(&clone, &["push", "-u", "origin", "main"]);
+
+        git(&clone, &["checkout", "-b", "feat/push-me"]);
+        std::fs::write(clone.join("app.rs"), "fn v() -> u32 { 2 }\n").unwrap();
+        git(&clone, &["commit", "-am", "feat change"]);
+        git(&clone, &["push", "-u", "origin", "feat/push-me"]);
+
+        git(&clone, &["checkout", "main"]);
+        std::fs::write(clone.join("app.rs"), "fn v() -> u32 { 3 }\n").unwrap();
+        git(&clone, &["commit", "-am", "main change"]);
+        git(&clone, &["push", "origin", "main"]);
+
+        let outcome = redpen_core::conflicts::start_pr_resolution(
+            &clone,
+            &wt_parent,
+            "owner/repo",
+            42,
+            "feat/push-me",
+            "main",
+            redpen_core::conflicts::ResolveStrategy::Merge,
+            None,
+        )
+        .unwrap();
+        let redpen_core::conflicts::StartOutcome::Conflicted { session, state } = outcome else {
+            panic!("expected conflict");
+        };
+        let worktree = session.worktree.clone();
+
+        let (view, cx) = showing_three(cx);
+        run(&view, "queue.down", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.show_changes(true, window, cx);
+                let changes = view.changes.as_ref().unwrap().clone();
+                changes.update(cx, |changes, cx| {
+                    changes.enter_conflict_mode(*state, Some(session), cx);
+                });
+            });
+        });
+        cx.run_until_parked();
+
+        // Pick Incoming -> Commit Ready -> Finish Merge -> Ready to Push screen.
+        run(&view, "conflicts.accept-incoming", cx);
+        run(&view, "conflicts.continue", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let ready = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .and_then(|c| c.read(cx).conflicts.as_ref())
+                    .is_some_and(|m| m.ready_to_push.is_some())
+            });
+            if ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        view.read_with(cx, |view, cx| {
+            let mode = view
+                .changes
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .conflicts
+                .as_ref()
+                .expect("still on Ready to Push screen");
+            let ready = mode.ready_to_push.as_ref().expect("ready_to_push set");
+            assert_eq!(ready.session.branch, "feat/push-me");
+            assert!(!ready.clean);
+        });
+
+        // ⌘↩ (conflicts.continue) on Ready to Push pushes to origin and cleans up the worktree.
+        run(&view, "conflicts.continue", cx);
+        for _ in 0..40 {
+            cx.run_until_parked();
+            let exited = view.read_with(cx, |view, cx| {
+                view.changes
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).conflicts.is_none())
+            });
+            if exited {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            !worktree.exists(),
+            "managed worktree is cleaned up after push"
+        );
+        let remote_file = std::process::Command::new("git")
+            .args(["show", "refs/heads/feat/push-me:app.rs"])
+            .current_dir(&bare)
+            .output()
+            .unwrap();
+        assert!(remote_file.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&remote_file.stdout),
+            "fn v() -> u32 { 3 }\n"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

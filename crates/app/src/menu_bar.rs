@@ -30,9 +30,17 @@ fn icon() -> anyhow::Result<Icon> {
     Ok(Icon::from_rgba(image.into_raw(), width, height)?)
 }
 
-/// Runs a Command in the front window, or with none open, opens one first.
+/// Runs a Command from the menu bar extra without opening a window when the Command doesn't need one.
 fn run(name: &str, cx: &mut App) {
+    if name == "app.quit" || name == "queue.refresh" {
+        commands::run_without_window(name, cx);
+        return;
+    }
     cx.activate(true);
+    if name == "app.settings" {
+        commands::run_without_window(name, cx);
+        return;
+    }
     let front = cx.active_window().or_else(|| cx.windows().first().copied());
     let front = front.or_else(|| view::open(false, cx));
     if let Some(front) = front {

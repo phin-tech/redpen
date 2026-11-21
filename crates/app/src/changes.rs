@@ -334,6 +334,10 @@ pub struct ChangesView {
     current: Option<ElementId>,
     /// What happened to the last thing done that takes a while, such as posting a review.
     said: Option<String>,
+    /// Whether `said` is a failure, so its Toast shows as an error.
+    said_error: bool,
+    /// What of `said` has gone by in a Toast, so a message is shown once and still there for tests to read.
+    toasted: Option<String>,
     /// Posting a review, which isn't done twice at once.
     posting: bool,
     /// Whether the Agent panel is beside the changes, which the main view says, for the Agent button's state.
@@ -456,9 +460,11 @@ impl ChangesView {
             drag_from: None,
             revealing: None,
             current: None,
+            said_error: false,
+            toasted: None,
             said: since.as_ref().map(|base| {
                 t!(
-                    "New commits since you last looked, at %{commit}. Shift-S shows only what they change.",
+                    "New commits since you last looked, at %{commit}. ⇧S shows only what they change.",
                     commit = redpen_forges::short(base)
                 )
                 .into_owned()
@@ -526,8 +532,17 @@ impl ChangesView {
     }
 
     pub(crate) fn showing_conflicts_ready(&mut self, cx: &mut Context<Self>) {
+        // Cancel any in-flight PR diff widening so it cannot overwrite DiffState's conflict files.
+        self.widening = None;
         self.showing = Showing::Files(vec![]);
         cx.notify();
+    }
+
+    /// Restores the pull request's normal diff in `DiffState` after leaving Resolve Conflicts mode.
+    pub(crate) fn restore_pull_diff(&mut self, cx: &mut Context<Self>) {
+        if self.subject.pull().is_some() && self.diff.is_some() {
+            self.display(false, cx);
+        }
     }
 
     /// Shows the kind `layer`, or hides it to see the others. Hidden, it's out of the way of the notes keys too.
@@ -880,7 +895,8 @@ impl ChangesView {
         Button::new("show")
             .small()
             .dropdown_caret(true)
-            .when(hidden > 0, |button| button.primary())
+            .selected(hidden > 0)
+            .toggled(hidden > 0)
             .label(if hidden == 0 {
                 t!("On the Diff").into_owned()
             } else {
@@ -1295,6 +1311,8 @@ impl ChangesView {
         Some(Hinted {
             button: Button::new("tour")
                 .small()
+                .selected(self.tour_shown())
+                .toggled(self.tour_shown())
                 .label(t!("Tour").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.tour_button(cx))),
             id: ElementId::from("tour-hint"),
@@ -1916,7 +1934,10 @@ impl ChangesView {
     /// Shows `patch`, once it's arrived. A diff the kit can't read says why rather than showing nothing.
     pub fn fill(&mut self, patch: Option<&Patch>, cx: &mut Context<Self>) {
         // Local Changes are read from the clone, not handed over by the queue.
-        if !matches!(self.showing, Showing::Loading) || self.subject.pull().is_none() {
+        if self.conflicts.is_some()
+            || !matches!(self.showing, Showing::Loading)
+            || self.subject.pull().is_none()
+        {
             return;
         }
         match patch {
@@ -1949,6 +1970,9 @@ impl ChangesView {
     /// alone if they're hidden. `in_place` keeps the line at the top where it is, for the same diff shown another way.
     /// False if it couldn't be read.
     fn display(&mut self, in_place: bool, cx: &mut Context<Self>) -> bool {
+        if self.conflicts.is_some() {
+            return false;
+        }
         let Some(diff) = self.diff.clone() else {
             return false;
         };
@@ -2011,7 +2035,7 @@ impl ChangesView {
     /// Changes' from their clone, a pull request's from a clone of yours with its head commit. Nothing is fetched, so
     /// without such a clone the diff stays as the Forge gave it.
     fn widen(&mut self, cx: &mut Context<Self>) {
-        if self.wide.is_some() || self.widening.is_some() {
+        if self.conflicts.is_some() || self.wide.is_some() || self.widening.is_some() {
             return;
         }
         let Some(diff) = self.diff.clone() else {
@@ -2063,8 +2087,8 @@ impl ChangesView {
         self.widening = Some(cx.spawn(async move |this, cx| {
             let wide = wide.await;
             let _ = this.update(cx, |this, cx| {
-                // Another diff came while it was read, which is widened in its turn.
-                if this.diff.as_ref() != Some(&diff) {
+                // Another diff came while it was read, or Resolve Conflicts took over DiffState.
+                if this.conflicts.is_some() || this.diff.as_ref() != Some(&diff) {
                     return;
                 }
                 if wide.as_str() != &*diff {
@@ -2265,14 +2289,17 @@ impl ChangesView {
                         this.only_since = true;
                         this.said = Some(
                             t!(
-                                "Only what's new since %{commit}. Shift-S shows everything.",
+                                "Only what's new since %{commit}. ⇧S shows everything.",
                                 commit = redpen_forges::short(&base)
                             )
                             .into_owned(),
                         );
                         this.show(text.into(), cx);
                     }
-                    Err(error) => this.said = Some(format!("{error:#}")),
+                    Err(error) => {
+                        this.said = Some(format!("{error:#}"));
+                        this.said_error = true;
+                    }
                 }
                 cx.notify();
             });
@@ -2307,7 +2334,7 @@ impl ChangesView {
         if let Some(root) = self
             .conflicts
             .as_ref()
-            .filter(|_| self.subject.pull().is_some())
+            .filter(|mode| self.subject.pull().is_some() && mode.ready_to_push.is_none())
             .map(|mode| mode.state.root.clone())
         {
             if self.rereading.is_some() {
@@ -2789,7 +2816,10 @@ impl ChangesView {
                         this.read_notes(true, cx);
                     }
                     // The draft stays, to post again once whatever's wrong is put right.
-                    Err(error) => this.said = Some(format!("{error:#}")),
+                    Err(error) => {
+                        this.said = Some(format!("{error:#}"));
+                        this.said_error = true;
+                    }
                 }
                 cx.notify();
             });
@@ -2845,7 +2875,10 @@ impl ChangesView {
                         );
                         this.read_notes(true, cx);
                     }
-                    Err(error) => this.said = Some(format!("{error:#}")),
+                    Err(error) => {
+                        this.said = Some(format!("{error:#}"));
+                        this.said_error = true;
+                    }
                 }
                 cx.notify();
             });
@@ -3012,7 +3045,10 @@ impl ChangesView {
                         this.read_notes(true, cx);
                     }
                     // The review stays open, to post again once whatever's wrong is put right.
-                    Err(error) => this.said = Some(format!("{error:#}")),
+                    Err(error) => {
+                        this.said = Some(format!("{error:#}"));
+                        this.said_error = true;
+                    }
                 }
                 cx.notify();
             });
@@ -3128,7 +3164,6 @@ impl ChangesView {
             let fill = color;
             div()
                 .id(("verdict", choice as usize))
-                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(composing) = &mut this.composing {
                         composing.verdict = choice;
@@ -3150,7 +3185,6 @@ impl ChangesView {
             let fill = ink(choice, theme);
             div()
                 .id(("ink", choice as usize))
-                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(composing) = &mut this.composing {
                         composing.ink = choice;
@@ -3175,17 +3209,18 @@ impl ChangesView {
                 .border_t_1()
                 .border_color(theme.border)
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
+                    div()
                         .text_sm()
-                        .child(div().text_color(theme.muted_foreground).child(on))
-                        .child(div().flex_1())
-                        .when_else(
-                            reviewing,
-                            |row| row.children(verdicts),
-                            |row| row.children(chips),
-                        ),
+                        .text_color(theme.muted_foreground)
+                        .child(on),
+                )
+                // Its own row, which never splits, so a long sentence above can't push one choice onto a line alone.
+                .child(
+                    h_flex().gap_2().flex_none().text_sm().when_else(
+                        reviewing,
+                        |row| row.children(verdicts),
+                        |row| row.children(chips),
+                    ),
                 )
                 .child(Textarea::new(&composing.input))
                 .child(
@@ -3200,14 +3235,24 @@ impl ChangesView {
                                 .text_color(theme.muted_foreground)
                                 .child(
                                     if reviewing && !forge {
-                                        t!("Return or ⌘Return sends it to the agent, which gets it from `redpen poll .` in the clone. ⌥I changes the verdict, Escape puts it away.")
+                                        t!("↩ or ⌘↩ sends it to the agent, which gets it from `redpen poll .` in the clone. ⌥I changes the verdict, ⎋ puts it away.")
                                     } else if reviewing {
-                                        t!("Return or ⌘Return posts it on the forge as you, for everyone on the pull request to read. ⌥I changes the verdict, Escape puts it away.")
+                                        t!("↩ or ⌘↩ posts it on the forge as you, for everyone on the pull request to read. ⌥I changes the verdict, ⎋ puts it away.")
                                     } else {
-                                        t!("Return keeps it, ⇧Return starts a new line, ⌥I changes the ink, Escape puts it away. Only you and your agent see it.")
+                                        t!("↩ keeps it, ⇧↩ starts a new line, ⌥I changes the ink, ⎋ puts it away. Only you and your agent see it.")
                                     }
                                     .into_owned(),
                                 ),
+                        )
+                        .child(
+                            Button::new("cancel-compose")
+                                .flex_none()
+                                .ghost()
+                                .small()
+                                .label(t!("Cancel").into_owned())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_note(window, cx)
+                                })),
                         )
                         .when(reviewing && !forge, |footer| {
                             footer.child(
@@ -3216,6 +3261,18 @@ impl ChangesView {
                                     .small()
                                     .label(t!("Copy as Prompt").into_owned())
                                     .on_click(cx.listener(|this, _, _, cx| this.copy_round(cx))),
+                            )
+                        })
+                        .when(!reviewing, |footer| {
+                            footer.child(
+                                Button::new("save-note")
+                                    .flex_none()
+                                    .primary()
+                                    .small()
+                                    .label(t!("Save Note").into_owned())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.keep(window, cx)
+                                    })),
                             )
                         })
                         .when(reviewing, |footer| {
@@ -3303,7 +3360,7 @@ fn margin_note(color: Hsla, current: bool, card: bool, cx: &App) -> Div {
                 current,
                 wavy,
             )
-            .ml(px(-16.)),
+            .ml(rems(-1.)),
         )
 }
 
@@ -3554,8 +3611,12 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
                                 .into_owned(),
                             None,
                         )
-                        .on_click(move |_, window, cx| {
-                            input.read(cx).focus_handle(cx).focus(window, cx);
+                        .disabled(input.read(cx).value().trim().is_empty())
+                        .on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| this.ask_on_stop(window, cx));
+                            }
                         }),
                     )
                 })
@@ -3585,29 +3646,32 @@ fn pinned_stop(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Any
         .rounded_xl()
         .border_2()
         .border_color(theme.primary)
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .shadow_lg()
+        // In the flow of the diff, so recessed; the popover surface and its shadow are for cards that float.
+        .bg(theme.muted)
+        .text_color(theme.foreground)
         .into_any_element()
 }
 
 /// A button that shows a small panel when it's hovered: its title, a sentence on what it does, and its key.
 #[derive(IntoElement)]
-struct Hinted {
-    button: Button,
-    id: ElementId,
-    title: String,
-    detail: String,
-    key: Option<&'static str>,
+pub(crate) struct Hinted {
+    pub button: Button,
+    pub id: ElementId,
+    pub title: String,
+    pub detail: String,
+    pub key: Option<&'static str>,
 }
 
 impl Hinted {
-    fn disabled(mut self, disabled: bool) -> Self {
+    pub fn disabled(mut self, disabled: bool) -> Self {
         self.button = self.button.disabled(disabled);
         self
     }
 
-    fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.button = self.button.on_click(handler);
         self
     }
@@ -3647,7 +3711,7 @@ impl RenderOnce for Hinted {
 }
 
 /// The rule above a note: the squiggle, or a straight line as thick as the squiggle's stroke.
-fn rule(color: Hsla, heavy: bool, wavy: bool) -> Div {
+pub fn rule(color: Hsla, heavy: bool, wavy: bool) -> Div {
     if wavy {
         squiggle(color, heavy)
     } else {
@@ -3746,7 +3810,7 @@ fn thread(
                     div()
                         .font_semibold()
                         .text_color(color)
-                        .child(t!(root.ink.label()).to_uppercase()),
+                        .child(t!(root.ink.label()).into_owned()),
                 )
                 .child(
                     div()
@@ -3854,9 +3918,9 @@ fn thread(
                                 } else if promoted {
                                     t!("Takes it out of the next round.")
                                 } else if forge {
-                                    t!("Puts it in your review, which ⌘Return posts on the forge.")
+                                    t!("Puts it in your review, which ⌘↩ posts on the forge.")
                                 } else {
-                                    t!("Puts it in the next round, which ⌘Return sends to the agent.")
+                                    t!("Puts it in the next round, which ⌘↩ sends to the agent.")
                                 }
                                 .into_owned(),
                                 Some("p"),
@@ -3944,8 +4008,19 @@ fn thread(
                     (t!("Deletes this note and its replies for good.").into_owned(), None),
                 )
                 .on_click(
-                    move |_, _, cx| {
-                        let _ = delete.update(cx, |this, cx| this.delete(id, cx));
+                    move |_, window, cx| {
+                        let delete = delete.clone();
+                        crate::confirm::confirm(
+                            t!("Delete this note?").into_owned(),
+                            t!("It and its replies are deleted for good.").into_owned(),
+                            t!("Delete").into_owned(),
+                            true,
+                            window,
+                            cx,
+                            move |_, cx| {
+                                let _ = delete.update(cx, |this, cx| this.delete(id, cx));
+                            },
+                        );
                     },
                 )),
         )
@@ -3998,7 +4073,7 @@ fn house_thread(note: &HouseNote, current: bool, card: bool, cx: &App) -> AnyEle
                     div()
                         .font_semibold()
                         .text_color(color)
-                        .child(t!("House note").to_uppercase()),
+                        .child(t!("House note").into_owned()),
                 )
                 .when(!note.by.is_empty(), |head| {
                     head.child(
@@ -4105,7 +4180,7 @@ fn forge_thread(
                                 div()
                                     .font_semibold()
                                     .text_color(color)
-                                    .child(t!("Review comment").to_uppercase()),
+                                    .child(t!("Review comment").into_owned()),
                             )
                         })
                         .child(div().text_color(color).child(comment.author.clone()))
@@ -4207,6 +4282,22 @@ impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rem = window.rem_size();
         self.ensure_tour_input(window, cx);
+        // What was said goes by in a Toast, not a line that stays in the heading.
+        if self.said != self.toasted {
+            if let Some(said) = self.said.clone() {
+                let error = self.said_error;
+                window.defer(cx, move |window, cx| {
+                    let toast = if error {
+                        typecase::Toast::error(said)
+                    } else {
+                        typecase::Toast::new(said)
+                    };
+                    toast.key("changes-said").show(window, cx);
+                });
+            }
+            self.toasted = self.said.clone();
+            self.said_error = false;
+        }
         let (annotations, decorations, shown, elsewhere) = self.marks(cx);
         let shown = Rc::new(shown);
         let current = self.current.clone();
@@ -4281,7 +4372,8 @@ impl Render for ChangesView {
                 button: Button::new("close-changes")
                     .small()
                     .ghost()
-                    .icon(gpui_kit::component::IconName::Close),
+                    .icon(gpui_kit::component::IconName::Close)
+                    .accessibility_label(t!("Close").into_owned()),
                 id: ElementId::from("close-changes-hint"),
                 title: t!("Close").into_owned(),
                 detail: t!("Closes the local changes.").into_owned(),
@@ -4290,43 +4382,83 @@ impl Render for ChangesView {
             .on_click(run("queue.changes"))
         });
         if self.conflicts.is_some() {
-            let files_hidden = crate::restore::files_hidden(cx);
-            let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
-            let heading = self.render_conflict_heading(agent_button, close_button, cx);
-            let sidebar = self.render_conflict_files(cx);
-            let banner = self.render_conflict_banner(cx);
-            let hunk_body = self.conflict_hunk_body_renderer(cx);
-            let focused_conflict = self
+            let ready_to_push = self
                 .conflicts
                 .as_ref()
-                .and_then(|mode| mode.focused_hunk.clone())
-                .map(|(path, ix)| (SharedString::from(path), ix));
-            let edit_view = view.clone();
-            let ask_view = view.clone();
+                .is_some_and(|mode| mode.ready_to_push.is_some());
+            let files_hidden = ready_to_push || crate::restore::files_hidden(cx);
+            let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
+            let file_view =
+                !ready_to_push && self.conflicts.as_ref().is_some_and(|mode| mode.file_view);
+            let heading = self.render_conflict_heading(agent_button, close_button, cx);
+            let sidebar = (!files_hidden).then(|| self.render_conflict_files(cx));
             let theme = cx.theme();
-            let diff_view = Diff::new(&self.state)
-                .soft_wrap(true)
-                .focused_conflict(focused_conflict)
-                .on_edit_conflict(move |path, ix, window, cx| {
-                    let _ = edit_view.update(cx, |this, cx| {
-                        this.conflict_start_edit(Some((path.to_string(), ix)), None, window, cx)
-                    });
-                })
-                .on_ask_conflict(move |path, ix, window, cx| {
-                    let _ = ask_view.update(cx, |this, cx| {
-                        if let Some(prompt) =
-                            this.conflict_ask_hunk_prompt(Some((path.to_string(), ix)))
-                        {
-                            cx.emit(Replied {
-                                pull: this.conflict_topic(),
-                                message: prompt,
-                            });
-                            let _ = window;
-                        }
-                    });
-                })
-                .render_conflict_body(hunk_body)
-                .size_full();
+            let main_surface = if file_view {
+                let banner = self.render_conflict_banner(cx);
+                let hunk_body = self.conflict_hunk_body_renderer(cx);
+                let focused_conflict = self
+                    .conflicts
+                    .as_ref()
+                    .and_then(|mode| mode.focused_hunk.clone())
+                    .map(|(path, ix)| (SharedString::from(path), ix));
+                let edit_view = view.clone();
+                let ask_view = view.clone();
+                let diff_view = Diff::new(&self.state)
+                    .soft_wrap(true)
+                    .focused_conflict(focused_conflict)
+                    .on_edit_conflict(move |path, ix, window, cx| {
+                        let _ = edit_view.update(cx, |this, cx| {
+                            this.conflict_start_edit(Some((path.to_string(), ix)), None, window, cx)
+                        });
+                    })
+                    .on_ask_conflict(move |path, ix, window, cx| {
+                        let _ = ask_view.update(cx, |this, cx| {
+                            if let Some(prompt) =
+                                this.conflict_ask_hunk_prompt(Some((path.to_string(), ix)))
+                            {
+                                cx.emit(Replied {
+                                    pull: this.conflict_topic(),
+                                    message: prompt,
+                                });
+                                let _ = window;
+                            }
+                        });
+                    })
+                    .render_conflict_body(hunk_body)
+                    .size_full();
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(banner)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(diff_view)
+                            .children(
+                                self.floating_agent
+                                    .clone()
+                                    .map(|agent| typecase::shell::floating().child(agent)),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .relative()
+                    .track_focus(&self.state.focus_handle(cx))
+                    .child(self.render_conflict_focused(window, cx))
+                    .children(
+                        self.floating_agent
+                            .clone()
+                            .map(|agent| typecase::shell::floating().child(agent)),
+                    )
+                    .into_any_element()
+            };
             let body = h_flex()
                 .flex_1()
                 .min_h_0()
@@ -4341,7 +4473,7 @@ impl Render for ChangesView {
                         cx.notify();
                     }),
                 )
-                .when(!files_hidden, |row| {
+                .when_some(sidebar, |row, sidebar| {
                     row.child(
                         div()
                             .relative()
@@ -4367,20 +4499,7 @@ impl Render for ChangesView {
                             ),
                     )
                 })
-                .child(
-                    v_flex().flex_1().min_w_0().h_full().children(banner).child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            .child(diff_view)
-                            .children(
-                                self.floating_agent
-                                    .clone()
-                                    .map(|agent| typecase::shell::floating().child(agent)),
-                            ),
-                    ),
-                );
+                .child(main_surface);
             return v_flex()
                 .id("changes")
                 .key_context("Changes Conflicts")
@@ -4414,6 +4533,7 @@ impl Render for ChangesView {
                     .ghost()
                     .xsmall()
                     .icon(icon)
+                    .accessibility_label(tip.clone())
                     .tooltip(tip)
             };
             h_flex()
@@ -4452,52 +4572,56 @@ impl Render for ChangesView {
                             copying.update(cx, |this, cx| this.copy_path(Some(copied.clone()), cx));
                     }),
                 )
-                .child(
-                    control(
-                        "split",
-                        if split {
+        };
+        // Whole-diff choices, so they sit once in the heading and not in every file's.
+        let split_label = if split {
+            t!("Show in One Column")
+        } else {
+            t!("Show Side by Side")
+        }
+        .into_owned();
+        let whitespace_label = if whitespace_hidden {
+            t!("Show Whitespace Changes")
+        } else {
+            t!("Hide Whitespace Changes")
+        }
+        .into_owned();
+        let view_toggles = h_flex()
+            .gap_0p5()
+            .child(
+                Hinted {
+                    button: Button::new("split")
+                        .ghost()
+                        .small()
+                        .icon(if split {
                             IconName::Rows2
                         } else {
                             IconName::Columns2
-                        },
-                        if split {
-                            t!("Show in One Column")
-                        } else {
-                            t!("Show Side by Side")
-                        }
+                        })
+                        .accessibility_label(split_label.clone()),
+                    id: ElementId::from("split-hint"),
+                    title: split_label,
+                    detail: t!("Switches between one column and side by side.").into_owned(),
+                    key: Some("v"),
+                }
+                .on_click(run("changes.split")),
+            )
+            .child(
+                Hinted {
+                    button: Button::new("whitespace")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Space)
+                        .accessibility_label(whitespace_label.clone())
+                        .selected(whitespace_hidden),
+                    id: ElementId::from("whitespace-hint"),
+                    title: whitespace_label,
+                    detail: t!("Shows or hides lines that only change spaces or tabs.")
                         .into_owned(),
-                    )
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(
-                            Box::new(crate::shortcuts::RunAction {
-                                name: "changes.split",
-                            }),
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    control(
-                        "whitespace",
-                        IconName::Space,
-                        if whitespace_hidden {
-                            t!("Show Whitespace Changes")
-                        } else {
-                            t!("Hide Whitespace Changes")
-                        }
-                        .into_owned(),
-                    )
-                    .selected(whitespace_hidden)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(
-                            Box::new(crate::shortcuts::RunAction {
-                                name: "changes.whitespace",
-                            }),
-                            cx,
-                        );
-                    }),
-                )
-        };
+                    key: Some("w"),
+                }
+                .on_click(run("changes.whitespace")),
+            );
         let files_hidden = crate::restore::files_hidden(cx);
         let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
         let theme = cx.theme();
@@ -4522,6 +4646,7 @@ impl Render for ChangesView {
                     )
                     .children(ask_menu)
                     .child(show_menu)
+                    .child(view_toggles)
                     .children(tour_button)
                     .when(
                         self.subject.pull().is_some_and(|pull| pull.conflicts),
@@ -4540,8 +4665,12 @@ impl Render for ChangesView {
                         div().tour_target("review").child(
                             Button::new("review")
                                 .small()
-                                // What finishes the job, so the one filled button in the heading.
-                                .primary()
+                                // Filled only while there's no composer: with one open, Post Review is the commit.
+                                .when_else(
+                                    self.composing.is_some(),
+                                    |button| button.outline(),
+                                    |button| button.primary(),
+                                )
                                 .label(match (forge, self.promoted().len()) {
                                     (true, 0) => t!("Review…").into_owned(),
                                     (true, count) => {
@@ -4560,9 +4689,6 @@ impl Render for ChangesView {
                     .child(agent_button)
                     .children(close_button),
             )
-            .when_some(self.said.clone(), |heading, said| {
-                heading.child(div().text_sm().text_color(theme.primary).child(said))
-            })
             .when(elsewhere > 0, |heading| {
                 heading.child(
                     div().text_sm().text_color(theme.muted_foreground).child(
@@ -4586,8 +4712,10 @@ impl Render for ChangesView {
             Showing::Failed(why) => div()
                 .flex_1()
                 .p_4()
-                .text_color(theme.danger)
-                .child(why.clone())
+                .child(
+                    gpui_kit::component::alert::Alert::error("changes-failed", why.clone())
+                        .title(t!("The changes couldn't be shown").into_owned()),
+                )
                 .into_any_element(),
             Showing::Files(files) if files.is_empty() => div()
                 .flex_1()
@@ -4622,12 +4750,14 @@ impl Render for ChangesView {
                     let path = file.path.to_string();
                     h_flex()
                         .id(("changed-file", index))
+                        // Inset and rounded, as the queue's and the sidebar's rows are.
+                        .mx_1()
+                        .rounded_md()
                         .pr_2()
                         .when_else(indented, |row| row.pl_6(), |row| row.pl_3())
                         .py_1()
                         .gap_2()
                         .text_sm()
-                        .cursor_pointer()
                         .when(index == self.file, |row| row.bg(theme.list_active))
                         .hover(|row| row.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_file(index, cx)))
@@ -4671,31 +4801,26 @@ impl Render for ChangesView {
                                 }),
                         )
                         .child(
-                            div()
-                                .id(("viewed-box", index))
+                            Button::new(("viewed-box", index))
                                 .flex_none()
-                                .cursor_pointer()
+                                .ghost()
+                                .xsmall()
+                                .icon(if viewed {
+                                    IconName::SquareCheck
+                                } else {
+                                    IconName::Square
+                                })
                                 .text_color(if viewed {
                                     theme.success
                                 } else {
                                     theme.muted_foreground
                                 })
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(t!("Mark the File Viewed or Not").into_owned())
-                                        .build(window, cx)
-                                })
+                                .accessibility_label(t!("Mark the File Viewed or Not").into_owned())
+                                .tooltip(t!("Mark the File Viewed or Not").into_owned())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_viewed(Some(path.clone()), cx);
-                                }))
-                                .child(
-                                    Icon::new(if viewed {
-                                        IconName::SquareCheck
-                                    } else {
-                                        IconName::Square
-                                    })
-                                    .small(),
-                                ),
+                                })),
                         )
                 };
                 let list = v_flex()
@@ -4767,7 +4892,6 @@ impl Render for ChangesView {
                                 .gap_1()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .cursor_pointer()
                                 .hover(|row| row.text_color(theme.foreground))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_folder(named.clone(), cx)
@@ -4876,15 +5000,16 @@ impl Render for ChangesView {
                                                 let id = marker.id().clone();
                                                 // The tour's stop is a numbered badge; a note or comment, a dot in its ink.
                                                 let Some(mark) = marked.get(&id) else {
+                                                    // Smaller than the gutter's cell, so it clears the + or - beside it.
                                                     return div()
-                                                        .size_4()
+                                                        .size(rems(0.875))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
                                                         .rounded_full()
                                                         .bg(theme.primary)
                                                         .text_color(theme.primary_foreground)
-                                                        .text_xs()
+                                                        .text_size(rems(0.625))
                                                         .font_semibold()
                                                         .child(badge.clone())
                                                         .into_any_element();
@@ -4901,7 +5026,6 @@ impl Render for ChangesView {
                                                     .size_3()
                                                     .rounded_full()
                                                     .bg(color)
-                                                    .cursor_pointer()
                                                     .opacity(if open { 1.0 } else { 0.6 })
                                                     .when(open, |dot| {
                                                         dot.border_2()

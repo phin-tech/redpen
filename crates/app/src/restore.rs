@@ -153,6 +153,45 @@ pub fn set_whitespace_hidden(hidden: bool, cx: &mut App) {
     }
 }
 
+/// Whether Resolve Conflicts shows the common Base ancestor in the focused view.
+pub fn conflict_show_base(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.conflict_show_base)
+}
+
+/// Remembers whether Resolve Conflicts shows the common Base ancestor.
+pub fn set_conflict_show_base(show: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.conflict_show_base = show;
+    }
+}
+
+/// Whether Resolve Conflicts shows the full-file Diff instead of the focused conflict-by-conflict view.
+pub fn conflict_file_view(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.conflict_file_view)
+}
+
+/// Remembers whether Resolve Conflicts uses the full-file Diff view.
+pub fn set_conflict_file_view(file_view: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.conflict_file_view = file_view;
+    }
+}
+
+/// The PR conflict resolution strategy last chosen (`"merge"` or `"rebase"`).
+pub fn conflict_strategy(cx: &App) -> Option<String> {
+    cx.try_global::<Remembered>()
+        .and_then(|remembered| remembered.state.conflict_strategy.clone())
+}
+
+/// Remembers the PR conflict resolution strategy last chosen.
+pub fn set_conflict_strategy(strategy: &str, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.conflict_strategy = Some(strategy.to_string());
+    }
+}
+
 /// The tabs kept open when the app last quit, and which of them was showing.
 pub fn tabs(cx: &App) -> (Vec<OpenTab>, Option<usize>) {
     cx.try_global::<Remembered>()
