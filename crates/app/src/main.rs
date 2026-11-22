@@ -30,8 +30,6 @@ mod picks;
 mod pull_actions;
 mod queue;
 mod restore;
-#[cfg(feature = "screenshot")]
-mod screenshot;
 mod searches;
 mod settings;
 mod shortcuts;
@@ -134,8 +132,14 @@ fn main() {
         if let Some(first) = first {
             let _ = first.update(cx, |_, window, cx| crash::tell_if_crashed(window, cx));
         }
+        // The capture build is driven from outside, by `scripts/drive` (`just shot`, `just record`).
         #[cfg(feature = "screenshot")]
-        screenshot::capture(cx);
+        {
+            let socket = std::env::var("REDPEN_DRIVER").expect(
+                "REDPEN_DRIVER is not set: a capture build is run by `just shot` or `just record`",
+            );
+            typecase::driver::serve(socket, cx).expect("could not start the driver");
+        }
     });
 }
 

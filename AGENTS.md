@@ -196,14 +196,20 @@ Write test names as sentences saying what the app does. Comments say why, in pla
 The maintainer works alongside you, so GUI runs stay hidden and leave focus alone. Ask before any run that needs the
 foreground.
 
-- `just shot <name> <appearance>` saves a frame to `target/shots/<name>.png`. `REDPEN_KEYS` drives it first:
-  keys, `click:X,Y` (or `cmd-click:X,Y`), `hover:X,Y` (then a few `wait`s, for a tooltip) and `wait`, separated by spaces. The frame is the newest window, so
-  `REDPEN_KEYS="cmd-, wait"` shows Settings and `cmd-k` the palette. Keys and clicks go to the first window until
-  `window:last` sends them to the newest, as for stepping through Welcome.
-- The frame is at 2x: divide its pixel coordinates by two for `click:`.
-- `just record <name> <appearance>` is `shot` for a clip: with `REDPEN_RECORD` set, every step of `REDPEN_KEYS` saves frames (30 a
-  second, scrolls spread over ten) to `target/recordings/<name>/` with an `events.json` of what was done on which frame,
-  for a video editor to draw a pointer, click rings and key caps over; the window has no real pointer (`screenshot.rs`).
+- `just shot <name> <appearance>` saves a frame to `target/shots/<name>.png`, and `just record <name> <appearance>` frames
+  (30 a second) to `target/recordings/<name>/` with an `events.json` of what was done on which frame, for a video editor
+  to draw a pointer, click rings and key caps over (the frames have none). Both are `scripts/drive`: it builds the
+  capture build (`screenshot` feature, which turns on Typecase's `driver`), runs it hidden with `REDPEN_DRIVER` naming
+  a socket, and sends `REDPEN_KEYS` to it with `typecase-drive` (the README's Driver section lists its commands).
+- `REDPEN_KEYS` is steps separated by spaces: a key such as `j` or `enter`, `click:X,Y` in window points (half the
+  frame's pixels, which are 2x) or `cmd-click:X,Y`, `scroll:X,Y,DY` (down, positive), `drag:X1,Y1,X2,Y2`, `hover:X,Y`
+  (then a few `wait`s, for a tooltip) and `wait` for half a second. `REDPEN_KEYS="cmd-, wait"` shows Settings and
+  `cmd-k` the palette: the frame is the newest window. Keys and clicks go to the first window until `window:last`
+  sends them to the newest, as for stepping through Welcome. For anything else, run the capture build by hand
+  (`REDPEN_DRIVER=/tmp/rp.sock cargo run -p redpen --features screenshot`) and use `typecase-drive` directly: it can
+  click by label or `#id`, list `elements`, and run an `action`.
+- A recording films the window that was newest when it started, so a clip of Settings can't follow a window that opens
+  during it, and it moves at the driver's pace (a pause after each step, clicks glide).
 - `REDPEN_LOCAL=<folder>` answers the folder picker, so `REDPEN_KEYS="cmd-o wait"` shows that clone's Local Changes.
 - Shots read and write no settings, so yours are safe. `REDPEN_SETTINGS=<file>` gives them some, and
   `REDPEN_WIDTH` sets the main window's width.

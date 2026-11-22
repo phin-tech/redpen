@@ -45,6 +45,16 @@ split-debuginfo = "unpacked"
 gpui-pre = { opt-level = 3 }
 gpui-pre-platform = { opt-level = 3 }
 gpui-pre-macos = { opt-level = 3 }
+# The driver encodes a PNG for every frame it records and draws the keys pressed into it, which unoptimised take about
+# half a second a frame.
+gpui-pre-apple = { opt-level = 3 }
+image = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+ab_glyph = { opt-level = 3 }
+ab_glyph_rasterizer = { opt-level = 3 }
 
 # Line tables keep a crash's backtrace readable without full debug info.
 [profile.release]

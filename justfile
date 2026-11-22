@@ -30,19 +30,15 @@ lint:
     if command -v typos >/dev/null; then typos; else echo "typos isn't installed: brew install typos-cli"; fi
 
 # Save a rendered frame to target/shots/<name>.png, without showing a window: `REDPEN_KEYS="j j d" just shot`.
-# The settings are left alone; `REDPEN_SETTINGS=<file>` tries some, `REDPEN_WIDTH=600` a narrower window
+# Typecase's driver does it (scripts/drive). The settings are left alone; `REDPEN_SETTINGS=<file>` tries some,
+# `REDPEN_WIDTH=600` a narrower window
 shot name="app" appearance="light":
-    @mkdir -p "${CARGO_TARGET_DIR:-target}/shots"
-    REDPEN_APPEARANCE={{appearance}} REDPEN_SHOT="$(cd "${CARGO_TARGET_DIR:-target}/shots" && pwd)/{{name}}.png" \
-        cargo run -p redpen --features screenshot
+    scripts/drive shot {{name}} {{appearance}}
 
 # Record a clip without showing a window: every step of `REDPEN_KEYS` is saved as frames in target/recordings/<name>
 # (30 a second, with an events.json of what was done on which frame), for a video editor to draw a pointer over
 record name="clip" appearance="dark":
-    @mkdir -p "${CARGO_TARGET_DIR:-target}/recordings"
-    rm -rf "${CARGO_TARGET_DIR:-target}/recordings/{{name}}"
-    REDPEN_APPEARANCE={{appearance}} REDPEN_RECORD="$(cd "${CARGO_TARGET_DIR:-target}/recordings" && pwd)/{{name}}" \
-        cargo run -p redpen --features screenshot
+    scripts/drive record {{name}} {{appearance}}
 
 # Run with made-up pull requests and a database in memory, never fetching or touching your own
 sample:
