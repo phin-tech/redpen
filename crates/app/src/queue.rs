@@ -514,6 +514,16 @@ impl Queue {
             database.note_unseen(&pulls, true)?;
             if let Some(waiting) = pulls.iter().find(|pull| pull.number == 4790) {
                 database.mark(&waiting.key(), "waiting-for-author")?;
+                let diff = sample::diff(waiting);
+                let tour = sample::tour(&diff, &waiting.head);
+                let id = database.set_tour(&waiting.key(), &tour)?;
+                database.add_tour_said(
+                    id,
+                    0,
+                    "you",
+                    "Does dropping the pool wait for its tasks?",
+                )?;
+                database.add_tour_said(id, 0, "Claude Code", SAMPLE_ANSWER)?;
             }
             Ok(())
         });
@@ -1022,16 +1032,18 @@ impl Queue {
                 }
                 let tour = sample::tour(&diff, &pull.head);
                 self.data(cx, "tour not kept", |database| {
-                    let id = database.set_tour(&pull.key(), &tour)?;
-                    // A question asked at the second stop, and its answer, as they'd be kept.
-                    database.add_tour_said(
-                        id,
-                        1,
-                        "you",
-                        "Does dropping the pool wait for its tasks?",
-                    )?;
-                    // Long enough to run past a floating card's thread, which then scrolls.
-                    database.add_tour_said(id, 1, "Claude Code", SAMPLE_ANSWER)?;
+                    if database.tour(&pull.key(), &pull.head)?.is_none() {
+                        let id = database.set_tour(&pull.key(), &tour)?;
+                        // A question asked at the first stop, and its answer, as they'd be kept.
+                        database.add_tour_said(
+                            id,
+                            0,
+                            "you",
+                            "Does dropping the pool wait for its tasks?",
+                        )?;
+                        // Long enough to run past a floating card's thread, which then scrolls.
+                        database.add_tour_said(id, 0, "Claude Code", SAMPLE_ANSWER)?;
+                    }
                     Ok(())
                 });
             }
@@ -1406,52 +1418,151 @@ mod sample {
         ]
     }
 
-    /// A made-up tour of [`diff`]: where to start, and what to notice on the way.
+    /// A made-up tour of [`diff`]: where to start, how behavior changes, and what to look out for.
     pub fn tour(diff: &str, head: &str) -> redpen_core::tours::NewTour {
         use redpen_core::tours::Stop;
-        let stop = |path: &str, code: &str, title: &str, body: &str| {
+        let stop = |chapter: Option<&str>,
+                    path: &str,
+                    code: &str,
+                    title: &str,
+                    body: &str,
+                    watch_out: Option<&str>| {
             let shown = lines_of(diff, path, Side::New);
             Stop {
+                chapter: chapter.map(str::to_string),
                 path: path.to_string(),
                 lines: redpen_core::notes::find(code, None, Side::New, &shown)
                     .filter(|_| !code.is_empty()),
                 code: code.to_string(),
                 title: title.to_string(),
                 body: body.to_string(),
+                watch_out: watch_out.map(str::to_string),
             }
         };
         redpen_core::tours::NewTour {
             title: "Moving the pool onto tokio".to_string(),
+            summary: "Replaces the fixed OS-thread worker pool with tokio tasks managed by a `JoinSet` so idle or \
+                      slow jobs stop pinning dedicated threads, and switches job dispatch to a bounded async channel."
+                .to_string(),
+            changes: vec![
+                "Workers run as tokio tasks inside a `JoinSet` instead of `std::thread::JoinHandle`s.".to_string(),
+                "Job dispatch moves from an unbounded `std::sync::mpsc` channel to a bounded `tokio::sync::mpsc` channel (4x worker count).".to_string(),
+                "Leases now document a 30-second expiry instead of living until process exit.".to_string(),
+            ],
+            watch_out: vec![
+                "No unit tests were updated for bounded backpressure or task cancellation on shutdown.".to_string(),
+            ],
+            skipped: None,
+            diagram: Some(redpen_core::tours::Diagram {
+                caption: Some("Worker pool flow".to_string()),
+                nodes: vec![
+                    redpen_core::tours::DiagramNode {
+                        id: "callers".to_string(),
+                        label: "Pool::submit".to_string(),
+                        detail: Some("existing callers".to_string()),
+                        kind: redpen_core::tours::NodeKind::Context,
+                        stop: None,
+                    },
+                    redpen_core::tours::DiagramNode {
+                        id: "channel".to_string(),
+                        label: "Bounded mpsc".to_string(),
+                        detail: Some("4x workers".to_string()),
+                        kind: redpen_core::tours::NodeKind::Added,
+                        stop: Some(2),
+                    },
+                    redpen_core::tours::DiagramNode {
+                        id: "old".to_string(),
+                        label: "OS thread pool".to_string(),
+                        detail: Some("Vec<JoinHandle>".to_string()),
+                        kind: redpen_core::tours::NodeKind::Removed,
+                        stop: Some(1),
+                    },
+                    redpen_core::tours::DiagramNode {
+                        id: "pool".to_string(),
+                        label: "JoinSet workers".to_string(),
+                        detail: Some("tokio tasks".to_string()),
+                        kind: redpen_core::tours::NodeKind::Changed,
+                        stop: Some(1),
+                    },
+                    redpen_core::tours::DiagramNode {
+                        id: "lease".to_string(),
+                        label: "Lease expiry".to_string(),
+                        detail: Some("30s timeout".to_string()),
+                        kind: redpen_core::tours::NodeKind::Changed,
+                        stop: Some(4),
+                    },
+                ],
+                edges: vec![
+                    redpen_core::tours::DiagramEdge {
+                        from: "callers".to_string(),
+                        to: "channel".to_string(),
+                        label: Some("awaits if full".to_string()),
+                        dashed: false,
+                    },
+                    redpen_core::tours::DiagramEdge {
+                        from: "channel".to_string(),
+                        to: "pool".to_string(),
+                        label: Some("dispatch".to_string()),
+                        dashed: false,
+                    },
+                    redpen_core::tours::DiagramEdge {
+                        from: "old".to_string(),
+                        to: "pool".to_string(),
+                        label: Some("replaced by".to_string()),
+                        dashed: true,
+                    },
+                    redpen_core::tours::DiagramEdge {
+                        from: "pool".to_string(),
+                        to: "lease".to_string(),
+                        label: None,
+                        dashed: false,
+                    },
+                ],
+            }),
             by: "Claude Code".to_string(),
             head: head.to_string(),
             stops: vec![
                 stop(
-                    "Cargo.toml",
-                    "tokio = { version = \"1\", features = [\"rt-multi-thread\", \"sync\", \"time\"] }",
-                    "It starts with a dependency",
-                    "Everything else follows from this line: the pool no longer owns threads, it asks tokio's \
-                     runtime for tasks. Only the features it needs are on.",
-                ),
-                stop(
+                    Some("Core runtime switch"),
                     "src/pool.rs",
                     "workers: JoinSet<()>,",
-                    "Workers are tasks now",
-                    "A `JoinSet` takes the place of a vector of thread handles. Dropping the pool drops the set, \
-                     which cancels its tasks, so there's no `join` loop to write any more.",
+                    "Workers move from OS threads to a JoinSet",
+                    "A `JoinSet<()>` takes the place of `Vec<thread::JoinHandle<()>>`. Instead of tracking and joining \
+                     threads manually on shutdown, the pool hands worker lifetimes to the tokio runtime.",
+                    Some(
+                        "Dropping a `JoinSet` aborts all running tasks immediately rather than draining in-flight jobs. \
+                         Verify whether callers calling drop on `Pool` expect active jobs to finish cleanly.",
+                    ),
                 ),
                 stop(
+                    Some("Core runtime switch"),
                     "src/pool.rs",
                     "let (sender, receiver) = mpsc::channel(size * 4);",
-                    "The queue's depth",
-                    "The channel holds four jobs per worker before a sender waits. That number is a guess, which \
-                     is worth asking about.",
+                    "Bounded queue introduces backpressure",
+                    "Previously `std::sync::mpsc::channel()` was unbounded. Switching to `size * 4` puts a cap on \
+                     queued work and makes producers await when the pool is saturated.",
+                    Some(
+                        "Check callers of `Pool::submit`: if any hold a lock or run on a latency-sensitive path, \
+                         waiting on a full channel (4 jobs per worker) could stall them.",
+                    ),
                 ),
                 stop(
+                    Some("Dependencies & docs"),
+                    "Cargo.toml",
+                    "tokio = { version = \"1\", features = [\"rt-multi-thread\", \"sync\", \"time\"] }",
+                    "Tokio runtime features",
+                    "Brings in only the multi-thread runtime, sync channels, and time features needed for worker tasks \
+                     and lease expiry.",
+                    None,
+                ),
+                stop(
+                    Some("Dependencies & docs"),
                     "docs/pool.md",
                     "",
-                    "The docs say it too",
-                    "A new page describes the same change for readers who never open the code, and says when a \
-                     lease runs out.",
+                    "Documented lease expiry",
+                    "Adds a short overview explaining the tokio worker model and states that an expired lease is \
+                     returned after 30 seconds.",
+                    None,
                 ),
             ],
         }

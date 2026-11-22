@@ -230,42 +230,8 @@ fn tools() -> Value {
                 "required": ["pull", "path", "start", "suggestion"],
             },
         },
-        {
-            "name": "start_tour",
-            "description": "Offers the user a guided tour of a pull request's changes (or of Local Changes, named by a \
-                folder): stops in the order to read them, each on some lines of the diff with a title and a few words \
-                on what to notice. The user starts it in Red Pen, which scrolls the diff to each stop and shows what \
-                you wrote over it, one at a time, with Back and Next. Use it when they ask to be walked through a \
-                change, not for a list of problems (use notes for those). Begin with the change that makes the others \
-                make sense, and keep to the few places that matter, at most 20. A tour is kept only \
-                in Red Pen, for as long as the changes' head commit is the one it was made on; a new one replaces the last for the \
-                same changes. Tell the user to open the changes (c) if \
-                they aren't looking at them.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "pull": { "type": "string", "description": PULL_OR_FOLDER },
-                    "title": { "type": "string", "description": "What the tour is of, such as \"Moving the pool onto tokio\"." },
-                    "stops": {
-                        "type": "array",
-                        "description": "The places to stop, in reading order.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string", "description": "The file, as the diff names it." },
-                                "start": { "type": "integer", "description": "The first line, by the diff's numbering; leave out for the whole file." },
-                                "end": { "type": "integer", "description": "The last line; the first if left out." },
-                                "side": { "type": "string", "enum": ["new", "old"], "description": "new (the default) for the lines as the change makes them, old for removed lines." },
-                                "title": { "type": "string", "description": "A few words: what this stop is." },
-                                "body": { "type": "string", "description": "What to notice and why, in Markdown. A short paragraph." },
-                            },
-                            "required": ["path", "title", "body"],
-                        },
-                    },
-                },
-                "required": ["pull", "title", "stops"],
-            },
-        },
+        start_tour_tool(),
+        set_tour_diagram_tool(),
         {
             "name": "tour_reply",
             "description": "Answers a question the user asked at a stop of your tour, in the thread under that stop in \
@@ -468,6 +434,7 @@ fn call(database: &Database, name: &str, arguments: &Value) -> Result<String, St
         "suggest_change" => return suggest_change(database, arguments),
         "draft_reply" => return draft_reply(database, arguments),
         "start_tour" => return start_tour(database, arguments),
+        "set_tour_diagram" => return set_tour_diagram(database, arguments),
         "tour_reply" => return tour_reply(database, arguments),
         "search" => return search(database, arguments),
         "files" => return files(database, arguments),
@@ -1084,6 +1051,17 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
             arguments["pull"] = json!(words.get(1));
             ("start_tour", arguments)
         }
+        // `tour-diagram owner/repo#1 '{"caption": "…", "nodes": […], "edges": […]}'`.
+        Some("tour-diagram") => {
+            let mut arguments: Value = words
+                .get(2)
+                .and_then(|json| serde_json::from_str(json).ok())
+                .ok_or(
+                    "Give the diagram as JSON after the pull request: {\"caption\": \"…\", \"nodes\": [{\"id\": \"…\", \"label\": \"…\"}], \"edges\": [{\"from\": \"…\", \"to\": \"…\"}]}",
+                )?;
+            arguments["pull"] = json!(words.get(1));
+            ("set_tour_diagram", arguments)
+        }
         // `tour-reply owner/repo#1 2 The words`: an answer in stop 2's thread.
         Some("tour-reply") => (
             "tour_reply",
@@ -1148,7 +1126,7 @@ pub fn command(database: &Database, words: &[String]) -> Result<String, String> 
 }
 
 /// The first words [`command`] knows, and [`poll_command`], [`review_command`] and [`skill_command`]'s.
-pub const COMMANDS: [&str; 28] = [
+pub const COMMANDS: [&str; 29] = [
     "open-with",
     "queue",
     "mine",
@@ -1166,6 +1144,7 @@ pub const COMMANDS: [&str; 28] = [
     "suggest",
     "answer",
     "tour",
+    "tour-diagram",
     "tour-reply",
     "reply",
     "resolve",
@@ -1207,8 +1186,11 @@ pub const USAGE: &str = "Usage: redpen <command>
   suggest owner/repo#123 path:start[-end] code [why]
                            suggests code, one argument, in place of those lines; the user may promote it
                            to their review on the forge as a suggested change
-  tour owner/repo#123 json   offers a guided tour of its changes, as JSON with a title and stops, each stop
-                           having path, start, end, title and body; the user starts it in Red Pen
+  tour owner/repo#123 json   offers a guided tour of its changes, as JSON with title, optional summary,
+                           changes, watch_out, skipped, and stops (chapter, path, start, end, title, body,
+                           watch_out); the user starts it in Red Pen
+  tour-diagram owner/repo#123 json
+                           attaches or updates the flow diagram on the existing tour in Red Pen
   tour-reply owner/repo#123 stop text
                            answers a question asked at a stop of the tour, under that stop in Red Pen
   answer owner/repo#123 comment text
@@ -1524,6 +1506,98 @@ fn suggest_change(database: &Database, arguments: &Value) -> Result<String, Stri
     add_note(database, &arguments)
 }
 
+/// The MCP schema for `start_tour`, split out so the top-level `json!` array stays well under the recursion limit.
+fn start_tour_tool() -> Value {
+    json!({
+        "name": "start_tour",
+        "description": "Offers the user a structured guided tour of a pull request's changes (or of Local Changes, \
+            named by a folder) to help them understand what it does, how it changes things, and what to look out for. \
+            Supply a top-level briefing (`summary`, `changes`, optional cross-cutting `watch_out`, and `skipped` \
+            mechanical files) followed by stops in narrative cause -> effect order—never alphabetically, and never \
+            starting with Cargo.toml or imports unless that is the change. Check callers and context with definitions, \
+            search and read_file before deciding what matters. Keep to 4-10 stops for a typical change (at most 20), \
+            grouped with `chapter` when 6+. Explain why and how behavior changes in each stop's `body`, and put \
+            specific, falsifiable reviewer scrutiny points in `watch_out` on the few stops that warrant slowing down. \
+            Use this for understanding and guiding attention, not for posting review notes. Kept only in Red Pen while \
+            the head commit stays the same; a new tour replaces the previous one.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                "title": { "type": "string", "description": "What the tour is of, such as \"Moving the pool onto tokio\"." },
+                "summary": { "type": "string", "description": "2-4 plain sentences explaining what this change does and why (not a file list)." },
+                "changes": {
+                    "type": "array",
+                    "description": "2-4 short bullets describing concrete before -> after shifts in behavior, contracts, or architecture.",
+                    "items": { "type": "string" },
+                },
+                "watch_out": {
+                    "type": "array",
+                    "description": "0-3 cross-cutting things to look out for not tied to a single line (e.g. migration order, missing tests, compatibility).",
+                    "items": { "type": "string" },
+                },
+                "skipped": { "type": "string", "description": "Short note naming mechanical, generated, or boilerplate files intentionally left out." },
+                "diagram": {
+                    "type": "object",
+                    "description": "Optional lightweight flow or architecture diagram (at most 12 nodes, 20 edges). Include ONLY when the change involves data/control flow, state transitions, before -> after architecture, or multi-component wiring; omit on small or localized changes.",
+                    "properties": {
+                        "caption": { "type": "string", "description": "Short caption for the diagram, such as \"Worker pool flow\"." },
+                        "nodes": {
+                            "type": "array",
+                            "description": "3-8 concise boxes (at most 12).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string", "description": "Short unique identifier referenced by edges." },
+                                    "label": { "type": "string", "description": "Short box title (2-4 words)." },
+                                    "detail": { "type": "string", "description": "Optional short subtitle (e.g. \"bounded 4x\" or \"tokio tasks\")." },
+                                    "kind": { "type": "string", "enum": ["context", "added", "changed", "removed"], "description": "How this piece relates to the pull request (context if left out)." },
+                                    "stop": { "type": "integer", "description": "Optional 1-based stop number this box links to; clicking jumps straight there." },
+                                },
+                                "required": ["id", "label"],
+                            },
+                        },
+                        "edges": {
+                            "type": "array",
+                            "description": "Directed arrows between node ids (at most 20).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "from": { "type": "string" },
+                                    "to": { "type": "string" },
+                                    "label": { "type": "string", "description": "Optional 1-3 word arrow label." },
+                                    "dashed": { "type": "boolean", "description": "true for removed, replaced, fallback, or indirect paths." },
+                                },
+                                "required": ["from", "to"],
+                            },
+                        },
+                    },
+                    "required": ["nodes"],
+                },
+                "stops": {
+                    "type": "array",
+                    "description": "The places to stop, in narrative reading order (center of gravity first, cause -> effect).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "chapter": { "type": "string", "description": "Optional short narrative chapter heading (use 2-4 chapters when a tour has 6+ stops)." },
+                            "path": { "type": "string", "description": "The file, as the diff names it." },
+                            "start": { "type": "integer", "description": "The first line, by the diff's numbering; leave out for the whole file." },
+                            "end": { "type": "integer", "description": "The last line; the first if left out." },
+                            "side": { "type": "string", "enum": ["new", "old"], "description": "new (the default) for the lines as the change makes them, old for removed lines." },
+                            "title": { "type": "string", "description": "A few words: what this stop is." },
+                            "body": { "type": "string", "description": "Why and how behavior changes here, in Markdown. A short paragraph; never paraphrase syntax." },
+                            "watch_out": { "type": "string", "description": "Optional reviewer callout for this stop: a concrete scenario, caller, assumption, or edge case to verify. Use only on the few stops that warrant extra scrutiny." },
+                        },
+                        "required": ["path", "title", "body"],
+                    },
+                },
+            },
+            "required": ["pull", "title", "stops"],
+        },
+    })
+}
+
 /// A tour of `pull`'s changes, kept for Red Pen to show. Each stop is checked against the diff, so a tour doesn't send
 /// the user to lines that aren't there.
 fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> {
@@ -1546,6 +1620,35 @@ fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> 
             redpen_core::tours::MOST_STOPS
         ));
     }
+    let summary = arguments
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let list_of = |key: &str| -> Vec<String> {
+        arguments
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let changes = list_of("changes");
+    let watch_out = list_of("watch_out");
+    let skipped = arguments
+        .get("skipped")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let on = on(database, arguments)?;
     let diff = on.diff(database);
     let mut stops = vec![];
@@ -1557,6 +1660,10 @@ fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> 
                 .unwrap_or("")
                 .trim()
                 .to_string()
+        };
+        let optional = |key: &str| {
+            let value = text(key);
+            (!value.is_empty()).then_some(value)
         };
         let path = text("path");
         let (stop_title, body) = (text("title"), text("body"));
@@ -1597,18 +1704,31 @@ fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> 
             _ => String::new(),
         };
         stops.push(redpen_core::tours::Stop {
+            chapter: optional("chapter"),
             path,
             lines,
             code,
             title: stop_title,
             body,
+            watch_out: optional("watch_out"),
         });
     }
+    let diagram = match arguments.get("diagram") {
+        Some(value) if !value.is_null() => Some(parse_diagram(value, stops.len())?),
+        _ => None,
+    };
+    let watch_out_total =
+        watch_out.len() + stops.iter().filter(|stop| stop.watch_out.is_some()).count();
     database
         .set_tour(
             &on.key(),
             &redpen_core::tours::NewTour {
                 title: title.to_string(),
+                summary,
+                changes,
+                watch_out,
+                skipped,
+                diagram,
                 by: writer(),
                 head: on.head().to_string(),
                 stops: stops.clone(),
@@ -1618,13 +1738,220 @@ fn start_tour(database: &Database, arguments: &Value) -> Result<String, String> 
     let list: Vec<String> = stops
         .iter()
         .enumerate()
-        .map(|(index, stop)| format!("{}. {}: {}", index + 1, stop.at(), stop.title))
+        .map(|(index, stop)| {
+            let mark = if stop.watch_out.is_some() {
+                " [watch out]"
+            } else {
+                ""
+            };
+            format!("{}. {}: {}{mark}", index + 1, stop.at(), stop.title)
+        })
         .collect();
+    let watched = if watch_out_total > 0 {
+        format!(", {watch_out_total} to look out for")
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "Tour \"{title}\" is ready, {} stops:\n{}\nThe user starts it in Red Pen, over the changes (c): tell them \
-         to open those if they aren't looking at them.",
+        "Tour \"{title}\" is ready, {} stops{watched}:\n{}\nThe user starts it in Red Pen, over the changes (c): tell \
+         them to open those if they aren't looking at them.",
         stops.len(),
         list.join("\n")
+    ))
+}
+
+/// Parses and validates an optional tour diagram so every edge points to a real node and every stop link is in range.
+fn parse_diagram(value: &Value, stop_count: usize) -> Result<redpen_core::tours::Diagram, String> {
+    let nodes_val = value
+        .get("nodes")
+        .and_then(Value::as_array)
+        .filter(|nodes| !nodes.is_empty())
+        .ok_or("A tour diagram needs at least one node.")?;
+    if nodes_val.len() > redpen_core::tours::MOST_DIAGRAM_NODES {
+        return Err(format!(
+            "A tour diagram has at most {} nodes. Keep it high-level and scannable.",
+            redpen_core::tours::MOST_DIAGRAM_NODES
+        ));
+    }
+    let caption = value
+        .get("caption")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut ids = std::collections::HashSet::new();
+    let mut nodes = Vec::with_capacity(nodes_val.len());
+    for (index, item) in nodes_val.iter().enumerate() {
+        let number = index + 1;
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() || label.is_empty() {
+            return Err(format!("Diagram node {number} needs an id and a label."));
+        }
+        if !ids.insert(id.clone()) {
+            return Err(format!("Diagram node id \"{id}\" is used more than once."));
+        }
+        let detail = item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let kind = match item.get("kind").and_then(Value::as_str) {
+            Some("added") => redpen_core::tours::NodeKind::Added,
+            Some("changed") => redpen_core::tours::NodeKind::Changed,
+            Some("removed") => redpen_core::tours::NodeKind::Removed,
+            Some("context") | None => redpen_core::tours::NodeKind::Context,
+            Some(other) => {
+                return Err(format!(
+                    "Diagram node \"{id}\" has unknown kind \"{other}\"; use context, added, changed or removed."
+                ));
+            }
+        };
+        let stop = match item.get("stop") {
+            Some(stop_val) if !stop_val.is_null() => {
+                let n = stop_val
+                    .as_u64()
+                    .filter(|&n| (1..=stop_count as u64).contains(&n))
+                    .ok_or_else(|| {
+                        format!("Diagram node \"{id}\" links to a stop outside 1..={stop_count}.")
+                    })?;
+                Some(n as usize)
+            }
+            _ => None,
+        };
+        nodes.push(redpen_core::tours::DiagramNode {
+            id,
+            label,
+            detail,
+            kind,
+            stop,
+        });
+    }
+    let mut edges = Vec::new();
+    if let Some(edges_val) = value.get("edges").and_then(Value::as_array) {
+        if edges_val.len() > redpen_core::tours::MOST_DIAGRAM_EDGES {
+            return Err(format!(
+                "A tour diagram has at most {} edges.",
+                redpen_core::tours::MOST_DIAGRAM_EDGES
+            ));
+        }
+        for (index, item) in edges_val.iter().enumerate() {
+            let number = index + 1;
+            let from = item
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let to = item
+                .get("to")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !ids.contains(&from) || !ids.contains(&to) {
+                return Err(format!(
+                    "Diagram edge {number} references an unknown node (\"{from}\" -> \"{to}\")."
+                ));
+            }
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let dashed = item.get("dashed").and_then(Value::as_bool).unwrap_or(false);
+            edges.push(redpen_core::tours::DiagramEdge {
+                from,
+                to,
+                label,
+                dashed,
+            });
+        }
+    }
+    Ok(redpen_core::tours::Diagram {
+        caption,
+        nodes,
+        edges,
+    })
+}
+
+/// The MCP schema for `set_tour_diagram`: attaches or updates a flow diagram on an existing tour without resetting
+/// its stops or Q&A thread.
+fn set_tour_diagram_tool() -> Value {
+    json!({
+        "name": "set_tour_diagram",
+        "description": "Attaches or replaces the interactive flow diagram on the pull request's existing tour, \
+            leaving all stops and stop Q&A threads untouched. Use 3-8 concise nodes (at most 12) linked to 1-based \
+            stop numbers where relevant, and labeled directed edges (at most 20).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pull": { "type": "string", "description": PULL_OR_FOLDER },
+                "caption": { "type": "string", "description": "Short caption for the diagram, such as \"Worker pool flow\"." },
+                "nodes": {
+                    "type": "array",
+                    "description": "3-8 concise boxes (at most 12).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "description": "Short unique identifier referenced by edges." },
+                            "label": { "type": "string", "description": "Short box title (2-4 words)." },
+                            "detail": { "type": "string", "description": "Optional short subtitle." },
+                            "kind": { "type": "string", "enum": ["context", "added", "changed", "removed"] },
+                            "stop": { "type": "integer", "description": "Optional 1-based stop number from the existing tour." },
+                        },
+                        "required": ["id", "label"],
+                    },
+                },
+                "edges": {
+                    "type": "array",
+                    "description": "Directed arrows between node ids (at most 20).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "from": { "type": "string" },
+                            "to": { "type": "string" },
+                            "label": { "type": "string" },
+                            "dashed": { "type": "boolean" },
+                        },
+                        "required": ["from", "to"],
+                    },
+                },
+            },
+            "required": ["pull", "nodes"],
+        },
+    })
+}
+
+/// Attaches or replaces the flow diagram on the current tour for `pull` in place.
+fn set_tour_diagram(database: &Database, arguments: &Value) -> Result<String, String> {
+    let on = on(database, arguments)?;
+    let tour = database
+        .tour(&on.key(), on.head())
+        .map_err(|error| error.to_string())?
+        .ok_or("There's no tour of these changes yet; make one with start_tour first.")?;
+    let diagram_value = arguments.get("diagram").unwrap_or(arguments);
+    let diagram = parse_diagram(diagram_value, tour.stops.len())?;
+    let nodes = diagram.nodes.len();
+    let edges = diagram.edges.len();
+    database
+        .set_tour_diagram(&on.key(), on.head(), diagram)
+        .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "Diagram added to tour \"{}\" ({nodes} nodes, {edges} edges). The user sees it in Red Pen now.",
+        tour.title
     ))
 }
 
@@ -2647,6 +2974,7 @@ mod tests {
                 "add_note",
                 "suggest_change",
                 "start_tour",
+                "set_tour_diagram",
                 "tour_reply",
                 "draft_reply",
                 "resolve_note",
@@ -3242,25 +3570,64 @@ diff --git a/README.md b/README.md
         let key = Checkout::open(&root).unwrap().key();
         let head = Checkout::open(&root).unwrap().head;
         let tour = json!({
-            "pull": folder, "title": "Leases",
+            "pull": folder,
+            "title": "Leases",
+            "summary": "Takes a lease before running each job so workers can't overlap.",
+            "changes": ["Jobs acquire a lease before executing instead of running unlocked."],
+            "watch_out": ["Check whether retry callers release stale leases."],
+            "skipped": "Cargo.lock",
+            "diagram": {
+                "caption": "Lease flow",
+                "nodes": [
+                    {"id": "job", "label": "Job", "kind": "context"},
+                    {"id": "lease", "label": "Take lease", "detail": "30s TTL", "kind": "added", "stop": 1}
+                ],
+                "edges": [
+                    {"from": "job", "to": "lease", "label": "acquires"}
+                ]
+            },
             "stops": [
-                {"path": "pool.rs", "start": 2, "title": "Where it's taken", "body": "The lease starts here."},
+                {
+                    "chapter": "Lease lifecycle",
+                    "path": "pool.rs",
+                    "start": 2,
+                    "title": "Where it's taken",
+                    "body": "The lease starts here.",
+                    "watch_out": "Confirm timeout behavior if the holder panics."
+                },
                 {"path": "pool.rs", "title": "The whole file", "body": "Read it top to bottom."},
             ],
         });
         let said = call(&database, "start_tour", tour.clone());
         assert!(
-            said.starts_with("Tour \"Leases\" is ready, 2 stops:"),
+            said.starts_with("Tour \"Leases\" is ready, 2 stops, 2 to look out for:"),
             "{said}"
         );
         assert!(
-            said.contains("1. pool.rs:2: Where it's taken")
+            said.contains("1. pool.rs:2: Where it's taken [watch out]")
                 && said.contains("2. pool.rs: The whole file"),
             "{said}"
         );
         let kept = database.tour(&key, &head).unwrap().unwrap();
         // The code on its lines is kept, which finds them again after new commits.
         assert_eq!(kept.stops[0].code.trim(), "lease();");
+        assert_eq!(kept.stops[0].chapter.as_deref(), Some("Lease lifecycle"));
+        assert_eq!(
+            kept.stops[0].watch_out.as_deref(),
+            Some("Confirm timeout behavior if the holder panics.")
+        );
+        assert_eq!(
+            kept.summary,
+            "Takes a lease before running each job so workers can't overlap."
+        );
+        assert_eq!(kept.changes.len(), 1);
+        assert_eq!(kept.watch_out.len(), 1);
+        assert_eq!(kept.skipped.as_deref(), Some("Cargo.lock"));
+        let kept_diagram = kept.diagram.as_ref().expect("diagram kept");
+        assert_eq!(kept_diagram.caption.as_deref(), Some("Lease flow"));
+        assert_eq!(kept_diagram.nodes.len(), 2);
+        assert_eq!(kept_diagram.nodes[1].stop, Some(1));
+        assert_eq!(kept_diagram.edges.len(), 1);
         assert_eq!(kept.stops[1].lines, None);
         assert_eq!(kept.by, "an agent");
         // The agent answers a question asked at a stop, in the thread under it.
@@ -3282,6 +3649,33 @@ diff --git a/README.md b/README.md
             ),
             (0, "an agent", "Because dropping it cancels the tasks.")
         );
+        // Updating the diagram in place moves `notes_changed` and preserves existing stops and threads.
+        let before_diagram = database.notes_changed().unwrap();
+        let added = call(
+            &database,
+            "set_tour_diagram",
+            json!({
+                "pull": folder,
+                "caption": "Updated lease flow",
+                "nodes": [
+                    {"id": "job", "label": "Job", "kind": "context"},
+                    {"id": "lease", "label": "Lease", "kind": "changed", "stop": 1}
+                ],
+                "edges": [{"from": "job", "to": "lease"}]
+            }),
+        );
+        assert!(
+            added.contains("Diagram added to tour \"Leases\""),
+            "{added}"
+        );
+        assert_ne!(database.notes_changed().unwrap(), before_diagram);
+        let updated = database.tour(&key, &head).unwrap().unwrap();
+        assert_eq!(updated.id, kept.id);
+        assert_eq!(
+            updated.diagram.as_ref().and_then(|d| d.caption.as_deref()),
+            Some("Updated lease flow")
+        );
+        assert_eq!(database.tour_thread(kept.id).unwrap().len(), 1);
         for (change, wanted) in [
             (json!({ "stop": 3 }), "Which stop? Give its number, 1 to 2"),
             (json!({ "stop": 0 }), "Which stop?"),
@@ -3313,6 +3707,18 @@ diff --git a/README.md b/README.md
             (
                 json!({"stops": [{"path": "pool.rs", "title": "x"}]}),
                 "Stop 1 needs a path, a title and a body",
+            ),
+            (
+                json!({"diagram": {"nodes": [{"id": "a", "label": "A"}], "edges": [{"from": "a", "to": "missing"}]}}),
+                "unknown node",
+            ),
+            (
+                json!({"diagram": {"nodes": [{"id": "a", "label": "A", "stop": 9}]}}),
+                "outside 1..=2",
+            ),
+            (
+                json!({"diagram": {"nodes": [{"id": "a", "label": "A", "kind": "bogus"}]}}),
+                "unknown kind",
             ),
         ] {
             let mut arguments = tour.clone();

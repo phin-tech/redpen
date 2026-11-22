@@ -42,6 +42,10 @@ into it. You get each round with the `redpen` command, run in the clone.
 - `redpen resolve <id>`: mark a note fixed.
 - `redpen note . <path>[:<start>[-<end>]] wrong|consider|note|house <text>`: write a note of your own, on lines as
   the file has them now, for the user to see in Red Pen.
+- `redpen tour . '<json>'`: leave a guided tour of your branch for the user before calling `redpen poll .`, with
+  `title`, `summary`, `changes` (before -> after shifts), `watch_out`, `skipped`, optional `diagram` (`caption`,
+  `nodes` linked to 1-based `stop`s, and `edges`), and `stops` (`chapter`, `path`, `start`, `end`, `title`, `body`,
+  `watch_out`) ordered by narrative flow.
 - `redpen search <owner/repo#123> <pattern> [path] [-i]`, `redpen files <owner/repo#123> [path]` and
   `redpen read <owner/repo#123> <path>[:<start>-<end>]`: search, list and read a pull request's whole repository at
   its head, from Red Pen's own copy, when a note points at code beyond the diff. In your own clone, read it as you

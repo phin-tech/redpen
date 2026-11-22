@@ -47,8 +47,8 @@ pub use pull::{
 pub use seen::{Change, Seen, changes};
 pub use settings::{
     AcpChoice, Appearance, Cards, ConflictAgent, ExcludeFor, Excluded, McpServer, NoteFont,
-    NoteSize, SavedSearch, Settings, TEXT_SCALES, exclude, excludes, leaves_out, limit_shows,
-    repo_matches, step_text_scale,
+    NoteSize, SavedSearch, Settings, TEXT_SCALES, TourDiagrams, exclude, excludes, leaves_out,
+    limit_shows, repo_matches, step_text_scale,
 };
 pub use state::{Frame, OpenTab, Screen, State, Validator};
 

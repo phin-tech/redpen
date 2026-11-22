@@ -124,8 +124,42 @@ comment and the code it's on, then draft an answer with draft_reply that agrees 
 briefly why not. Skip comments already answered or resolved. List here the ones you answered, and any I need to \
 decide.";
 
-const TOUR: &str = "Give me a guided tour of this pull request: offer it with start_tour, the few places that \
-matter, in the order that makes sense of the change.";
+const TOUR: &str = "Give me a guided tour of this pull request using start_tour, designed to help me understand \
+what it does, how it changes things, and what to look out for when reviewing.\n\n\
+Before building the tour:\n\
+1. Read the pull request description, conversation, existing notes and House notes, and the full diff.\n\
+2. Use definitions, search and read_file to inspect callers, interfaces and surrounding code whenever the diff alone \
+doesn't show the full impact.\n\n\
+Then call start_tour with:\n\
+- summary: 2-4 sentences explaining the goal and approach in plain language (not a list of files).\n\
+- changes: 2-4 short bullets describing concrete before -> after behavioral or architectural shifts.\n\
+- watch_out: 0-3 cross-cutting risks, assumptions or missing tests not tied to a single line.\n\
+- skipped: a short note naming any mechanical, generated or boilerplate files you intentionally left out.\n\
+- diagram: include a lightweight flow or architecture diagram (3-8 concise nodes with `id`, `label`, optional `detail`, \
+`kind`: context|added|changed|removed, 1-based `stop` links on every added/changed/removed node and any context node \
+that corresponds to a stop so clicking nodes jumps straight to code, and labeled `edges` with `dashed` for removed or \
+indirect paths) whenever the pull request touches multiple files or components, changes data/control flow, or shifts \
+architecture; omit it only for single-line or trivial edits.\n\
+- stops: 4-10 stops for a typical change (up to 20 only for genuinely large changes), ordered by narrative flow, never \
+alphabetically. Start at the center of gravity (the core type, entry point or behavioral shift that makes the rest \
+click) and follow cause -> effect (core change -> wiring and callers -> edge cases or migrations -> tests). Group \
+stops into 2-4 short chapters if there are 6 or more.\n\n\
+For each stop:\n\
+- Anchor on the tightest meaningful line range (usually 1-15 lines). Don't start with Cargo.toml, imports or lockfiles \
+unless that is the change.\n\
+- In body, explain why and how behavior changes; never paraphrase syntax the reader can already see.\n\
+- Add watch_out only on the 2-5 stops where a reviewer should slow down and verify something concrete (caller impact, \
+error handling, concurrency or cancellation, data or migration safety, implicit assumptions or subtle edge cases). Name \
+the specific scenario or caller to check.\n\n\
+Do not write review notes with add_note during a tour; keep findings and judgment calls in watch_out. In the \
+conversation, say only that the tour is ready (and to open the changes with c if not looking at them).";
+
+const TOUR_DIAGRAM: &str = "Add a lightweight flow or architecture diagram to the current tour of this pull request \
+using set_tour_diagram. Include 3-8 concise nodes (`id`, `label`, optional `detail`, `kind`: context|added|changed|removed, \
+and 1-based `stop` links on every added/changed/removed node and any context node that maps to an existing tour stop so \
+clicking a node jumps straight to that stop) and labeled `edges` (`from`, `to`, optional `label`, optional `dashed` for \
+removed or indirect paths) showing what this pull request changes and how the pieces connect. Keep all existing stops \
+intact. In the conversation, say only that the diagram is ready.";
 
 const TRIAGE: &str = "Look at the pull requests waiting on my review and tell me which to review first, and why, in \
 a short ordered list: what's holding someone up, what's small and quick, what's risky or failing, and what can wait. \
@@ -134,6 +168,35 @@ Name each as owner/repo#number.";
 /// The tour Red Pen asks for from the Tour button, the same as `ask.tour` sends.
 pub fn tour() -> &'static str {
     TOUR
+}
+
+/// The tour prompt tailored to the user's diagram preference, standing Settings instructions, and any per-run focus.
+pub fn tour_for(diagrams: crate::TourDiagrams, extra_instructions: &str, focus: &str) -> String {
+    let mut prompt = match diagrams {
+        crate::TourDiagrams::WhenHelpful => TOUR.to_string(),
+        crate::TourDiagrams::Always => format!(
+            "{TOUR}\n\nImportant: always include a `diagram` (3-8 concise nodes linked to 1-based stops, with labeled edges)."
+        ),
+        crate::TourDiagrams::Off => {
+            format!("{TOUR}\n\nDo not include a `diagram` in this tour.")
+        }
+    };
+    let extra = extra_instructions.trim();
+    if !extra.is_empty() {
+        prompt.push_str("\n\nAdditional standing instructions from the reviewer:\n");
+        prompt.push_str(extra);
+    }
+    let focus = focus.trim();
+    if !focus.is_empty() {
+        prompt.push_str("\n\nFor this specific tour, pay special attention to:\n");
+        prompt.push_str(focus);
+    }
+    prompt
+}
+
+/// Asks the agent to attach a diagram to the pull request's existing tour without rebuilding its stops.
+pub fn tour_diagram() -> &'static str {
+    TOUR_DIAGRAM
 }
 
 /// Every prompt, Red Pen's first and then the first nine of `own`, each with its Command.
@@ -256,5 +319,25 @@ mod tests {
         let read: OwnPrompt =
             toml::from_str("name = \"Mine\"\ntext = \"Look.\"\nabout = \"queue\"").unwrap();
         assert_eq!(read.about, About::Queue);
+    }
+
+    #[test]
+    fn tour_for_composes_diagram_mode_standing_instructions_and_per_run_focus() {
+        let prompt = super::tour_for(
+            crate::TourDiagrams::Always,
+            "Check SQL migrations.",
+            "Focus on auth and retry backoff.",
+        );
+        assert!(prompt.contains("always include a `diagram`"));
+        assert!(prompt.contains(
+            "Additional standing instructions from the reviewer:\nCheck SQL migrations."
+        ));
+        assert!(prompt.contains(
+            "For this specific tour, pay special attention to:\nFocus on auth and retry backoff."
+        ));
+        let plain = super::tour_for(crate::TourDiagrams::Off, "  ", "");
+        assert!(plain.contains("Do not include a `diagram`"));
+        assert!(!plain.contains("Additional standing instructions"));
+        assert!(!plain.contains("For this specific tour"));
     }
 }

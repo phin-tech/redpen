@@ -172,9 +172,10 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     // ⌃⌘S is the Mac's key for a sidebar, which the changed files are, and works with a note being written too.
     ("ctrl-primary-s", "changes.files", Some("Changes")),
     ("shift-f", "changes.files", Some(CHANGES)),
-    // The tour an agent made: start it or go on, and back. Escape ends it, as it closes the changes.
+    // The tour an agent made: start it or go on, back, and jump to its overview. Escape puts it away.
     ("t", "changes.tour", Some(CHANGES)),
     ("shift-t", "changes.tour-back", Some(CHANGES)),
+    ("0", "changes.tour-overview", Some(CHANGES)),
     ("primary-enter", "changes.review", Some(CHANGES)),
     // In the review being written, the same key posts it.
     (

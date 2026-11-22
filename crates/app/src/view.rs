@@ -12,11 +12,13 @@ use gpui_kit::component::empty::{
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab as Segment, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, StyledExt as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, InteractiveElementExt as _, Selectable as _, StyledExt as _, TitleBar, h_flex,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::{Timestamp, Zoned};
@@ -25,7 +27,7 @@ use redpen_core::{
     Reviewer, SORTS, Section, SnoozeFor, Verdict, mark_said,
 };
 use rust_i18n::t;
-use typecase::shell::{self, Footer, Lead};
+use typecase::shell::{self, Footer};
 use typecase::{
     Choice, DateEvent, DatePrompt, FilterBar, FilterBarEvent, Filters, SavedSearches,
     SavedSearchesEvent,
@@ -39,7 +41,7 @@ use crate::queue::{Queue, Talk};
 use crate::shortcuts::{CONTEXT, RunAction};
 use crate::sidebar::{self, Place};
 use crate::{leader, marks, queue, restore, searches, settings, specialists, theme, when};
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use redpen_core::local::{self, Checkout};
 use typecase::agent::{AgentEvent, AgentPanel};
@@ -137,7 +139,9 @@ pub fn open_with(
         window_min_size: Some(size(px(480.), px(320.))),
         titlebar: Some(TitlebarOptions {
             title: Some("Red Pen".into()),
-            ..TitleBar::title_bar_options()
+            appears_transparent: true,
+            // Vertically centered inside the 48px unified split-view column toolbar.
+            traffic_light_position: Some(point(px(16.), px(17.))),
         }),
         // Captures run hidden, so they never take over the screen.
         show: !cfg!(feature = "screenshot"),
@@ -170,8 +174,68 @@ const CHANGES_LEAST: f32 = 560. / 13.;
 const AGENT_WIDTH: f32 = 26.;
 
 /// The sidebar's width, in rems, and the narrowest window it shows in: below that, the lists need the room more.
-const SIDEBAR_WIDTH: f32 = 13.;
+const SIDEBAR_WIDTH: f32 = 13.5;
 const SIDEBAR_LEAST: f32 = 1000. / 13.;
+
+/// Height of the unified column-aligned top toolbar across Sidebar, Queue, and Detail.
+const TOOLBAR_HEIGHT: Pixels = px(48.);
+
+/// Left inset reserved for macOS traffic-light buttons on whichever column sits at the leading edge.
+pub(crate) fn traffic_light_pad(window: &Window) -> Pixels {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        px(82.)
+    } else {
+        px(12.)
+    }
+}
+
+/// Tracks mouse-down state for dragging the window from any column's unified top toolbar.
+struct DragChrome {
+    should_move: bool,
+}
+
+impl Render for DragChrome {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Builds a 48px draggable window-chrome bar for the top of a split-view column, supporting native
+/// macOS window drag and titlebar double-click zoom without swallowing clicks on interactive children.
+pub(crate) fn drag_bar(id: &'static str, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let state = window.use_state(cx, |_, _| DragChrome { should_move: false });
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(TOOLBAR_HEIGHT)
+        .w_full()
+        .items_center()
+        .window_control_area(WindowControlArea::Drag)
+        .when(cfg!(target_os = "macos"), |bar| {
+            bar.on_double_click(|_, window, _| window.titlebar_double_click())
+        })
+        .on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
+            state.should_move = false;
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            window.listener_for(&state, |state, _, _, _| {
+                state.should_move = true;
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            window.listener_for(&state, |state, _, _, _| {
+                state.should_move = false;
+            }),
+        )
+        .on_mouse_move(window.listener_for(&state, |state, _, window, _| {
+            if state.should_move {
+                state.should_move = false;
+                window.start_window_move();
+            }
+        }))
+}
 
 /// How the selection came to move, which says whether it takes Local Changes' place in the middle column.
 #[derive(Clone, Copy)]
@@ -754,8 +818,8 @@ impl MainView {
         }
     }
 
-    /// Passes your reply to a note of the agent's to it, in the pull request's thread, and shows the panel to see it
-    /// answer, leaving you in the diff.
+    /// Passes your reply or request to the agent, in the pull request's thread. Shows the panel when requested,
+    /// leaving tours and stop-level questions quiet so they don't hijack the diff layout.
     fn reply_to_agent(&mut self, replied: &Replied, window: &mut Window, cx: &mut Context<Self>) {
         // The examples' notes are made up, and the agent doesn't talk about them.
         if self.examples(cx) {
@@ -766,8 +830,79 @@ impl MainView {
         };
         let (pull, message) = (replied.pull.clone(), replied.message.clone());
         panel.update(cx, |panel, cx| panel.send_in(Some(pull), message, cx));
-        self.set_show_agent(true, cx);
+        if replied.show_panel {
+            self.set_show_agent(true, cx);
+        }
         cx.notify();
+    }
+
+    /// Asks the agent for a tour quietly inside Changes without popping open the Agent panel.
+    fn ask_for_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            self.said =
+                Some(t!("The agent doesn't talk about made-up pull requests.").into_owned());
+            return cx.notify();
+        }
+        if self.pull_to_ask(cx).is_none() {
+            return;
+        }
+        if self.changes.is_none() {
+            self.show_changes(true, window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| changes.request_tour(cx));
+        }
+    }
+
+    /// Opens Changes (if needed) and shows the Build / Rebuild Tour… dialog for per-run focus and diagram choice.
+    fn rebuild_pull_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.examples(cx) {
+            self.said =
+                Some(t!("The agent doesn't talk about made-up pull requests.").into_owned());
+            return cx.notify();
+        }
+        if self.pull_to_ask(cx).is_none() {
+            return;
+        }
+        if self.changes.is_none() {
+            self.show_changes(true, window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| changes.rebuild_tour_prompt(window, cx));
+        }
+    }
+
+    /// Opens the pull request's changes directly into its Tour rail.
+    fn start_pull_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.is_none() {
+            self.show_changes(true, window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| changes.start_tour(cx));
+        }
+    }
+
+    /// Opens the pull request's changes directly at a specific zero-based stop of its tour.
+    fn start_pull_tour_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.is_none() {
+            self.show_changes(true, window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| changes.jump_to_stop(index, cx));
+        }
+    }
+
+    /// Opens the pull request's tour in Changes and quietly asks the agent to attach a flow diagram to it.
+    fn generate_pull_tour_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes.is_none() {
+            self.show_changes(true, window, cx);
+        }
+        if let Some(changes) = self.changes.clone() {
+            changes.update(cx, |changes, cx| {
+                changes.start_tour(cx);
+                changes.request_tour_diagram(cx);
+            });
+        }
     }
 
     /// Opens the selected pull request's changes over the lists, and asks the Forge for them if they're not to hand.
@@ -1898,16 +2033,20 @@ impl MainView {
                         });
                     })
             });
+        let hairline = shell::hairline(cx.theme());
+        let recessed = shell::recessed_colour(cx.theme());
+        let _ = border;
         h_flex()
             .id("tabs-strip")
             .w_full()
             .gap_1()
             .px_4()
             .py_1p5()
+            .bg(recessed)
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
             .border_b_1()
-            .border_color(border)
+            .border_color(hairline)
             .children(tabs)
             .into_any_element()
     }
@@ -2310,6 +2449,16 @@ impl MainView {
                 "changes.tour-back" => {
                     return changes.update(cx, |changes, cx| changes.tour_back(cx));
                 }
+                "changes.tour-overview" => {
+                    return changes.update(cx, |changes, cx| changes.tour_overview(cx));
+                }
+                "changes.tour-diagram" => {
+                    return changes.update(cx, |changes, cx| changes.tour_diagram_action(cx));
+                }
+                "changes.tour-rebuild" => {
+                    return changes
+                        .update(cx, |changes, cx| changes.rebuild_tour_prompt(window, cx));
+                }
                 "changes.tour-end" => {
                     return changes.update(cx, |changes, cx| changes.tour_hide(cx));
                 }
@@ -2429,6 +2578,7 @@ impl MainView {
                             &Replied {
                                 pull: topic,
                                 message: prompt,
+                                show_panel: true,
                             },
                             window,
                             cx,
@@ -2443,6 +2593,7 @@ impl MainView {
                             &Replied {
                                 pull: topic,
                                 message: prompt,
+                                show_panel: true,
                             },
                             window,
                             cx,
@@ -2502,7 +2653,7 @@ impl MainView {
             "ask.since" => self.ask_prompt(name, window, cx),
             "ask.house" => self.ask_prompt(name, window, cx),
             "ask.answers" => self.ask_prompt(name, window, cx),
-            "ask.tour" => self.ask_prompt(name, window, cx),
+            "ask.tour" => self.ask_for_tour(window, cx),
             "ask.triage" => self.ask_prompt(name, window, cx),
             "ask.specialists" => self.review_with_specialists(cx),
             "ask.stop-specialists" => self.stop_specialists(cx),
@@ -2527,6 +2678,8 @@ impl MainView {
             "open.with-8" => self.run_open_with(name, cx),
             "open.with-9" => self.run_open_with(name, cx),
             "queue.pick" => self.pick_pull(window, cx),
+            "changes.tour" => self.start_pull_tour(window, cx),
+            "changes.tour-rebuild" => self.rebuild_pull_tour(window, cx),
             // Notes are written on the changes, so without them open these do nothing.
             "changes.note"
             | "changes.ink"
@@ -2544,8 +2697,9 @@ impl MainView {
             | "changes.show-house"
             | "changes.show-tour"
             | "changes.show-all"
-            | "changes.tour"
             | "changes.tour-back"
+            | "changes.tour-diagram"
+            | "changes.tour-overview"
             | "changes.tour-end"
             | "changes.propose"
             | "changes.review"
@@ -3231,13 +3385,9 @@ impl MainView {
         cx.notify();
     }
 
-    /// The switch over the middle column between the pull request's description, changes and checks.
+    /// The pill segmented switch centered in the Detail toolbar between Description, Changes, and Checks.
     fn switcher(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let showing = self.showing();
-        let selected = Showing::ALL
-            .iter()
-            .position(|each| *each == showing)
-            .unwrap_or(0);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         // The checks' tab says how they stand before it's chosen, by shape and colour as the row's lane does.
@@ -3255,35 +3405,82 @@ impl MainView {
                     queue::Patch::Loaded(text) => Some(files_in(text)),
                     _ => None,
                 });
-        let tabs = Showing::ALL.map(|each| {
+        let segments = Showing::ALL.into_iter().enumerate().map(|(at, each)| {
+            let active = each == showing;
             let (icon, color) = match each {
-                Showing::Description => (IconName::FileText, muted),
-                Showing::Changes => (IconName::Diff, muted),
+                Showing::Description => (
+                    IconName::FileText,
+                    if active {
+                        theme.tab_active_foreground
+                    } else {
+                        muted
+                    },
+                ),
+                Showing::Changes => (
+                    IconName::Diff,
+                    if active {
+                        theme.tab_active_foreground
+                    } else {
+                        muted
+                    },
+                ),
                 Showing::Checks => checks,
             };
-            Segment::new()
-                .prefix(Icon::new(icon).small().text_color(color).ml_3())
-                .label(each.label())
-                .when_some(files.filter(|_| each == Showing::Changes), |tab, files| {
-                    tab.suffix(shell::count(files, cx).mr_3())
+            h_flex()
+                .id(("showing-segment", at))
+                .items_center()
+                .gap_1p5()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .text_xs()
+                .font_medium()
+                .when_else(
+                    active,
+                    |seg| {
+                        seg.bg(theme.tab_active)
+                            .text_color(theme.tab_active_foreground)
+                            .border_1()
+                            .border_color(shell::hairline(theme))
+                            .shadow_xs()
+                    },
+                    |seg| {
+                        seg.border_1()
+                            .border_color(gpui_kit::transparent_black())
+                            .text_color(muted)
+                            .hover(|seg| seg.text_color(theme.foreground))
+                    },
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show(each, window, cx);
+                }))
+                .child(Icon::new(icon).xsmall().text_color(color))
+                .child(each.label())
+                .when_some(files.filter(|_| each == Showing::Changes), |seg, count| {
+                    seg.child(
+                        div()
+                            .text_xs()
+                            .text_color(if active {
+                                theme.tab_active_foreground.opacity(0.75)
+                            } else {
+                                muted
+                            })
+                            .child(count.to_string()),
+                    )
                 })
         });
-        // Tabs across the column, the one showing underlined in the accent, so it reads as where you are and the
-        // others as places to go.
-        div()
+        h_flex()
             .debug_selector(|| "switcher".into())
-            .w_full()
-            .px_2()
             .tour_target("switcher")
-            .child(
-                TabBar::new("showing")
-                    .underline()
-                    .selected_index(selected)
-                    .children(tabs)
-                    .on_click(cx.listener(|this, at: &usize, window, cx| {
-                        this.show(Showing::ALL[*at], window, cx);
-                    })),
-            )
+            .items_center()
+            .p(px(3.))
+            .gap_0p5()
+            .rounded_full()
+            .bg(theme.tab_bar_segmented)
+            .border_1()
+            .border_color(shell::hairline(theme))
+            .children(segments)
             .into_any_element()
     }
 
@@ -3357,6 +3554,10 @@ impl MainView {
                 )
                 .into_any_element(),
             Some(Ok(checks)) => v_flex()
+                .rounded_lg()
+                .bg(shell::recessed_colour(theme))
+                .border_1()
+                .border_color(shell::hairline(theme))
                 .children(checks.into_iter().enumerate().map(|(at, check)| {
                     let (icon, color) = match check.state {
                         Checks::Failing => (IconName::CircleX, theme.danger),
@@ -3372,9 +3573,12 @@ impl MainView {
                     h_flex()
                         .id(("check", at))
                         .items_start()
-                        .gap_2()
-                        .py_2()
-                        .when(at > 0, |row| row.border_t_1().border_color(theme.border))
+                        .gap_2p5()
+                        .px_3p5()
+                        .py_2p5()
+                        .when(at > 0, |row| {
+                            row.border_t_1().border_color(shell::hairline(theme))
+                        })
                         .child(
                             Icon::new(icon)
                                 .small()
@@ -3448,7 +3652,8 @@ impl MainView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .p_4()
+            .px_6()
+            .py_5()
             .gap_3()
             .overflow_y_scroll()
             .track_scroll(&self.preview_scroll)
@@ -3482,7 +3687,14 @@ impl MainView {
     }
 
     /// The selected pull request in full: who's said what, its checks, and its description.
-    fn preview_pane(&self, item: &Item, full: bool, cx: &App) -> AnyElement {
+    fn preview_pane(
+        &self,
+        item: &Item,
+        full: bool,
+        rem: Pixels,
+        view: WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
         let theme = cx.theme();
         let pull = &item.pull;
         let fact_of = |label: String, value: AnyElement| {
@@ -3528,6 +3740,10 @@ impl MainView {
             Checks::Passing => t!("passing"),
             Checks::None => t!("none"),
         };
+        let tour = self
+            .queue
+            .as_ref()
+            .and_then(|queue| queue.read(cx).tour_on(&pull.key(), &pull.head, cx));
         let body = pull.body.trim();
         v_flex()
             .id("preview")
@@ -3544,13 +3760,7 @@ impl MainView {
                         .px_8()
                         .py_6()
                 },
-                |pane| {
-                    pane.flex_1()
-                        .min_w_0()
-                        .h_full()
-                        // The panel it's in is outlined while the keys are in it, so it needs no edge of its own.
-                        .p_4()
-                },
+                |pane| pane.flex_1().min_w_0().h_full().px_6().py_5(),
             )
             .when(!full, |pane| pane.tour_target("preview"))
             .overflow_y_scroll()
@@ -3627,7 +3837,14 @@ impl MainView {
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .max_w(rems(46.))
+                    .px_4()
+                    .py_3()
+                    .gap_1p5()
+                    .rounded_lg()
+                    .bg(shell::recessed_colour(theme))
+                    .border_1()
+                    .border_color(shell::hairline(theme))
                     .child(fact(t!("Author").into_owned(), pull.author.clone()))
                     .child(fact(
                         t!("Opened").into_owned(),
@@ -3735,7 +3952,131 @@ impl MainView {
                         )
                     }),
             )
-            .child(div().mt_2().h(px(1.)).bg(theme.border))
+            .when_some(tour, |pane, tour| {
+                let stops = tour.stops.len();
+                let watch_outs = tour.watch_out_count();
+                pane.child(
+                    v_flex()
+                        .id("preview-tour-card")
+                        .max_w(rems(46.))
+                        .px_4()
+                        .py_3()
+                        .gap_1p5()
+                        .rounded_lg()
+                        .bg(shell::recessed_colour(theme))
+                        .border_1()
+                        .border_color(shell::hairline(theme))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(IconName::Bot)
+                                        .xsmall()
+                                        .flex_none()
+                                        .text_color(theme.primary),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(t!("Tour").into_owned()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tour.title.clone()),
+                                )
+                                .when(tour.diagram.is_none() && !self.examples(cx), |row| {
+                                    let view = view.clone();
+                                    row.child(
+                                        Button::new("preview-generate-diagram")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::Plus)
+                                            .label(t!("Generate Diagram").into_owned())
+                                            .on_click(move |_, window, cx| {
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.generate_pull_tour_diagram(window, cx);
+                                                });
+                                            }),
+                                    )
+                                })
+                                .child(command_button(
+                                    "preview-start-tour",
+                                    t!("Start Tour"),
+                                    "changes.tour",
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("%{count} stops", count = stops).into_owned())
+                                .when(watch_outs > 0, |row| {
+                                    row.child("·").child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_color(theme.warning)
+                                            .child(Icon::new(IconName::TriangleAlert).xsmall())
+                                            .child(
+                                                t!("%{count} to look out for", count = watch_outs)
+                                                    .into_owned(),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .when(!tour.summary.is_empty(), |card| {
+                            card.child(
+                                div().text_sm().text_color(theme.foreground).child(
+                                    TextView::markdown(
+                                        SharedString::from(format!("preview-tour-{}", tour.id)),
+                                        tour.summary.clone(),
+                                    )
+                                    .selectable(true),
+                                ),
+                            )
+                        })
+                        .when_some(tour.diagram.as_ref(), |card, diagram| {
+                            let view = view.clone();
+                            let stop_titles: Vec<String> =
+                                tour.stops.iter().map(|stop| stop.title.clone()).collect();
+                            let on_stop: crate::diagram::OnStop =
+                                std::rc::Rc::new(move |index, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.start_pull_tour_at(index, window, cx);
+                                    });
+                                });
+                            card.child(
+                                div()
+                                    .pt_2()
+                                    .mt_1()
+                                    .border_t_1()
+                                    .border_color(shell::hairline(theme))
+                                    .child(crate::diagram::render_diagram(
+                                        "preview-tour-diagram",
+                                        diagram,
+                                        &stop_titles,
+                                        None,
+                                        rem,
+                                        shell::recessed_colour(theme),
+                                        None,
+                                        on_stop,
+                                        cx,
+                                    )),
+                            )
+                        }),
+                )
+            })
+            .child(div().mt_2().h(px(1.)).bg(shell::hairline(theme)))
             .child(if body.is_empty() {
                 div()
                     .text_color(theme.muted_foreground)
@@ -3756,7 +4097,7 @@ impl MainView {
                     )
                     .into_any_element()
             })
-            .child(div().h(px(1.)).bg(theme.border))
+            .child(div().h(px(1.)).bg(shell::hairline(theme)))
             .child(self.conversation(item, cx))
             .into_any_element()
     }
@@ -3781,8 +4122,16 @@ impl MainView {
             Checks::Passing => Some((IconName::CircleCheck, theme.success)),
             Checks::None => None,
         };
+        let row_group = SharedString::from(format!("row-{}", pull.key()));
+        let row_group_age = row_group.clone();
+        let row_group_actions = row_group.clone();
+        let changes_view = view.clone();
+        let open_url = pull.url.clone();
+        let hover_backdrop = theme.colors.list;
         h_flex()
             .id(SharedString::from(pull.key()))
+            .group(row_group)
+            .relative()
             .debug_selector({
                 let key = pull.key();
                 move || key
@@ -3793,13 +4142,8 @@ impl MainView {
             .px_3()
             .py_1p5()
             .rounded_md()
-            // Reserve the selection border so moving through the list never moves its rows.
-            .border_1()
-            .border_color(gpui_kit::transparent_black())
             .when(selected, |row| {
-                row.bg(theme.list_active)
-                    .border_color(theme.list_active_border)
-                    .tour_target("selected")
+                row.bg(theme.list_active).tour_target("selected")
             })
             .hover(|row| row.bg(theme.list_hover))
             .on_click({
@@ -3864,6 +4208,7 @@ impl MainView {
                                     .flex_none()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
+                                    .group_hover(row_group_age, |el| el.invisible())
                                     .child(age(pull.activity)),
                             ),
                     )
@@ -3925,12 +4270,65 @@ impl MainView {
                         },
                     ),
             )
+            // Quiet OrbStack-style hover quick-actions painted over the top-right without shifting the title.
+            .child(
+                h_flex()
+                    .absolute()
+                    .top_1()
+                    .right_1p5()
+                    .items_center()
+                    .gap_0p5()
+                    .px_1()
+                    .rounded_md()
+                    .bg(hover_backdrop)
+                    .invisible()
+                    .group_hover(row_group_actions, |bar| bar.visible())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        gpui_kit::component::button::Button::new(SharedString::from(format!(
+                            "row-changes-{}",
+                            pull.key()
+                        )))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Diff)
+                        .accessibility_label(t!("Review Changes").into_owned())
+                        .tooltip(t!("Review Changes").into_owned())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            let _ = changes_view.update(cx, |this, cx| {
+                                this.click_row(index, window, cx);
+                                if this.changes.is_none() {
+                                    this.run("queue.changes", window, cx);
+                                }
+                            });
+                        }),
+                    )
+                    .when(!open_url.is_empty(), |bar| {
+                        let url = open_url.clone();
+                        bar.child(
+                            gpui_kit::component::button::Button::new(SharedString::from(format!(
+                                "row-open-{}",
+                                pull.key()
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ExternalLink)
+                            .accessibility_label(t!("Open in Browser").into_owned())
+                            .tooltip(t!("Open in Browser").into_owned())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.open_url(&url);
+                            }),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
-    /// The sidebar: Everything and each of the lists, with how many are in each before any filter, then the Saved
-    /// Searches, and what the footer would say at its foot. The place the filter bar's filter is, is lit.
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The sidebar: traffic lights + sidebar toggle at top, Places and Saved Searches in the middle,
+    /// and the sync/status footer pinned cleanly at the foot.
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let places: Vec<(Place, usize)> = self.queue.as_ref().map_or_else(
             || vec![(Place::All, 0), (Place::Review, 0), (Place::Mine, 0)],
             |queue| {
@@ -3942,26 +4340,78 @@ impl MainView {
                     .collect()
             },
         );
+        let header = drag_bar("sidebar-toolbar", window, cx)
+            .pl(traffic_light_pad(window))
+            .pr_2()
+            .child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        crate::changes::Hinted {
+                            button: gpui_kit::component::button::Button::new(
+                                "sidebar-toggle-in-rail",
+                            )
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelLeft)
+                            .accessibility_label(t!("Hide Sidebar").into_owned()),
+                            id: ElementId::from("sidebar-toggle-hint"),
+                            title: t!("Hide Sidebar").into_owned(),
+                            detail: t!("Shows or hides the sidebar.").into_owned(),
+                            key: Some("alt-cmd-s"),
+                        }
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(RunAction {
+                                    name: "view.sidebar",
+                                }),
+                                cx,
+                            );
+                        }),
+                    ),
+            );
         let here = Place::of(self.filter.read(cx).filters());
         let theme = cx.theme();
+        let hairline = shell::hairline(theme);
         let rows = places.into_iter().map(|(place, count)| {
             let shown = here == Some(place);
-            // Its own height always, so a long list scrolls rather than squeezing its rows.
-            shell::sidebar_row(shown, cx)
+            h_flex()
                 .id(place.command())
                 .debug_selector(move || format!("place {}", place.title()))
+                .w_full()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .rounded_md()
+                .text_sm()
+                .when_else(
+                    shown,
+                    |row| {
+                        row.bg(theme.primary)
+                            .text_color(theme.primary_foreground)
+                            .font_medium()
+                    },
+                    |row| {
+                        row.text_color(theme.sidebar_foreground)
+                            .hover(|row| row.bg(theme.sidebar_accent))
+                    },
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.run(place.command(), window, cx);
                 }))
                 .child(
                     h_flex()
                         .min_w_0()
+                        .items_center()
                         .gap_2()
-                        .child(
-                            Icon::new(place.icon())
-                                .small()
-                                .when(shown, |icon| icon.text_color(theme.primary)),
-                        )
+                        .child(Icon::new(place.icon()).small().text_color(if shown {
+                            theme.primary_foreground
+                        } else {
+                            theme.muted_foreground
+                        }))
                         .child(
                             div()
                                 .min_w_0()
@@ -3974,7 +4424,11 @@ impl MainView {
                         div()
                             .flex_none()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(if shown {
+                                theme.primary_foreground.opacity(0.85)
+                            } else {
+                                theme.muted_foreground
+                            })
                             .child(count.to_string()),
                     )
                 })
@@ -3984,6 +4438,11 @@ impl MainView {
             .w(rems(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(hairline)
+            .child(header)
             .child(
                 // Scrolls when there are more Saved Searches than fit, above the footer.
                 v_flex()
@@ -3994,12 +4453,29 @@ impl MainView {
                     .px_2()
                     .pb_2()
                     .gap_0p5()
+                    .child(
+                        div()
+                            .px_2p5()
+                            .pt_1()
+                            .pb_1()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("Places").into_owned()),
+                    )
                     .children(rows)
                     // Typecase's list has its own heading, with + to save what's shown.
-                    .child(div().pt_4())
+                    .child(div().pt_3())
                     .child(self.saved.clone()),
             )
-            .child(self.footer(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(hairline)
+                    .child(self.footer(cx)),
+            )
+            .into_any_element()
     }
 
     fn footer(&self, cx: &App) -> impl IntoElement {
@@ -4529,11 +5005,13 @@ impl Render for MainView {
         let shown = (self.preview && !self.full)
             .then(|| self.active_item(cx))
             .flatten();
+        let rem = window.rem_size();
+        let self_weak = cx.entity().downgrade();
         let preview = shown.as_ref().map(|item| {
             if self.checks {
                 self.checks_pane(item, cx)
             } else {
-                self.preview_pane(item, false, cx)
+                self.preview_pane(item, false, rem, self_weak.clone(), cx)
             }
         });
         // Over a pull request's description, changes or checks, the switch between them; Local Changes have only
@@ -4546,12 +5024,18 @@ impl Render for MainView {
                     .is_none_or(|changes| changes.read(cx).of_pull().is_some())
             })
             .map(|item| self.switcher(item, cx));
+        let visible_count = index;
+        let queue_refreshing = self
+            .queue
+            .as_ref()
+            .is_some_and(|queue| queue.read(cx).refreshing);
         let sheet = self
             .full
             .then(|| self.active_item(cx).or_else(|| self.selected_item(cx)))
             .flatten()
             .map(|item| {
-                div()
+                let hairline = shell::hairline(cx.theme());
+                v_flex()
                     .debug_selector(|| "sheet".into())
                     .absolute()
                     .top_0()
@@ -4559,10 +5043,54 @@ impl Render for MainView {
                     .size_full()
                     // Clicks stop here, so one on the sheet doesn't open the row under it.
                     .occlude()
-                    .p_4()
                     // Opaque: rows showing through the margin round the sheet were only clutter.
                     .bg(cx.theme().background)
-                    .child(self.preview_pane(&item, true, cx))
+                    .child(
+                        drag_bar("sheet-toolbar", window, cx)
+                            .pl(traffic_light_pad(window))
+                            .pr_3()
+                            .gap_2()
+                            .border_b_1()
+                            .border_color(hairline)
+                            .child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(
+                                        gpui_kit::component::button::Button::new("sheet-close")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::ChevronLeft)
+                                            .label(t!("Back").into_owned())
+                                            .on_click(|_, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(RunAction { name: "view.back" }),
+                                                    cx,
+                                                );
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(format!(
+                                        "{}#{} · {}",
+                                        item.pull.repo, item.pull.number, item.pull.title
+                                    )),
+                            ),
+                    )
+                    .child(div().flex_1().min_h_0().p_4().child(self.preview_pane(
+                        &item,
+                        true,
+                        rem,
+                        self_weak.clone(),
+                        cx,
+                    )))
             });
         let theme = cx.theme();
         let prompt = self.date_prompt.as_ref().map(|(prompt, _)| prompt.clone());
@@ -4581,8 +5109,7 @@ impl Render for MainView {
             restore::agent_width(cx).unwrap_or(AGENT_WIDTH * rem)
         });
         let width = f32::from(window.viewport_size().width);
-        let gutter = shell::GUTTER * rem;
-        let sidebar_room = SIDEBAR_WIDTH * rem + gutter;
+        let sidebar_room = SIDEBAR_WIDTH * rem;
         let cramped_by = |taken: f32| {
             self.changes.is_some()
                 && width - agent_width - self.queue_width * rem - taken < CHANGES_LEAST * rem
@@ -4614,22 +5141,24 @@ impl Render for MainView {
                     .h_full()
                     .items_center()
                     .justify_center()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("Select a pull request to read it here.").into_owned())
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground.opacity(0.65))
+                            .child(t!("No Selection").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground.opacity(0.65))
+                            .child(t!("Select a pull request to read it here.").into_owned()),
+                    )
                     .into_any_element(),
             ),
             (None, None) => None,
         };
-        let middle = middle.map(|middle| match switcher {
-            Some(switcher) => v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(switcher)
-                .child(h_flex().flex_1().min_h_0().w_full().child(middle))
-                .into_any_element(),
-            None => middle,
-        });
         let rows = match empty {
             // Asking is a wait: rows' worth of placeholders hold the list's place, and the steps say how far.
             Some((IconName::Loader, empty)) => v_flex()
@@ -4721,33 +5250,193 @@ impl Render for MainView {
                 .w_full()
                 .child(self.tab_strip(cx))
         });
-        // The panel with the keys is outlined: the queue's, unless they're in the pull request, its changes or the
-        // Agent panel.
-        // The Agent panel says nothing of its focus, so the queue is the one with the keys when they're the lists' own
-        // or the filter bar's.
-        let queue_active = !self.in_preview
-            && self.changes.is_none()
-            && (self.focus.is_focused(window) || self.filter.read(cx).is_focused(window, cx));
-        // The Agent panel says when they're in it; otherwise, not in the queue's, they're the pull request's.
-        let agent_active = self
-            .agent
-            .as_ref()
-            .is_some_and(|(panel, _)| panel.read(cx).has_focus(window, cx));
-        let middle_active = !queue_active && !agent_active;
-        let theme = cx.theme();
+        let (bg, fg, muted, sidebar_bg, list_bg, hairline) = {
+            let theme = cx.theme();
+            (
+                theme.background,
+                theme.foreground,
+                theme.muted_foreground,
+                theme.sidebar,
+                theme.colors.list,
+                shell::hairline(theme),
+            )
+        };
         // Put away with ⌘B, but only while a pull request is shown in its place: with nothing selected it stays.
         let queue_hidden = restore::queue_hidden(cx);
-        let queue_column = shell::panel(queue_active, cx)
+        let show_queue = !cramped && !self.full && (!queue_hidden || !shows_pull);
+
+        let queue_title = if examples {
+            t!("Made-Up Pull Requests").into_owned()
+        } else if let Some(place) = Place::of(self.filter.read(cx).filters()) {
+            t!(place.title()).into_owned()
+        } else if let Some(saved) = settings::current(cx).searches.iter().find(|search| {
+            sidebar::same(
+                &Filters::from_query(&search.query, &redpen_core::filter_kinds()),
+                self.filter.read(cx).filters(),
+            )
+        }) {
+            saved.name.clone()
+        } else {
+            t!("Filtered").into_owned()
+        };
+        let queue_subtitle = if queue_refreshing {
+            t!("Refreshing…").into_owned()
+        } else if visible_count == 1 {
+            t!("1 pull request").into_owned()
+        } else {
+            t!("%{count} pull requests", count = visible_count).into_owned()
+        };
+        let can_show_sidebar = !examples && width >= SIDEBAR_LEAST * rem;
+        let queue_header = drag_bar("queue-toolbar", window, cx)
+            .when_else(
+                !show_sidebar,
+                |bar| bar.pl(traffic_light_pad(window)),
+                |bar| bar.pl_3p5(),
+            )
+            .pr_2p5()
+            .gap_2()
+            .border_b_1()
+            .border_color(hairline)
+            .when(!show_sidebar && can_show_sidebar, |bar| {
+                bar.child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            crate::changes::Hinted {
+                                button: gpui_kit::component::button::Button::new(
+                                    "sidebar-toggle-in-queue",
+                                )
+                                .ghost()
+                                .small()
+                                .icon(IconName::PanelLeftOpen)
+                                .accessibility_label(t!("Show Sidebar").into_owned()),
+                                id: ElementId::from("sidebar-open-hint"),
+                                title: t!("Show Sidebar").into_owned(),
+                                detail: t!("Shows or hides the sidebar.").into_owned(),
+                                key: Some("alt-cmd-s"),
+                            }
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(RunAction {
+                                        name: "view.sidebar",
+                                    }),
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .line_height(rems(1.15))
+                            .child(queue_title),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .line_height(rems(1.1))
+                            .text_color(muted)
+                            .child(queue_subtitle),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_0p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        crate::changes::Hinted {
+                            button: gpui_kit::component::button::Button::new("queue-refresh-btn")
+                                .ghost()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .accessibility_label(t!("Refresh").into_owned()),
+                            id: ElementId::from("queue-refresh-hint"),
+                            title: t!("Refresh").into_owned(),
+                            detail: t!("Checks your forges for new pull requests.").into_owned(),
+                            key: Some("r"),
+                        }
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(RunAction {
+                                    name: "queue.refresh",
+                                }),
+                                cx,
+                            );
+                        }),
+                    )
+                    .when(!examples, |row| {
+                        row.child(
+                            crate::changes::Hinted {
+                                button: gpui_kit::component::button::Button::new("queue-pick-btn")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .accessibility_label(t!("Review a Pull Request…").into_owned()),
+                                id: ElementId::from("queue-pick-hint"),
+                                title: t!("Review a Pull Request…").into_owned(),
+                                detail: t!(
+                                    "Opens any pull request by address or owner/repo#number."
+                                )
+                                .into_owned(),
+                                key: Some("cmd-shift-o"),
+                            }
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(RunAction { name: "queue.pick" }),
+                                    cx,
+                                );
+                            }),
+                        )
+                    }),
+            );
+        let queue_column = v_flex()
             .relative()
+            .h_full()
+            .bg(list_bg)
             .when_else(
                 has_middle,
-                |column| column.w(rems(self.queue_width)).flex_none(),
+                |column| {
+                    column
+                        .w(rems(self.queue_width))
+                        .flex_none()
+                        .border_r_1()
+                        .border_color(hairline)
+                },
                 |column| column.flex_1(),
             )
+            .child(queue_header)
+            .when(examples, |col| {
+                col.child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .text_xs()
+                        .text_color(muted)
+                        .border_b_1()
+                        .border_color(hairline)
+                        .child(
+                            t!(
+                                "None of these are real. Try any key on them: nothing you do here is kept, and no \
+                                 hooks run."
+                            )
+                            .into_owned(),
+                        ),
+                )
+            })
             .child(
                 div()
                     .debug_selector(|| "filter".into())
-                    .px_3()
+                    .px_2p5()
                     .pt_2()
                     .pb_1()
                     .child(self.filter.clone())
@@ -4769,6 +5458,172 @@ impl Render for MainView {
                         })),
                 )
             });
+
+        let local_title = self
+            .changes
+            .as_ref()
+            .filter(|changes| changes.read(cx).of_pull().is_none())
+            .map(|changes| changes.read(cx).name().to_string());
+        let detail_leading_traffic = !show_sidebar && !show_queue;
+        let detail_header = drag_bar("detail-toolbar", window, cx)
+            .when_else(
+                detail_leading_traffic,
+                |bar| bar.pl(traffic_light_pad(window)),
+                |bar| bar.pl_3(),
+            )
+            .pr_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(hairline)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1p5()
+                    .when(detail_leading_traffic && can_show_sidebar, |row| {
+                        row.child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    crate::changes::Hinted {
+                                        button: gpui_kit::component::button::Button::new(
+                                            "sidebar-toggle-in-detail",
+                                        )
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::PanelLeftOpen)
+                                        .accessibility_label(t!("Show Sidebar").into_owned()),
+                                        id: ElementId::from("sidebar-open-detail-hint"),
+                                        title: t!("Show Sidebar").into_owned(),
+                                        detail: t!("Shows or hides the sidebar.").into_owned(),
+                                        key: Some("alt-cmd-s"),
+                                    }
+                                    .on_click(
+                                        |_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(RunAction {
+                                                    name: "view.sidebar",
+                                                }),
+                                                cx,
+                                            );
+                                        },
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(queue_hidden && shows_pull && !cramped, |row| {
+                        row.child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    crate::changes::Hinted {
+                                        button: gpui_kit::component::button::Button::new(
+                                            "queue-toggle-in-detail",
+                                        )
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::PanelLeft)
+                                        .accessibility_label(t!("Show Queue").into_owned()),
+                                        id: ElementId::from("queue-open-detail-hint"),
+                                        title: t!("Show Queue").into_owned(),
+                                        detail: t!("Shows or hides the pull request queue.")
+                                            .into_owned(),
+                                        key: Some("cmd-b"),
+                                    }
+                                    .on_click(
+                                        |_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(RunAction {
+                                                    name: "queue.toggle",
+                                                }),
+                                                cx,
+                                            );
+                                        },
+                                    ),
+                                ),
+                        )
+                    })
+                    .when_some(local_title, |row, name| {
+                        row.child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(fg)
+                                .child(name),
+                        )
+                    }),
+            )
+            .child(h_flex().flex_none().items_center().children(switcher))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .items_center()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(
+                        shown.is_some()
+                            && self
+                                .changes
+                                .as_ref()
+                                .is_none_or(|c| c.read(cx).of_pull().is_some()),
+                        |row| {
+                            row.child(
+                                crate::changes::Hinted {
+                                    button: gpui_kit::component::button::Button::new(
+                                        "detail-open-web",
+                                    )
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::ExternalLink)
+                                    .accessibility_label(t!("Open in Browser").into_owned()),
+                                    id: ElementId::from("detail-open-web-hint"),
+                                    title: t!("Open in Browser").into_owned(),
+                                    detail: t!("Opens the pull request on its forge.").into_owned(),
+                                    key: Some("o"),
+                                }
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(RunAction { name: "queue.open" }),
+                                        cx,
+                                    );
+                                }),
+                            )
+                        },
+                    )
+                    .when(shows_pull, |row| {
+                        row.child(
+                            crate::changes::Hinted {
+                                button: gpui_kit::component::button::Button::new(
+                                    "detail-agent-toggle",
+                                )
+                                .ghost()
+                                .small()
+                                .icon(IconName::Bot)
+                                .selected(self.show_agent)
+                                .toggled(self.show_agent)
+                                .accessibility_label(t!("Agent").into_owned()),
+                                id: ElementId::from("detail-agent-hint"),
+                                title: t!("Agent").into_owned(),
+                                detail: t!("Shows or hides the Agent panel.").into_owned(),
+                                key: Some("cmd-shift-a"),
+                            }
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(RunAction {
+                                        name: "agent.toggle",
+                                    }),
+                                    cx,
+                                );
+                            }),
+                        )
+                    }),
+            );
+
+        let sidebar_view = show_sidebar.then(|| self.sidebar(window, cx));
         let main = v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -4790,39 +5645,19 @@ impl Render for MainView {
                 this.run(action.name, window, cx);
                 this.follow_selection(Follow::Moved, window, cx);
             }))
-            .bg(theme.sidebar)
-            .text_color(theme.foreground)
-            // With the changes open, which pull request they're of, so their heading needn't say. On the sidebar's
-            // colour, so the sidebar runs up into it.
-            .child(shell::title_bar(cx).child(match (&self.changes, examples) {
-                (Some(changes), _) => changes.read(cx).name().to_string(),
-                (None, true) => t!("Red Pen: Made-Up Pull Requests").into_owned(),
-                (None, false) => "Red Pen".to_string(),
-            }))
-            .when(examples, |this| {
-                this.child(
-                    div()
-                        .px_3()
-                        .pt_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(
-                            t!(
-                                "None of these are real. Try any key on them: nothing you do here is kept, and no \
-                                 hooks run."
-                            )
-                            .into_owned(),
-                        ),
-                )
-            })
+            .bg(bg)
+            .text_color(fg)
             .child(
-                shell::columns(if show_sidebar { Lead::Sidebar } else { Lead::Panel })
+                h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     // Dragging the edge between the queue and the pull request sets the queue's width.
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<ResizeQueue>, window, cx| {
                             let rem = f32::from(window.rem_size());
-                            // The queue starts past the sidebar, or the gutter where it would be.
-                            let lead = if show_sidebar { sidebar_room } else { gutter };
+                            let lead = if show_sidebar { sidebar_room } else { 0. };
                             let left = f32::from(event.bounds.left()) + lead;
                             let width = (f32::from(event.event.position.x) - left) / rem;
                             this.queue_width = width.clamp(QUEUE_LEAST, QUEUE_MOST);
@@ -4830,18 +5665,17 @@ impl Render for MainView {
                             cx.notify();
                         },
                     ))
-                    // The sheet covers the queue, so the queue isn't drawn under it, filter and all.
-                    .when(show_sidebar, |body| body.child(self.sidebar(cx)))
-                    .when(!cramped && !self.full && (!queue_hidden || !shows_pull), |body| {
-                        body.child(queue_column)
-                    })
-                    // The tabs run across the top of the pull request, and the Agent panel beside it is a panel of its
-                    // own, each rounded on the window's colour.
+                    .children(sidebar_view)
+                    .when(show_queue, |body| body.child(queue_column))
                     .when(has_middle, |body| {
                         body.child(
-                            shell::panel(middle_active, cx)
+                            v_flex()
                                 .relative()
                                 .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .bg(bg)
+                                .child(detail_header)
                                 .children(strip)
                                 .child(h_flex().flex_1().min_h_0().w_full().children(middle))
                                 .children(pill.map(|pill| shell::corner().child(pill)))
@@ -4853,9 +5687,13 @@ impl Render for MainView {
                     })
                     .when_some(docked_agent, |body, agent| {
                         body.child(
-                            shell::panel(agent_active, cx)
+                            div()
                                 .flex_none()
-                                .child(h_flex().flex_1().min_h_0().child(agent)),
+                                .h_full()
+                                .bg(bg)
+                                .border_l_1()
+                                .border_color(hairline)
+                                .child(h_flex().size_full().child(agent)),
                         )
                     })
                     .children(sheet),
@@ -4866,7 +5704,16 @@ impl Render for MainView {
                     .map(|menu| which_key_for(leader::KEY, &menu, Placement::Bottom, cx)),
             )
             // With the sidebar, what the footer says is at its foot.
-            .when(!show_sidebar, |main| main.child(self.footer(cx)))
+            .when(!show_sidebar, |main| {
+                main.child(
+                    div()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(hairline)
+                        .bg(sidebar_bg)
+                        .child(self.footer(cx)),
+                )
+            })
             // Last, so it's over the rest, and inside `main` so the keys it doesn't use reach the lists' context.
             .children(self.tour.as_ref().map(|(tour, _)| tour.clone()));
         // The date prompt is beside the list, not in it, so the list's keys (f, s, Escape) don't reach past it.
@@ -6926,5 +7773,90 @@ mod tests {
             "fn v() -> u32 { 3 }\n"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui_kit::test]
+    fn starting_a_tour_from_description_opens_the_tour_rail_without_opening_the_agent_panel(
+        cx: &mut TestAppContext,
+    ) {
+        let (_yours, cx) = showing_three(cx);
+        let examples = cx.update(|_, cx| queue::examples(cx)).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
+            let shared = examples.clone();
+            let main = cx.new(|cx| MainView::over(Some(shared), window, cx));
+            Root::new(main, window, cx)
+        });
+        let main = view.read_with(cx, |root, _| {
+            root.view().clone().downcast::<MainView>().unwrap()
+        });
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.run_until_parked();
+        // Select the first example pull request, which carries the built-in guided tour.
+        run(&main, "queue.down", cx);
+        assert_eq!(
+            main.read_with(cx, |view, _| view.showing()),
+            super::Showing::Description
+        );
+        assert!(
+            !main.read_with(cx, |view, _| view.show_agent),
+            "agent panel starts closed"
+        );
+        // Running changes.tour from Description opens Changes straight into the Tour rail quietly.
+        run(&main, "changes.tour", cx);
+        assert_eq!(
+            main.read_with(cx, |view, _| view.showing()),
+            super::Showing::Changes
+        );
+        assert!(
+            !main.read_with(cx, |view, _| view.show_agent),
+            "starting a tour must not pop open the Agent panel"
+        );
+        assert!(
+            cx.debug_bounds("tour-rail").is_some(),
+            "the left rail switches to the Tour guide"
+        );
+        assert!(
+            main.read_with(cx, |view, cx| view
+                .changes
+                .as_ref()
+                .is_some_and(|c| c.read(cx).tour_shown())),
+            "stop 1 is active"
+        );
+        // Step through all 4 stops to reach the wrap-up summary, then step back and check overview.
+        for _ in 0..4 {
+            run(&main, "changes.tour", cx);
+        }
+        assert!(
+            !main.read_with(cx, |view, cx| view
+                .changes
+                .as_ref()
+                .is_some_and(|c| c.read(cx).tour_shown())),
+            "past the final stop, the diff stop card closes and wrap-up shows in the rail"
+        );
+        run(&main, "changes.tour-back", cx);
+        assert!(
+            main.read_with(cx, |view, cx| view
+                .changes
+                .as_ref()
+                .is_some_and(|c| c.read(cx).tour_shown())),
+            "going back from wrap-up returns to the last stop"
+        );
+        run(&main, "changes.tour-overview", cx);
+        assert!(
+            cx.debug_bounds("tour-rail").is_some(),
+            "overview keeps the Tour rail visible"
+        );
+        // Pressing n while on a stop anchors a Note composer to that stop's lines.
+        run(&main, "changes.note", cx);
+        assert!(
+            main.read_with(cx, |view, cx| view
+                .changes
+                .as_ref()
+                .is_some_and(|c| c.read(cx).is_composing())),
+            "n opens the note composer for the current stop"
+        );
     }
 }

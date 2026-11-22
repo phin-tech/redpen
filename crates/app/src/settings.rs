@@ -11,13 +11,13 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::setting::{
     RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, TitleBar,
+    ActiveTheme, Disableable as _, Selectable as _, Sizable as _, StyledExt as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     switch::Switch,
@@ -28,7 +28,7 @@ use gpui_kit::*;
 use redpen_core::open_with::OpenWith;
 use redpen_core::{
     AcpChoice, AgentKind, Appearance, Cards, Forge, McpServer, NoteFont, NoteSize, Settings,
-    TEXT_SCALES, TokenSource, repo_to_follow, repos_to_match, step_text_scale,
+    TEXT_SCALES, TokenSource, TourDiagrams, repo_to_follow, repos_to_match, step_text_scale,
 };
 use rust_i18n::t;
 use typecase::agent_settings::{AgentSettings, AgentSettingsEvent, AgentSettingsSetup};
@@ -262,6 +262,18 @@ pub fn set_cards(cards: Cards, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.cards = cards);
 }
 
+/// When guided tours include a flow or architecture diagram: always, when helpful, or never.
+pub fn set_tour_diagrams(diagrams: TourDiagrams, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| settings.tour_diagrams = diagrams);
+}
+
+/// Standing instructions appended to every guided tour prompt.
+pub fn set_tour_instructions(instructions: String, window: &mut Window, cx: &mut App) {
+    change(window, cx, |settings| {
+        settings.tour_instructions = instructions;
+    });
+}
+
 /// Sets notes' words slanted or upright.
 pub fn set_note_italic(on: bool, window: &mut Window, cx: &mut App) {
     change(window, cx, |settings| settings.note_italic = on);
@@ -450,7 +462,8 @@ pub fn open_at(section: Option<Section>, cx: &mut App) {
         is_minimizable: false,
         titlebar: Some(TitlebarOptions {
             title: Some(t!("%{app} Settings", app = "Red Pen").into_owned().into()),
-            ..TitleBar::title_bar_options()
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(17.))),
         }),
         show: !cfg!(feature = "screenshot"),
         focus: !cfg!(feature = "screenshot"),
@@ -505,6 +518,8 @@ pub struct SettingsView {
     limit: Entity<InputState>,
     /// The folders your clones are in, as typed: commas between them.
     clones: Entity<InputState>,
+    /// Extra standing instructions appended to every guided tour prompt.
+    tour_instructions: Entity<TextareaState>,
     /// Each Account's organizations, as typed, by its id: made as the Account is first shown.
     orgs: std::collections::HashMap<i64, Entity<InputState>>,
     /// Whether Red Pen opens at login, and whether macOS wants that allowed first. Asking macOS is a call to a system
@@ -567,6 +582,15 @@ impl SettingsView {
                 .placeholder(redpen_core::clones::USUAL.join(", "))
                 .default_value(current(cx).clones.join(", "))
         });
+        let tour_instructions = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 5)
+                .placeholder(
+                    t!("e.g. Call out SQL migrations, auth checks, and breaking API changes…")
+                        .into_owned(),
+                )
+                .default_value(current(cx).tour_instructions.clone())
+        });
         let mut inputs = vec![
             cx.subscribe_in(&token, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -610,6 +634,19 @@ impl SettingsView {
                     this.limit(window, cx);
                 }
             }),
+            cx.subscribe_in(
+                &tour_instructions,
+                window,
+                |_, state, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::Blur | InputEvent::Change) {
+                        return;
+                    }
+                    let text = state.read(cx).value().trim().to_string();
+                    if text != current(cx).tour_instructions {
+                        set_tour_instructions(text, window, cx);
+                    }
+                },
+            ),
         ];
         // Asked again when the window comes forward, as after allowing it in System Settings.
         inputs.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -684,6 +721,7 @@ impl SettingsView {
             exclude,
             limit,
             clones,
+            tour_instructions,
             agent_settings,
             agent_told: None,
             _inputs: inputs,
@@ -2212,6 +2250,83 @@ fn page(
         )
         .group(
             SettingGroup::new()
+                .title(t!("Guided Tours").into_owned())
+                .item(
+                    item(
+                        t!("Tour diagrams"),
+                        resets(
+                            SettingField::render(draw(view, s, |_, _, cx| {
+                                let chosen = current(cx).tour_diagrams;
+                                let options = TourDiagrams::ALL.map(|mode| match mode {
+                                    TourDiagrams::Always => t!("Always").into_owned(),
+                                    TourDiagrams::WhenHelpful => t!("When helpful").into_owned(),
+                                    TourDiagrams::Off => t!("Never").into_owned(),
+                                });
+                                Choice::new(
+                                    "tour-diagrams",
+                                    options,
+                                    TourDiagrams::ALL.iter().position(|mode| *mode == chosen),
+                                )
+                                .on_choose(|ix, window, cx| {
+                                    set_tour_diagrams(TourDiagrams::ALL[ix], window, cx)
+                                })
+                            })),
+                            |now, default| now.tour_diagrams != default.tour_diagrams,
+                            |window, cx| {
+                                set_tour_diagrams(Settings::default().tour_diagrams, window, cx)
+                            },
+                        ),
+                    )
+                    .description(
+                        t!(
+                            "When the Agent includes a flow diagram in a guided tour. You can also generate one \
+                             directly from a tour at any time."
+                        )
+                        .into_owned(),
+                    )
+                    .keywords(["tour", "diagram", "flow", "graph", "architecture"]),
+                )
+                .item(
+                    item(
+                        t!("Extra tour instructions"),
+                        resets(
+                            SettingField::render(draw(view, s, |this, _, _| {
+                                div().w_full().child(Textarea::new(&this.tour_instructions))
+                            })),
+                            |now, default| now.tour_instructions != default.tour_instructions,
+                            {
+                                let view = view.clone();
+                                move |window, cx| {
+                                    set_tour_instructions(String::new(), window, cx);
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.tour_instructions.update(cx, |state, cx| {
+                                            state.set_value("", window, cx);
+                                        });
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .layout(Axis::Vertical)
+                    .description(
+                        t!(
+                            "Added to every tour prompt, such as invariants or risks you always want checked. \
+                             Leave blank for Red Pen's default."
+                        )
+                        .into_owned(),
+                    )
+                    .keywords([
+                        "tour",
+                        "prompt",
+                        "instructions",
+                        "custom",
+                        "focus",
+                        "review",
+                    ]),
+                ),
+        )
+        .group(
+            SettingGroup::new()
                 .title(t!("Note Text").into_owned())
                 .description(
                     t!(
@@ -2275,7 +2390,10 @@ fn page(
                             |window, cx| set_note_size(Settings::default().note_size, window, cx),
                         ),
                     )
-                    .keywords(["size", "font size", "bigger", "smaller", "notes"]),
+                    .description(
+                        t!("Applies to notes on the diff and the guided tour sidebar.").into_owned(),
+                    )
+                    .keywords(["size", "font size", "bigger", "smaller", "notes", "tour", "sidebar"]),
                 )
                 .item(
                     item(
@@ -2486,7 +2604,7 @@ fn page(
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Chosen elsewhere too, from the Agent panel's header, which the Agent settings hear of here.
         let settings = current(cx);
         let agent = Some((settings.agent, settings.acp));
@@ -2498,7 +2616,27 @@ impl Render for SettingsView {
                     .update(cx, |agent_settings, cx| agent_settings.agent_changed(cx));
             }
         }
-        let theme = cx.theme();
+        let (bg, fg, sidebar_bg, hairline) = {
+            let theme = cx.theme();
+            (
+                theme.background,
+                theme.foreground,
+                theme.sidebar,
+                typecase::shell::hairline(theme),
+            )
+        };
+        let header = crate::view::drag_bar("settings-toolbar", window, cx)
+            .pl(crate::view::traffic_light_pad(window))
+            .pr_4()
+            .bg(sidebar_bg)
+            .border_b_1()
+            .border_color(hairline)
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .child(t!("Settings").into_owned()),
+            );
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -2506,9 +2644,9 @@ impl Render for SettingsView {
             .on_action(cx.listener(|_, action: &RunAction, window, cx| {
                 commands::run(action.name, window, cx);
             }))
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(TitleBar::new().child(t!("Settings").into_owned()))
+            .bg(bg)
+            .text_color(fg)
+            .child(header)
             .child(div().flex_1().min_h_0().child(self.frame.clone()))
     }
 }

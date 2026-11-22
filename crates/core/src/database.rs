@@ -184,6 +184,8 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (subject, path, hunk_hash)
     );
     CREATE INDEX conflict_proposals_by_subject ON conflict_proposals (subject);",
+    // 22: how many times a tour has been updated in place (e.g. attaching a diagram), moving `notes_changed`.
+    "ALTER TABLE tours ADD COLUMN edits INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -821,7 +823,7 @@ impl Database {
             "SELECT COUNT(*) * 1000003 + COALESCE(MAX(id), 0) * 31 + COUNT(resolved)
                     + COALESCE(SUM(promoted), 0) * 7919 + COUNT(posted) * 104729
                     + COALESCE(SUM(edits), 0) * 179424673
-                    + (SELECT COALESCE(MAX(id), 0) * 1299709 + COUNT(*) * 15485863 FROM tours)
+                    + (SELECT COALESCE(MAX(id), 0) * 1299709 + COUNT(*) * 15485863 + COALESCE(SUM(edits), 0) * 19999999 FROM tours)
                     + (SELECT COALESCE(MAX(id), 0) * 32452843 + COUNT(*) * 49979687 FROM tour_thread)
                     + (SELECT COALESCE(MAX(id), 0) * 67867967 + COUNT(*) * 86028121 + COALESCE(SUM(dismissed), 0) * 104395301 FROM conflict_proposals)
              FROM notes",
@@ -918,6 +920,11 @@ impl Database {
         let kept = crate::tours::Tour {
             id: 0,
             title: tour.title.clone(),
+            summary: tour.summary.clone(),
+            changes: tour.changes.clone(),
+            watch_out: tour.watch_out.clone(),
+            skipped: tour.skipped.clone(),
+            diagram: tour.diagram.clone(),
             by: tour.by.clone(),
             at: Timestamp::now(),
             head: tour.head.clone(),
@@ -965,6 +972,27 @@ impl Database {
             }
             None => Ok(None),
         }
+    }
+
+    /// Attaches or replaces the diagram on the current tour for `(pull, head)` in place, keeping its stops and
+    /// thread intact. Returns `false` if there is no active tour on `head`.
+    pub fn set_tour_diagram(
+        &self,
+        pull: &str,
+        head: &str,
+        diagram: crate::tours::Diagram,
+    ) -> Result<bool, DatabaseError> {
+        let Some(mut tour) = self.tour(pull, head)? else {
+            return Ok(false);
+        };
+        let id = tour.id;
+        tour.diagram = Some(diagram);
+        let json = serde_json::to_string(&tour).expect("a tour is plain data");
+        self.connection.execute(
+            "UPDATE tours SET tour = ?1, edits = edits + 1 WHERE id = ?2",
+            params![json, id],
+        )?;
+        Ok(true)
     }
 
     /// Says `body` at stop `stop` (from zero) of the tour with id `tour`, as `by`, and says its id.
@@ -1248,9 +1276,15 @@ mod tests {
         let database = Database::in_memory().unwrap();
         let tour = |title: &str| NewTour {
             title: title.into(),
+            summary: String::new(),
+            changes: vec![],
+            watch_out: vec![],
+            skipped: None,
+            diagram: None,
             by: "Claude Code".into(),
             head: "h1".into(),
             stops: vec![Stop {
+                chapter: None,
                 path: "src/pool.rs".into(),
                 lines: Some(Lines {
                     side: Side::New,
@@ -1260,6 +1294,7 @@ mod tests {
                 code: "pub struct Pool {".into(),
                 title: "The pool".into(),
                 body: "Start here.".into(),
+                watch_out: None,
             }],
         };
         assert_eq!(database.tour("acme/api#1", "h1").unwrap(), None);

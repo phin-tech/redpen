@@ -163,6 +163,32 @@ impl Cards {
     }
 }
 
+/// When a guided tour includes a flow or architecture diagram.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TourDiagrams {
+    /// Include a flow or architecture diagram on every tour.
+    Always,
+    /// Include one whenever the pull request touches multiple components, changes flow, or shifts architecture.
+    #[default]
+    WhenHelpful,
+    /// Omit diagrams from tours unless requested explicitly with Add Diagram.
+    Off,
+}
+
+impl TourDiagrams {
+    /// Every choice, in the order the Settings window lists them.
+    pub const ALL: [TourDiagrams; 3] = [
+        TourDiagrams::Always,
+        TourDiagrams::WhenHelpful,
+        TourDiagrams::Off,
+    ];
+
+    fn is_default(&self) -> bool {
+        *self == Self::WhenHelpful
+    }
+}
+
 /// How much the Agent helps while resolving merge or rebase conflicts.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -221,6 +247,12 @@ pub struct Settings {
     /// Notes, the forge's comments, House notes and the tour's stops on a diff: blocks under their lines, or cards
     /// floating beside them. Floating, each mark is a marker in the gutter and only the one moved to is a card.
     pub cards: Cards,
+    /// When guided tours include a flow or architecture diagram: always, when helpful, or never.
+    #[serde(default, skip_serializing_if = "TourDiagrams::is_default")]
+    pub tour_diagrams: TourDiagrams,
+    /// Standing instructions appended to every guided tour prompt (empty for Red Pen's default).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tour_instructions: String,
     /// A note's words on a diff are slanted, as handwriting is; off, upright. Cards over the diff are upright either
     /// way.
     pub note_italic: bool,
@@ -335,6 +367,8 @@ impl Default for Settings {
             group_by_repo: false,
             wavy_notes: true,
             cards: Cards::default(),
+            tour_diagrams: TourDiagrams::default(),
+            tour_instructions: String::new(),
             note_italic: true,
             note_font: NoteFont::default(),
             note_size: NoteSize::default(),
@@ -646,6 +680,8 @@ mod tests {
             group_by_repo: true,
             wavy_notes: false,
             cards: Cards::Blocks,
+            tour_diagrams: super::TourDiagrams::Always,
+            tour_instructions: "Call out SQL migrations and breaking API changes.".to_string(),
             note_italic: false,
             note_font: NoteFont::Serif,
             note_size: NoteSize::Larger,
@@ -705,6 +741,8 @@ mod tests {
             group_by_repo: false,
             wavy_notes: true,
             cards: Cards::FloatingWithRoom,
+            tour_diagrams: super::TourDiagrams::WhenHelpful,
+            tour_instructions: String::new(),
             note_italic: true,
             note_font: NoteFont::App,
             note_size: NoteSize::Same,

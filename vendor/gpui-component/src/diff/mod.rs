@@ -552,7 +552,8 @@ fn render_diff(
     let rem = window.rem_size();
     let font_size = rem * (f32::from(cx.theme().mono_font_size) / 16.);
     let font_family = cx.theme().mono_font_family.clone();
-    let row_height = font_size * 1.6;
+    // REDPEN: slightly roomier line rhythm for easier code scanning.
+    let row_height = font_size * 1.68;
     let digits = state
         .files()
         .iter()
@@ -1073,9 +1074,8 @@ fn render_hunk_separator(
         .text_xs()
         .text_color(cx.theme().muted_foreground);
     match code.hunk_separator {
-        // REDPEN: the line ranges quiet and in the code's font, and the enclosing scope Git names after them in the
-        // text colour, on a tint with an edge in the accent, so a hunk's start reads as a place in the file, not a line
-        // of it.
+        // REDPEN: calm recessed hunk bar quieter than the file header above it, with muted line ranges
+        // and subtle scope text so the eye scans file -> hunk -> code cleanly.
         DiffHunkSeparator::Metadata => {
             let label = hunks[hunk].label().clone();
             let (ranges, scope) = match label.rfind("@@") {
@@ -1086,14 +1086,15 @@ fn render_hunk_separator(
                 _ => (label.to_string(), String::new()),
             };
             row.h_7()
-                .gap_3()
-                .border_l_2()
-                .border_color(cx.theme().accent_foreground.opacity(0.5))
-                .bg(cx.theme().accent.opacity(0.5))
+                .gap_2p5()
+                .bg(cx.theme().muted.opacity(0.28))
+                .border_b_1()
+                .border_color(cx.theme().border.opacity(0.35))
                 .child(
                     div()
                         .flex_none()
                         .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(cx.theme().muted_foreground.opacity(0.8))
                         .child(ranges),
                 )
                 .when(!scope.is_empty(), |row| {
@@ -1102,8 +1103,7 @@ fn render_hunk_separator(
                             .min_w_0()
                             .truncate()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .font_medium()
-                            .text_color(cx.theme().foreground)
+                            .text_color(cx.theme().muted_foreground)
                             .child(scope),
                     )
                 })
@@ -1391,47 +1391,105 @@ fn render_file_header(
         let title_suffix = slot(&code.header.title_suffix, window, cx);
         let suffix = slot(&code.header.suffix, window, cx);
         let status = match document.status() {
-            DiffFileStatus::Added => Some(t!("Diff.AddedFile")),
-            DiffFileStatus::Deleted => Some(t!("Diff.DeletedFile")),
-            DiffFileStatus::Renamed => Some(t!("Diff.RenamedFile")),
-            DiffFileStatus::Copied => Some(t!("Diff.CopiedFile")),
-            DiffFileStatus::Conflicted => Some(t!("Diff.ConflictedFile")),
+            DiffFileStatus::Added => Some((t!("Diff.AddedFile"), cx.theme().success)),
+            DiffFileStatus::Deleted => Some((t!("Diff.DeletedFile"), cx.theme().danger)),
+            DiffFileStatus::Renamed => Some((t!("Diff.RenamedFile"), cx.theme().info)),
+            DiffFileStatus::Copied => Some((t!("Diff.CopiedFile"), cx.theme().info)),
+            DiffFileStatus::Conflicted => Some((t!("Diff.ConflictedFile"), cx.theme().warning)),
             _ => None,
         };
         let statistics = !document.is_single_column();
+        let mono = cx.theme().mono_font_family.clone();
+        // REDPEN: split directory prefix (muted) from filename (crisp foreground) in monospace for instant scanning.
+        let path_el = if let Some((dir, base)) = name.rsplit_once('/') {
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .font_family(mono.clone())
+                .text_sm()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(foreground)
+                        .child(format!("{dir}/")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child(base.to_string()),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(mono.clone())
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(name)
+                .into_any_element()
+        };
+        let additions = document.additions();
+        let deletions = document.deletions();
         h_flex()
             .w_full()
             .min_w_0()
+            .items_center()
             .gap_2()
             .children(prefix)
             .child(
                 h_flex()
                     .min_w_0()
                     .flex_1()
+                    .items_center()
                     .gap_2()
-                    .child(div().min_w_0().truncate().font_medium().child(name))
+                    .child(path_el)
                     .when_some(title_suffix, |this, suffix| {
                         this.child(div().flex_shrink_0().child(suffix))
                     }),
             )
-            .when(statistics, |this| {
-                // REDPEN: a count of nothing is left out, so "+5" rather than "+5 −0".
-                let counts = [("+", document.additions()), ("−", document.deletions())]
-                    .into_iter()
-                    .filter(|(_, count)| *count > 0)
-                    .map(|(sign, count)| format!("{sign}{count}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                this.when(!counts.is_empty(), |this| {
-                    this.child(div().text_xs().text_color(foreground).child(counts))
-                })
+            // REDPEN: color-coded monospace additions/deletions, omitting zero counts.
+            .when(statistics && (additions > 0 || deletions > 0), |this| {
+                this.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_1p5()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .font_medium()
+                        .when(additions > 0, |row| {
+                            row.child(
+                                div()
+                                    .text_color(cx.theme().success)
+                                    .child(format!("+{additions}")),
+                            )
+                        })
+                        .when(deletions > 0, |row| {
+                            row.child(
+                                div()
+                                    .text_color(cx.theme().danger)
+                                    .child(format!("−{deletions}")),
+                            )
+                        }),
+                )
             })
-            .when_some(status, |this, status| {
+            // REDPEN: quiet rounded status pill for added/deleted/renamed/conflicted files.
+            .when_some(status, |this, (label, tint)| {
                 this.child(
                     div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(tint.opacity(0.14))
                         .text_xs()
-                        .text_color(foreground)
-                        .child(status.to_string()),
+                        .font_medium()
+                        .text_color(tint)
+                        .child(label.to_string()),
                 )
             })
             .children(suffix)
@@ -1439,20 +1497,31 @@ fn render_file_header(
     };
     let state = code.state.clone();
     let name = document.path().clone();
+    let hairline = border.opacity(0.55);
+    let header_bg = cx.theme().sidebar.opacity(0.6);
     v_flex()
         .id("file-header")
         .w_full()
-        .when(file > 0, |this| this.border_t_1())
-        .border_b_1()
-        .border_color(border)
+        // REDPEN: clean recessed file header with subtle separation above subsequent files.
+        .when(file > 0, |this| {
+            this.pt_2()
+                .bg(cx.theme().sidebar.opacity(0.28))
+                .border_t_1()
+                .border_color(hairline)
+        })
         .child(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .pl_1()
+                .items_center()
+                .pl_2()
                 .pr_3()
-                .py_1()
-                .gap_1()
+                .py_1p5()
+                .gap_1p5()
+                .bg(header_bg)
+                .when(file > 0, |this| this.border_t_1())
+                .border_b_1()
+                .border_color(hairline)
                 .child(
                     Button::new("collapse-file")
                         .ghost()
@@ -1563,8 +1632,9 @@ fn render_gutter(
                     .flex()
                     .items_center()
                     .justify_end()
-                    .text_size(code.font_size)
-                    .text_color(cx.theme().muted_foreground)
+                    // REDPEN: quieter, slightly smaller line numbers so code carries visual weight.
+                    .text_size(code.font_size * 0.9)
+                    .text_color(cx.theme().muted_foreground.opacity(0.55))
                     .hover(|this| this.text_color(cx.theme().foreground))
                     .role(gpui::accesskit::Role::Button)
                     .aria_label(
@@ -1906,9 +1976,14 @@ fn code_line(
         px(0.)
     };
     let indicator = match code.change_indicator {
+        // REDPEN: centered +/- sign in a dedicated column so column-0 lines never crowd the sign.
         DiffChangeIndicator::Signs => div()
-            .w_4()
+            .w_5()
+            .flex()
+            .items_center()
+            .justify_center()
             .flex_shrink_0()
+            .font_semibold()
             .text_color(if changed {
                 status
             } else {
@@ -1968,6 +2043,7 @@ fn code_line(
                 this.child(render(marker, window, cx))
             })
     });
+    let gutter_divider = cx.theme().border.opacity(0.35);
     h_flex()
         .id("line-row")
         .group("diff-line")
@@ -1986,8 +2062,9 @@ fn code_line(
         .font_family(cx.theme().mono_font_family.clone())
         .text_size(code.font_size)
         .line_height(code.row_height)
+        // REDPEN: subtle change tint and clean vertical hairline separating gutter from code.
         .when(changed && code.change_background, |this| {
-            this.bg(status.opacity(0.12))
+            this.bg(status.opacity(0.10))
         })
         // An overlay, so the change background shows through a translucent fill.
         .when_some(decoration, |this, background| {
@@ -2003,15 +2080,25 @@ fn code_line(
                 handler(hovered.then_some(&position), window, cx)
             })
         })
-        .when(code.line_number, |this| {
-            this.children(
-                gutters
-                    .into_iter()
-                    .flatten()
-                    .map(|(side, ix)| render_gutter(file, side, ix, &code, cx)),
+        .when(code.line_number || marker_lane.is_some(), |this| {
+            this.child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .border_r_1()
+                    .border_color(gutter_divider)
+                    .mr_1()
+                    .when(code.line_number, |row| {
+                        row.children(
+                            gutters
+                                .into_iter()
+                                .flatten()
+                                .map(|(side, ix)| render_gutter(file, side, ix, &code, cx)),
+                        )
+                    })
+                    .children(marker_lane),
             )
         })
-        .children(marker_lane)
         .child(indicator)
         .child(
             div()

@@ -21,6 +21,7 @@ use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
@@ -124,13 +125,30 @@ impl Layers {
     }
 }
 
-/// A tour an agent made of these changes, and where in it you are: none while it's only offered, and the card up or
-/// put away.
+/// Which view the left rail of Changes is showing: the changed files tree, or the agent's guided tour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RailTab {
+    Files,
+    Tour,
+}
+
+/// A tour an agent made of these changes, and where in it you are: none while it's only offered or at the overview,
+/// and the diff stop card up or put away.
 struct TourView {
     tour: Tour,
     at: Option<usize>,
-    /// Whether its card is up. Put away, the tour is kept for the Tour button to bring back.
+    /// Whether its stop card is up on the diff (or the tour is being offered).
     shown: bool,
+    /// Whether the Overview briefing section at the top of the Tour rail is expanded.
+    overview_open: bool,
+    /// Whether the interactive flow diagram strip above the diff is shown (when the tour has one).
+    diagram_open: bool,
+    /// Stops visited in this session, by zero-based index.
+    visited: HashSet<usize>,
+    /// Whether the itinerary is filtered to stops carrying a `watch_out` callout.
+    only_watch_out: bool,
+    /// Whether you've stepped past the last stop and reached the wrap-up summary.
+    finished: bool,
 }
 
 /// What dragging a floating card carries, drawn as nothing since the card itself follows the pointer.
@@ -279,11 +297,13 @@ impl Subject {
     }
 }
 
-/// You've replied to a note an agent wrote or answered, so it's said to the agent too: the pull request's thread, by
-/// `owner/repo#number`, and what to tell it.
+/// You've replied to a note an agent wrote or answered, or asked the agent from the diff: the pull request's thread,
+/// by `owner/repo#number`, what to tell it, and whether to open the Agent panel.
 pub struct Replied {
     pub pull: String,
     pub message: String,
+    /// Tours and stop-level questions run quietly in the background without popping open the Agent panel.
+    pub show_panel: bool,
 }
 
 /// You've written in the changes: kept a note, edited one, promoted one or posted a review, so the tab they're in is
@@ -308,6 +328,18 @@ pub struct ChangesView {
     composing: Option<Composing>,
     /// The tour an agent has made of them, offered or under way.
     tour: Option<TourView>,
+    /// Which tab the left rail shows: Changed Files or the guided Tour.
+    rail: RailTab,
+    /// Waiting for the agent to build (or rebuild) a tour in the background.
+    tour_loading: bool,
+    /// Waiting for the agent to attach a flow diagram to the current tour in the background.
+    diagram_loading: bool,
+    /// The tour id that existed before Rebuild Tour was pressed, so we know when the new one arrives.
+    tour_before_rebuild: Option<i64>,
+    /// The stop index where you asked a question and are waiting for `tour_reply`.
+    tour_waiting_stop: Option<usize>,
+    /// Scroll state for the Tour rail.
+    tour_rail_scroll: ScrollHandle,
     /// Which kinds of notes and comments are shown on the diff.
     layers: Layers,
     /// What's been said at the tour's stops, by you and the agent.
@@ -448,6 +480,12 @@ impl ChangesView {
             read: i64::MIN,
             composing: None,
             tour: None,
+            rail: RailTab::Files,
+            tour_loading: false,
+            diagram_loading: false,
+            tour_before_rebuild: None,
+            tour_waiting_stop: None,
+            tour_rail_scroll: ScrollHandle::new(),
             revealing_lines: None,
             layers: Layers::ALL,
             tour_thread: vec![],
@@ -497,19 +535,63 @@ impl ChangesView {
             return;
         }
         self.notes = queue.notes_on(&self.subject.key(), self.subject.repo(), cx);
-        // A tour comes from the agent's process like the notes, and a new one starts over, offered.
+        // A tour comes from the agent's process like the notes, and a new one starts over.
         let made = queue.tour_on(&self.subject.key(), self.subject.head(), cx);
-        match (&self.tour, made) {
-            (Some(shown), Some(made)) if shown.tour.id == made.id => {}
-            // One you haven't been shown is offered; one you have waits for the Tour button.
-            (_, Some(made)) => {
-                self.tour = Some(TourView {
-                    shown: !made.seen,
-                    tour: made,
-                    at: None,
-                })
+        let mut jump_to_first = false;
+        match (&mut self.tour, made) {
+            (Some(shown), Some(made)) if shown.tour.id == made.id => {
+                if shown.tour.diagram != made.diagram {
+                    let has_now = made.diagram.is_some();
+                    shown.tour.diagram = made.diagram;
+                    if has_now {
+                        shown.diagram_open = true;
+                        self.diagram_loading = false;
+                    }
+                }
             }
-            (_, None) => self.tour = None,
+            (_, Some(made)) => {
+                let requested =
+                    self.tour_loading && self.tour_before_rebuild.is_none_or(|old| old != made.id);
+                if requested {
+                    self.tour_loading = false;
+                    self.diagram_loading = false;
+                    self.tour_before_rebuild = None;
+                    self.rail = RailTab::Tour;
+                    let mut visited = HashSet::new();
+                    if !made.stops.is_empty() {
+                        visited.insert(0);
+                    }
+                    self.tour = Some(TourView {
+                        shown: true,
+                        at: (!made.stops.is_empty()).then_some(0),
+                        overview_open: true,
+                        diagram_open: true,
+                        visited,
+                        only_watch_out: false,
+                        finished: false,
+                        tour: made,
+                    });
+                    jump_to_first = true;
+                } else {
+                    // One you haven't been shown is offered; one you have waits for the Tour button.
+                    self.tour = Some(TourView {
+                        shown: !made.seen,
+                        at: None,
+                        overview_open: true,
+                        diagram_open: true,
+                        visited: HashSet::new(),
+                        only_watch_out: false,
+                        finished: false,
+                        tour: made,
+                    });
+                }
+            }
+            (_, None) => {
+                self.tour = None;
+                if !self.tour_loading && self.rail == RailTab::Tour {
+                    self.rail = RailTab::Files;
+                }
+            }
         }
         let thread = match &self.tour {
             Some(tour) => queue.tour_thread(tour.tour.id, cx),
@@ -517,6 +599,14 @@ impl ChangesView {
         };
         // Something new said, a question or the agent's answer, is scrolled to, so it isn't left below the fold.
         if thread.len() > self.tour_thread.len() {
+            if let Some(waiting) = self.tour_waiting_stop
+                && thread
+                    .iter()
+                    .skip(self.tour_thread.len())
+                    .any(|said| said.stop == waiting && said.by != "you")
+            {
+                self.tour_waiting_stop = None;
+            }
             self.tour_thread_scroll.scroll_to_bottom();
         }
         self.tour_thread = thread;
@@ -524,6 +614,10 @@ impl ChangesView {
             mode.proposals = queue.conflict_proposals(&self.subject.key(), cx);
         }
         self.read = changed;
+        if jump_to_first {
+            self.tour_seen(cx);
+            self.show_stop(cx);
+        }
         cx.notify();
     }
 
@@ -601,59 +695,198 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// Whether the tour's card is up, which Escape puts away before it closes the changes.
-    pub fn tour_shown(&self) -> bool {
-        self.tour.as_ref().is_some_and(|tour| tour.shown)
+    /// Whether a note or review composer is currently open.
+    #[cfg(test)]
+    pub fn is_composing(&self) -> bool {
+        self.composing.is_some()
     }
 
-    /// What the tour does next. With none, it asks the agent for one. If it's been put away, it brings it back, where
-    /// you were. Offered, it starts; under way, it goes on to the next stop, and after the last, finishes.
-    pub fn tour_next(&mut self, cx: &mut Context<Self>) {
-        // Asking for the tour is asking to see it, which a hidden one would answer with nothing.
+    /// Whether the tour's card is up, which Escape puts away before it closes the changes.
+    pub fn tour_shown(&self) -> bool {
+        self.tour
+            .as_ref()
+            .is_some_and(|tour| tour.shown && (tour.at.is_some() || self.rail != RailTab::Tour))
+    }
+
+    /// Opens the tour in the left rail at its current stop (or the first stop with the overview expanded), or asks the
+    /// agent to build one if none exists yet.
+    pub fn start_tour(&mut self, cx: &mut Context<Self>) {
         self.layers.tour = true;
-        let Some(TourView { tour, at, shown }) = &mut self.tour else {
-            return self.ask_for_tour(cx);
-        };
-        match (*shown, *at) {
-            (false, _) => *shown = true,
-            (true, None) => *at = Some(0),
-            (true, Some(stop)) if stop + 1 < tour.stops.len() => *at = Some(stop + 1),
-            // After the last, it's put away, and starts again from the first the next time.
-            (true, Some(_)) => {
-                *shown = false;
-                *at = None;
-                self.tour_seen(cx);
-                return cx.notify();
+        if self.tour.is_none() {
+            return self.request_tour(cx);
+        }
+        crate::restore::set_files_hidden(false, cx);
+        self.rail = RailTab::Tour;
+        if let Some(view) = &mut self.tour {
+            view.shown = true;
+            if view.finished || view.at.is_none() {
+                view.finished = false;
+                view.overview_open = true;
+                if !view.tour.stops.is_empty() {
+                    view.at = Some(0);
+                    view.visited.insert(0);
+                }
             }
         }
         self.tour_seen(cx);
         self.show_stop(cx);
     }
 
-    /// The Tour button: puts the card away if it's up, and otherwise does what [`ChangesView::tour_next`] does.
-    fn tour_button(&mut self, cx: &mut Context<Self>) {
-        if self.tour_shown() {
-            self.tour_hide(cx);
+    /// Jumps straight to stop `index` of the tour, opening the Tour rail and scrolling the diff there.
+    pub fn jump_to_stop(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.layers.tour = true;
+        crate::restore::set_files_hidden(false, cx);
+        self.rail = RailTab::Tour;
+        let Some(view) = &mut self.tour else {
+            return;
+        };
+        if index >= view.tour.stops.len() {
+            return;
+        }
+        view.shown = true;
+        view.finished = false;
+        view.at = Some(index);
+        view.visited.insert(index);
+        if index > 0 {
+            view.overview_open = false;
+        }
+        self.tour_seen(cx);
+        self.show_stop(cx);
+    }
+
+    /// Jumps to the Tour Overview briefing in the left rail.
+    pub fn tour_overview(&mut self, cx: &mut Context<Self>) {
+        if self.tour.is_none() && !self.tour_loading {
+            return;
+        }
+        crate::restore::set_files_hidden(false, cx);
+        self.rail = RailTab::Tour;
+        if let Some(view) = &mut self.tour {
+            view.overview_open = true;
+        }
+        self.tour_rail_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// What the tour does next. With none, it asks the agent for one quietly. If it's been put away, it brings it back
+    /// where you were. Offered, it starts; under way, it goes on to the next stop, and after the last, shows wrap-up.
+    pub fn tour_next(&mut self, cx: &mut Context<Self>) {
+        // Asking for the tour is asking to see it, which a hidden one would answer with nothing.
+        self.layers.tour = true;
+        let Some(view) = &mut self.tour else {
+            return self.request_tour(cx);
+        };
+        crate::restore::set_files_hidden(false, cx);
+        self.rail = RailTab::Tour;
+        let total = view.tour.stops.len();
+        let next_matching =
+            |from: usize, only_watch: bool, stops: &[tours::Stop]| -> Option<usize> {
+                (from..stops.len()).find(|&idx| !only_watch || stops[idx].watch_out.is_some())
+            };
+        if !view.shown || view.finished {
+            view.shown = true;
+            view.finished = false;
+            if view.at.is_none() {
+                view.overview_open = true;
+                if let Some(first) = next_matching(0, view.only_watch_out, &view.tour.stops) {
+                    view.at = Some(first);
+                    view.visited.insert(first);
+                }
+            }
         } else {
-            self.tour_next(cx);
+            match view.at {
+                None => {
+                    if let Some(first) = next_matching(0, view.only_watch_out, &view.tour.stops) {
+                        view.at = Some(first);
+                        view.visited.insert(first);
+                    }
+                }
+                Some(stop) => {
+                    if let Some(next) =
+                        next_matching(stop + 1, view.only_watch_out, &view.tour.stops)
+                    {
+                        view.at = Some(next);
+                        view.visited.insert(next);
+                        view.overview_open = false;
+                    } else if total > 0 {
+                        // Past the last stop: return to the Tour rail wrap-up summary.
+                        view.shown = false;
+                        view.at = None;
+                        view.finished = true;
+                        view.overview_open = true;
+                        self.tour_rail_scroll.set_offset(point(px(0.), px(0.)));
+                        self.tour_seen(cx);
+                        return cx.notify();
+                    }
+                }
+            }
+        }
+        self.tour_seen(cx);
+        self.show_stop(cx);
+    }
+
+    /// The Tour button: puts the tour away if its rail and card are active, otherwise starts or opens it.
+    fn tour_button(&mut self, cx: &mut Context<Self>) {
+        if self.tour_loading {
+            crate::restore::set_files_hidden(false, cx);
+            self.rail = RailTab::Tour;
+            return cx.notify();
+        }
+        if self.rail == RailTab::Tour && self.tour_shown() {
+            self.tour_hide(cx);
+            self.rail = RailTab::Files;
+            cx.notify();
+        } else if self.tour.is_some() {
+            self.start_tour(cx);
+        } else {
+            self.request_tour(cx);
         }
     }
 
-    /// Goes back to the stop before, if a tour's under way and past its first.
+    /// Goes back to the stop before, or to the Overview from Stop 1.
     pub fn tour_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(TourView {
-            at: Some(stop),
-            shown: true,
-            ..
-        }) = &mut self.tour
-            && *stop > 0
+        let Some(view) = &mut self.tour else {
+            return;
+        };
+        let prev_matching =
+            |before: usize, only_watch: bool, stops: &[tours::Stop]| -> Option<usize> {
+                (0..before)
+                    .rev()
+                    .find(|&idx| !only_watch || stops[idx].watch_out.is_some())
+            };
+        if view.finished {
+            if let Some(last) =
+                prev_matching(view.tour.stops.len(), view.only_watch_out, &view.tour.stops)
+            {
+                view.finished = false;
+                view.shown = true;
+                view.at = Some(last);
+                view.visited.insert(last);
+                self.rail = RailTab::Tour;
+                self.show_stop(cx);
+            }
+            return;
+        }
+        if let Some(stop) = view.at
+            && view.shown
         {
-            *stop -= 1;
-            self.show_stop(cx);
+            if let Some(prev) = prev_matching(stop, view.only_watch_out, &view.tour.stops) {
+                view.at = Some(prev);
+                view.visited.insert(prev);
+                if prev == 0 {
+                    view.overview_open = true;
+                }
+                self.show_stop(cx);
+            } else if view.tour.has_briefing() {
+                view.overview_open = true;
+                self.rail = RailTab::Tour;
+                self.tour_rail_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }
         }
     }
 
-    /// Puts the tour's card away. The tour stays, as long as the head commit does, to bring back with the Tour button.
+    /// Puts the tour's card away. The tour stays in the Tour rail as long as the head commit does.
     pub fn tour_hide(&mut self, cx: &mut Context<Self>) {
         if let Some(tour) = self.tour.as_mut().filter(|tour| tour.shown) {
             tour.shown = false;
@@ -667,17 +900,134 @@ impl ChangesView {
         self.queue.read(cx).see_tour(&self.subject.key(), cx);
     }
 
-    /// Asks the agent to make a tour, in the pull request's conversation, if it's one the agent talks about.
-    fn ask_for_tour(&mut self, cx: &mut Context<Self>) {
+    /// Asks the agent to build (or rebuild) a tour quietly in the background using your Settings defaults.
+    pub fn request_tour(&mut self, cx: &mut Context<Self>) {
+        let diagrams = crate::settings::current(cx).tour_diagrams;
+        self.request_tour_with("", diagrams, cx);
+    }
+
+    /// Asks the agent to build (or rebuild) a tour quietly in the background with optional per-run focus instructions
+    /// and diagram mode override.
+    pub fn request_tour_with(
+        &mut self,
+        focus: &str,
+        diagrams: redpen_core::TourDiagrams,
+        cx: &mut Context<Self>,
+    ) {
         if self.subject.pull().is_none() {
             self.said = Some(t!("The agent hasn't made a tour of these changes yet.").into_owned());
             return cx.notify();
         }
-        self.said = Some(t!("Asked the agent for a tour.").into_owned());
+        if self.queue.read(cx).made_up() {
+            self.said =
+                Some(t!("The agent doesn't talk about made-up pull requests.").into_owned());
+            return cx.notify();
+        }
+        self.tour_before_rebuild = self.tour.as_ref().map(|view| view.tour.id);
+        self.tour_loading = true;
+        self.diagram_loading = false;
+        self.rail = RailTab::Tour;
+        crate::restore::set_files_hidden(false, cx);
+        let standing = crate::settings::current(cx).tour_instructions;
         cx.emit(Replied {
             pull: self.name.clone(),
-            message: redpen_core::prompts::tour().to_string(),
+            message: redpen_core::prompts::tour_for(diagrams, &standing, focus),
+            show_panel: false,
         });
+        cx.notify();
+    }
+
+    /// Opens the Build / Rebuild Tour… dialog so you can add per-run focus instructions or override the diagram mode.
+    pub fn rebuild_tour_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subject.pull().is_none() {
+            self.said = Some(t!("The agent hasn't made a tour of these changes yet.").into_owned());
+            return cx.notify();
+        }
+        if self.queue.read(cx).made_up() {
+            self.said =
+                Some(t!("The agent doesn't talk about made-up pull requests.").into_owned());
+            return cx.notify();
+        }
+        let rebuilding = self.tour.is_some();
+        let weak = cx.entity().downgrade();
+        crate::tour_dialog::ask(rebuilding, window, cx, move |focus, diagrams, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.request_tour_with(&focus, diagrams, cx);
+            });
+        });
+    }
+
+    /// Toggles the tour diagram if one is attached, or quietly asks the agent to add one to the current tour.
+    pub fn tour_diagram_action(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.tour {
+            if view.tour.diagram.is_some() {
+                view.diagram_open = !view.diagram_open;
+                if view.diagram_open {
+                    self.rail = RailTab::Tour;
+                    crate::restore::set_files_hidden(false, cx);
+                }
+                cx.notify();
+                return;
+            }
+            self.request_tour_diagram(cx);
+        } else {
+            self.request_tour(cx);
+        }
+    }
+
+    /// Quietly asks the agent to attach a flow diagram to the existing tour via `set_tour_diagram`.
+    pub fn request_tour_diagram(&mut self, cx: &mut Context<Self>) {
+        if self.subject.pull().is_none() {
+            self.said =
+                Some(t!("The agent hasn't made a diagram for these changes yet.").into_owned());
+            return cx.notify();
+        }
+        if self.queue.read(cx).made_up() {
+            self.said =
+                Some(t!("The agent doesn't talk about made-up pull requests.").into_owned());
+            return cx.notify();
+        }
+        if self.diagram_loading {
+            return;
+        }
+        self.diagram_loading = true;
+        cx.emit(Replied {
+            pull: self.name.clone(),
+            message: redpen_core::prompts::tour_diagram().to_string(),
+            show_panel: false,
+        });
+        cx.notify();
+    }
+
+    /// Opens the Note composer anchored directly to stop `index`'s lines (or whole file), with `ink` pre-selected.
+    fn note_on_stop(
+        &mut self,
+        index: usize,
+        ink: Ink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stop) = self
+            .tour
+            .as_ref()
+            .and_then(|view| view.tour.stops.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let lines = self
+            .diff
+            .as_deref()
+            .and_then(|diff| tours::place(&stop, diff))
+            .unwrap_or(Lines {
+                side: Side::New,
+                start: 0,
+                end: 0,
+            });
+        self.compose(Target::Lines(lines, stop.path), window, cx);
+        if let Some(composing) = &mut self.composing {
+            composing.ink = ink;
+        }
         cx.notify();
     }
 
@@ -726,6 +1076,7 @@ impl ChangesView {
         self.queue
             .read(cx)
             .add_tour_said(tour.id, *at, "you", &text, cx);
+        self.tour_waiting_stop = Some(*at);
         input.update(cx, |input, cx| input.set_value("", window, cx));
         let quoted = match card.stop.code.trim_end() {
             "" => String::new(),
@@ -740,6 +1091,7 @@ impl ChangesView {
         cx.emit(Replied {
             pull: self.name.clone(),
             message,
+            show_panel: false,
         });
         self.read_notes(true, cx);
     }
@@ -789,6 +1141,7 @@ impl ChangesView {
             tour,
             at: Some(at),
             shown: true,
+            ..
         } = self.tour.as_ref()?
         else {
             return None;
@@ -818,6 +1171,7 @@ impl ChangesView {
             tour,
             at: Some(at),
             shown: true,
+            ..
         } = self.tour.as_ref()?
         else {
             return None;
@@ -831,13 +1185,17 @@ impl ChangesView {
                     .diff
                     .as_deref()
                     .is_none_or(|diff| tours::place(&stop, diff).is_none()));
+        let viewed = self.is_viewed(&stop.path);
         Some(StopCard {
             id: tour.id,
+            index: *at,
             number: at + 1,
             total: tour.stops.len(),
             tour: tour.title.clone(),
             stop,
             gone,
+            viewed,
+            waiting: self.tour_waiting_stop == Some(*at),
             thread: self
                 .tour_thread
                 .iter()
@@ -850,6 +1208,787 @@ impl ChangesView {
         })
     }
 
+    /// The segmented switch at the top of the left rail (Files | Tour), shown whenever a tour exists or is building.
+    fn render_rail_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tour.is_none() && !self.tour_loading {
+            return None;
+        }
+        let theme = cx.theme();
+        let hairline = typecase::shell::hairline(theme);
+        let tab = |id: &'static str, label: String, active: bool, target: RailTab| {
+            h_flex()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .when_else(
+                    active,
+                    |el| {
+                        el.bg(theme.background)
+                            .text_color(theme.foreground)
+                            .font_medium()
+                    },
+                    |el| {
+                        el.text_color(theme.muted_foreground)
+                            .hover(|el| el.text_color(theme.foreground))
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.rail = target;
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let tour_label = match &self.tour {
+            Some(view) if !self.tour_loading => {
+                t!("Tour (%{count})", count = view.tour.stops.len()).into_owned()
+            }
+            _ => t!("Tour").into_owned(),
+        };
+        Some(
+            h_flex()
+                .id("rail-tabs")
+                .mx_2()
+                .mb_2()
+                .p_0p5()
+                .gap_0p5()
+                .rounded_lg()
+                .bg(theme.muted)
+                .border_1()
+                .border_color(hairline)
+                .child(tab(
+                    "rail-tab-files",
+                    t!("Files").into_owned(),
+                    self.rail == RailTab::Files,
+                    RailTab::Files,
+                ))
+                .child(tab(
+                    "rail-tab-tour",
+                    tour_label,
+                    self.rail == RailTab::Tour,
+                    RailTab::Tour,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// The guided Tour rail: Overview briefing, ordered itinerary with chapters & watch-out indicators, and progress.
+    fn render_tour_rail(&self, files: &[File], cx: &mut Context<Self>) -> AnyElement {
+        let tabs = self.render_rail_tabs(cx);
+        let theme = cx.theme();
+        let hairline = typecase::shell::hairline(theme);
+        let container = v_flex()
+            .id("tour-rail")
+            .debug_selector(|| "tour-rail".into())
+            .size_full()
+            .bg(typecase::shell::recessed_colour(theme))
+            .border_r_1()
+            .border_color(hairline)
+            .pt_2()
+            .children(tabs);
+
+        if self.tour_loading {
+            return container
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .px_3()
+                        .py_6()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .font_semibold()
+                                .child(Spinner::new().small())
+                                .child(t!("Building a tour…").into_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    t!("Reading the diff and callers to map out what changes and what to look out for.")
+                                        .into_owned(),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("tour-loading-agent")
+                                        .outline()
+                                        .xsmall()
+                                        .label(t!("Open Agent").into_owned())
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(crate::shortcuts::RunAction {
+                                                    name: "agent.toggle",
+                                                }),
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .child(
+                                    Button::new("tour-loading-cancel")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(t!("Cancel").into_owned())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tour_loading = false;
+                                            this.tour_before_rebuild = None;
+                                            if this.tour.is_none() {
+                                                this.rail = RailTab::Files;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
+
+        let Some(view) = &self.tour else {
+            return container
+                .child(
+                    div()
+                        .px_3()
+                        .py_4()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("No tour for these changes yet.").into_owned()),
+                )
+                .into_any_element();
+        };
+
+        let tour = &view.tour;
+        let total = tour.stops.len();
+        let visited_count = view.visited.len().min(total);
+        let watch_stops = tour.watch_out_stops();
+        let watch_total = tour.watch_out_count();
+        let only_watch = view.only_watch_out && watch_stops > 0;
+        let overview_open = view.overview_open;
+        let active_stop = view.at;
+        let finished = view.finished;
+
+        let has_diagram = tour.diagram.is_some();
+        let can_add_diagram = !has_diagram && self.subject.pull().is_some();
+        let diagram_loading = self.diagram_loading;
+        let diagram_open = view.diagram_open;
+        let (title_size, body_size, meta_size) = match crate::settings::current(cx).note_size {
+            NoteSize::Smaller => (rems(0.875), rems(0.8125), rems(0.75)),
+            NoteSize::Same => (rems(1.0), rems(0.9375), rems(0.8125)),
+            NoteSize::Larger => (rems(1.125), rems(1.0625), rems(0.875)),
+        };
+
+        // Count how many changed files aren't covered by any stop in the tour, for the wrap-up summary.
+        let tour_paths: HashSet<&str> = tour.stops.iter().map(|stop| stop.path.as_str()).collect();
+        let uncovered_files = files
+            .iter()
+            .filter(|file| !tour_paths.contains(file.path.as_ref()))
+            .count();
+
+        let header = v_flex()
+            .px_3()
+            .pb_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(hairline)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(title_size)
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .line_clamp(2)
+                            .child(tour.title.clone()),
+                    )
+                    .when(self.subject.pull().is_some(), |row| {
+                        row.child(
+                            Button::new("tour-rail-rebuild")
+                                .ghost()
+                                .xsmall()
+                                .flex_none()
+                                .icon(IconName::RefreshCw)
+                                .accessibility_label(t!("Rebuild Tour…").into_owned())
+                                .tooltip(t!("Rebuild Tour…").into_owned())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.rebuild_tour_prompt(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(meta_size)
+                    .text_color(theme.muted_foreground)
+                    .child(tour.by.clone())
+                    .child("·")
+                    .child(t!("%{count} stops", count = total).into_owned())
+                    .when(watch_total > 0, |row| {
+                        row.child("·").child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .text_color(theme.warning)
+                                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                                .child(
+                                    t!("%{count} to look out for", count = watch_total)
+                                        .into_owned(),
+                                ),
+                        )
+                    }),
+            )
+            .when(watch_stops > 0 || has_diagram || can_add_diagram, |head| {
+                head.child(
+                    h_flex()
+                        .flex_wrap()
+                        .pt_1()
+                        .gap_1()
+                        .when(watch_stops > 0, |row| {
+                            row.child(
+                                Button::new("tour-filter-all")
+                                    .xsmall()
+                                    .when_else(
+                                        !only_watch,
+                                        |b| b.outline().selected(true).toggled(true),
+                                        |b| b.ghost(),
+                                    )
+                                    .label(t!("All (%{count})", count = total).into_owned())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(view) = &mut this.tour {
+                                            view.only_watch_out = false;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("tour-filter-watch")
+                                    .xsmall()
+                                    .when_else(
+                                        only_watch,
+                                        |b| b.outline().selected(true).toggled(true),
+                                        |b| b.ghost(),
+                                    )
+                                    .icon(IconName::TriangleAlert)
+                                    .label(
+                                        t!("Look out (%{count})", count = watch_stops).into_owned(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(view) = &mut this.tour {
+                                            view.only_watch_out = true;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
+                        .when(has_diagram, |row| {
+                            row.child(
+                                Button::new("tour-toggle-diagram")
+                                    .xsmall()
+                                    .when_else(
+                                        diagram_open,
+                                        |b| b.outline().selected(true).toggled(true),
+                                        |b| b.ghost(),
+                                    )
+                                    .label(t!("Diagram").into_owned())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(view) = &mut this.tour {
+                                            view.diagram_open = !view.diagram_open;
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
+                        .when(can_add_diagram && diagram_loading, |row| {
+                            row.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1p5()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(Spinner::new().xsmall())
+                                    .child(t!("Generating diagram…").into_owned()),
+                            )
+                        })
+                        .when(can_add_diagram && !diagram_loading, |row| {
+                            row.child(
+                                Button::new("tour-add-diagram")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(IconName::Plus)
+                                    .label(t!("Generate Diagram").into_owned())
+                                    .tooltip(
+                                        t!("Asks the agent to generate a flow diagram for this tour.")
+                                            .into_owned(),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_tour_diagram(cx);
+                                    })),
+                            )
+                        }),
+                )
+            });
+
+        let wrap_up = finished.then(|| {
+            v_flex()
+                .id("tour-wrap-up")
+                .mx_2()
+                .mt_2()
+                .p_2p5()
+                .gap_1p5()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.success.opacity(0.35))
+                .bg(theme.success.opacity(0.08))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(meta_size)
+                        .font_semibold()
+                        .text_color(theme.success)
+                        .child(Icon::new(IconName::CircleCheck).xsmall())
+                        .child(t!("Tour complete").into_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(body_size)
+                        .text_color(theme.foreground)
+                        .child(if uncovered_files > 0 {
+                            t!(
+                                "Visited %{visited} of %{total} stops. %{more} other changed files aren't on this tour.",
+                                visited = visited_count,
+                                total = total,
+                                more = uncovered_files
+                            )
+                            .into_owned()
+                        } else {
+                            t!(
+                                "Visited %{visited} of %{total} stops across all changed files.",
+                                visited = visited_count,
+                                total = total
+                            )
+                            .into_owned()
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(
+                            Button::new("tour-wrap-review")
+                                .outline()
+                                .xsmall()
+                                .label(t!("Review…").into_owned())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.review(window, cx);
+                                })),
+                        )
+                        .when(uncovered_files > 0, |row| {
+                            row.child(
+                                Button::new("tour-wrap-files")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t!("Show All Files").into_owned())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rail = RailTab::Files;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+        });
+
+        let overview = tour.has_briefing().then(|| {
+            v_flex()
+                .id("tour-overview")
+                .border_b_1()
+                .border_color(hairline)
+                .child(
+                    h_flex()
+                        .id("tour-overview-toggle")
+                        .px_3()
+                        .py_2()
+                        .gap_1p5()
+                        .items_center()
+                        .text_size(meta_size)
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .hover(|row| row.bg(theme.list_hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(view) = &mut this.tour {
+                                view.overview_open = !view.overview_open;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            Icon::new(if overview_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall()
+                            .flex_none()
+                            .text_color(theme.muted_foreground),
+                        )
+                        .child(div().flex_1().child(t!("Overview").into_owned()))
+                        .child(
+                            div()
+                                .text_size(meta_size)
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground)
+                                .child("0"),
+                        ),
+                )
+                .when(overview_open, |section| {
+                    section.child(
+                        v_flex()
+                            .px_3()
+                            .pb_3()
+                            .gap_2()
+                            .when(!tour.summary.is_empty(), |body| {
+                                body.child(
+                                    div()
+                                        .text_size(body_size)
+                                        .text_color(theme.foreground)
+                                        .child(
+                                            TextView::markdown(
+                                                SharedString::from(format!(
+                                                    "tour-summary-{}",
+                                                    tour.id
+                                                )),
+                                                tour.summary.clone(),
+                                            )
+                                            .selectable(true),
+                                        ),
+                                )
+                            })
+                            .when(!tour.changes.is_empty(), |body| {
+                                body.child(
+                                    v_flex()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(meta_size)
+                                                .font_semibold()
+                                                .text_color(theme.muted_foreground)
+                                                .child(t!("How it changes things").into_owned()),
+                                        )
+                                        .children(tour.changes.iter().enumerate().map(
+                                            |(idx, change)| {
+                                                h_flex()
+                                                    .items_start()
+                                                    .gap_1p5()
+                                                    .text_size(body_size)
+                                                    .text_color(theme.foreground)
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_color(theme.muted_foreground)
+                                                            .child("•"),
+                                                    )
+                                                    .child(
+                                                        div().flex_1().min_w_0().child(
+                                                            TextView::markdown(
+                                                                SharedString::from(format!(
+                                                                    "tour-change-{}-{idx}",
+                                                                    tour.id
+                                                                )),
+                                                                change.clone(),
+                                                            )
+                                                            .selectable(true),
+                                                        ),
+                                                    )
+                                            },
+                                        )),
+                                )
+                            })
+                            .when(!tour.watch_out.is_empty(), |body| {
+                                body.child(
+                                    v_flex()
+                                        .p_2()
+                                        .gap_1()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(theme.warning.opacity(0.35))
+                                        .bg(theme.warning.opacity(0.08))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_size(meta_size)
+                                                .font_semibold()
+                                                .text_color(theme.warning)
+                                                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                                                .child(t!("Look out for").into_owned()),
+                                        )
+                                        .children(tour.watch_out.iter().enumerate().map(
+                                            |(idx, item)| {
+                                                h_flex()
+                                                    .items_start()
+                                                    .gap_1p5()
+                                                    .text_size(body_size)
+                                                    .text_color(theme.foreground)
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_color(theme.warning)
+                                                            .child("•"),
+                                                    )
+                                                    .child(
+                                                        div().flex_1().min_w_0().child(
+                                                            TextView::markdown(
+                                                                SharedString::from(format!(
+                                                                    "tour-watch-{}-{idx}",
+                                                                    tour.id
+                                                                )),
+                                                                item.clone(),
+                                                            )
+                                                            .selectable(true),
+                                                        ),
+                                                    )
+                                            },
+                                        )),
+                                )
+                            }),
+                    )
+                })
+        });
+
+        let mut itinerary_rows: Vec<AnyElement> = Vec::new();
+        let mut last_chapter: Option<&str> = None;
+        for (index, stop) in tour.stops.iter().enumerate() {
+            if only_watch && stop.watch_out.is_none() {
+                continue;
+            }
+            if let Some(chapter) = stop.chapter.as_deref()
+                && last_chapter != Some(chapter)
+            {
+                last_chapter = Some(chapter);
+                itinerary_rows.push(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .pb_0p5()
+                        .text_size(meta_size)
+                        .font_semibold()
+                        .text_color(theme.muted_foreground)
+                        .child(chapter.to_string())
+                        .into_any_element(),
+                );
+            }
+            let active = active_stop == Some(index) && view.shown;
+            let visited = view.visited.contains(&index);
+            let has_watch = stop.watch_out.is_some();
+            let replies = self
+                .tour_thread
+                .iter()
+                .filter(|said| said.stop == index)
+                .count();
+            let badge = div()
+                .w(rems(1.35))
+                .h(rems(1.35))
+                .mt(rems(0.1))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_size(rems(0.72))
+                .font_semibold()
+                .when_else(
+                    active,
+                    |b| {
+                        b.bg(theme.primary)
+                            .text_color(theme.primary_foreground)
+                            .child((index + 1).to_string())
+                    },
+                    |b| {
+                        if visited {
+                            b.bg(theme.success.opacity(0.15))
+                                .text_color(theme.success)
+                                .child(Icon::new(IconName::Check).xsmall())
+                        } else {
+                            b.bg(theme.muted)
+                                .text_color(theme.muted_foreground)
+                                .child((index + 1).to_string())
+                        }
+                    },
+                );
+            itinerary_rows.push(
+                h_flex()
+                    .id(("tour-itinerary-stop", index))
+                    .mx_1p5()
+                    .px_2()
+                    .py_1p5()
+                    .gap_2()
+                    .items_start()
+                    .rounded_md()
+                    .when(active, |row| row.bg(theme.list_active))
+                    .hover(|row| row.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.jump_to_stop(index, cx)))
+                    .child(badge)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(body_size)
+                                    .when_else(
+                                        active,
+                                        |t| t.font_semibold().text_color(theme.foreground),
+                                        |t| t.text_color(theme.foreground),
+                                    )
+                                    .line_clamp(2)
+                                    .child(stop.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(meta_size)
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(stop.at()),
+                            ),
+                    )
+                    .when(has_watch || replies > 0, |row| {
+                        row.child(
+                            h_flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .pt(rems(0.15))
+                                .when(has_watch, |trail| {
+                                    trail.child(
+                                        Icon::new(IconName::TriangleAlert)
+                                            .xsmall()
+                                            .text_color(theme.warning),
+                                    )
+                                })
+                                .when(replies > 0, |trail| {
+                                    trail.child(
+                                        div()
+                                            .px_1()
+                                            .rounded_full()
+                                            .bg(theme.muted)
+                                            .text_size(rems(0.65))
+                                            .text_color(theme.muted_foreground)
+                                            .child(replies.to_string()),
+                                    )
+                                }),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+
+        let ratio = if total == 0 {
+            0.0
+        } else {
+            visited_count as f32 / total as f32
+        };
+        let footer = v_flex()
+            .px_3()
+            .py_2()
+            .gap_1p5()
+            .border_t_1()
+            .border_color(hairline)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(meta_size)
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                t!(
+                                    "%{visited} of %{total} stops visited",
+                                    visited = visited_count,
+                                    total = total
+                                )
+                                .into_owned(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(3.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(theme.muted)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(if visited_count == total && total > 0 {
+                                        theme.success
+                                    } else {
+                                        theme.primary
+                                    })
+                                    .w(relative(ratio)),
+                            ),
+                    ),
+            )
+            .when_some(tour.skipped.clone(), |foot, skipped| {
+                foot.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("Skipped: %{what}", what = skipped).into_owned()),
+                )
+            })
+            .child(
+                h_flex().child(
+                    Button::new("tour-rail-all-files")
+                        .ghost()
+                        .xsmall()
+                        .label(t!("Show All Files").into_owned())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.rail = RailTab::Files;
+                            cx.notify();
+                        })),
+                ),
+            );
+
+        container
+            .child(header)
+            .child(
+                div()
+                    .id("tour-rail-body")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tour_rail_scroll)
+                    .vertical_scrollbar(&self.tour_rail_scroll)
+                    .child(
+                        v_flex()
+                            .children(wrap_up)
+                            .children(overview)
+                            .child(v_flex().py_1p5().gap_0p5().children(itinerary_rows)),
+                    ),
+            )
+            .child(footer)
+            .into_any_element()
+    }
+
     /// The Ask menu in the heading: the prompts about a pull request, Red Pen's and yours, each sent to the agent at
     /// once, as their Commands send them from the menu bar.
     fn ask_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -859,6 +1998,7 @@ impl ChangesView {
                 .filter(|prompt| prompt.about == redpen_core::prompts::About::Pull)
                 .collect();
         Button::new("ask")
+            .ghost()
             .small()
             .dropdown_caret(true)
             .label(t!("Ask").into_owned())
@@ -893,6 +2033,7 @@ impl ChangesView {
         let (layers, view) = (self.layers, cx.entity());
         let hidden = layers.hidden();
         Button::new("show")
+            .ghost()
             .small()
             .dropdown_caret(true)
             .selected(hidden > 0)
@@ -1255,14 +2396,10 @@ impl ChangesView {
     }
 
     /// Whether the tour's stop goes under its lines in the diff rather than floating beside them.
+    /// Defaults to inline pinned under its lines so explanations, watch-outs, and Q&A have full reading width;
+    /// floats only when the user explicitly picked Floating in Settings.
     fn stop_dropped(&self, cx: &App) -> bool {
-        match self.tour_anchor() {
-            Some((path, Some(lines))) => {
-                self.drops_in(&path, lines, STOP_TALL, self.rem * STOP_WIDE, px(0.), cx)
-            }
-            Some((_, None)) => crate::settings::current(cx).cards == Cards::Blocks,
-            None => false,
-        }
+        crate::settings::current(cx).cards != Cards::Floating
     }
 
     /// How far in from the right a note's card keeps, to leave the tour's floating card room.
@@ -1302,17 +2439,23 @@ impl ChangesView {
         if self.tour.is_none() && self.subject.pull().is_none() {
             return None;
         }
-        let detail = match &self.tour {
-            Some(tour) if tour.shown => t!("Puts the tour away. This button brings it back."),
-            Some(_) => t!("Shows the agent's tour of these changes, where you left off."),
-            None => t!("Asks the agent to walk you through these changes."),
+        let active = self.rail == RailTab::Tour || self.tour_shown() || self.tour_loading;
+        let detail = if self.tour_loading {
+            t!("Building a guided tour of these changes.")
+        } else {
+            match &self.tour {
+                Some(_) if active => t!("Puts the tour away. This button brings it back."),
+                Some(_) => t!("Shows the agent's tour of these changes, where you left off."),
+                None => t!("Asks the agent to walk you through these changes."),
+            }
         }
         .into_owned();
         Some(Hinted {
             button: Button::new("tour")
+                .ghost()
                 .small()
-                .selected(self.tour_shown())
-                .toggled(self.tour_shown())
+                .selected(active)
+                .toggled(active)
                 .label(t!("Tour").into_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.tour_button(cx))),
             id: ElementId::from("tour-hint"),
@@ -1325,7 +2468,13 @@ impl ChangesView {
     /// The tour on offer, before it's started: a strip under the heading, so it's seen without hiding any lines.
     fn tour_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tour = self.tour.as_ref()?;
-        if !tour.shown || tour.at.is_some() || !self.layers.tour {
+        if self.tour_loading
+            || self.rail == RailTab::Tour
+            || !tour.shown
+            || tour.at.is_some()
+            || tour.finished
+            || !self.layers.tour
+        {
             return None;
         }
         let button =
@@ -1339,10 +2488,10 @@ impl ChangesView {
         let start = button(
             "tour-start",
             t!("Start").into_owned(),
-            t!("Scrolls to the first stop, and shows what to notice there.").into_owned(),
+            t!("Opens the tour overview and scrolls to the first stop.").into_owned(),
             Some("t"),
         )
-        .on_click(cx.listener(|this, _, _, cx| this.tour_next(cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.start_tour(cx)));
         let dismiss = button(
             "tour-dismiss",
             t!("Not now").into_owned(),
@@ -1351,19 +2500,22 @@ impl ChangesView {
         )
         .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx)));
         let theme = cx.theme();
+        let hairline = typecase::shell::hairline(theme);
+        let watch_outs = tour.tour.watch_out_count();
         Some(
             h_flex()
                 .id("tour-offer")
                 .debug_selector(|| "tour-offer".into())
                 .px_4()
-                .py_2()
-                .gap_3()
-                .text_sm()
+                .py_1p5()
+                .gap_2p5()
+                .items_center()
+                .text_xs()
                 .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                // One kind of emphasis: weight, not capitals and colour as well.
+                .border_color(hairline)
+                .bg(theme.info.opacity(0.07))
+                .text_color(theme.foreground)
+                .child(Icon::new(IconName::Bot).xsmall().text_color(theme.info))
                 .child(
                     div()
                         .flex_none()
@@ -1371,17 +2523,93 @@ impl ChangesView {
                         .child(t!("Tour").into_owned()),
                 )
                 .child(
-                    div().flex_1().min_w_0().truncate().child(
-                        t!(
-                            "%{agent} made a tour of this change in %{total} stops: %{title}.",
-                            agent = tour.tour.by.clone(),
-                            title = tour.tour.title.clone(),
-                            total = tour.tour.stops.len()
-                        )
-                        .into_owned(),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(if watch_outs > 0 {
+                            t!(
+                                "%{agent} made a tour in %{total} stops (%{watch} to look out for): %{title}.",
+                                agent = tour.tour.by.clone(),
+                                title = tour.tour.title.clone(),
+                                total = tour.tour.stops.len(),
+                                watch = watch_outs
+                            )
+                            .into_owned()
+                        } else {
+                            t!(
+                                "%{agent} made a tour of this change in %{total} stops: %{title}.",
+                                agent = tour.tour.by.clone(),
+                                title = tour.tour.title.clone(),
+                                total = tour.tour.stops.len()
+                            )
+                            .into_owned()
+                        }),
                 )
-                .child(h_flex().flex_none().gap_2().child(start).child(dismiss))
+                .child(h_flex().flex_none().gap_1p5().child(start).child(dismiss))
+                .into_any_element(),
+        )
+    }
+
+    /// Collapsible interactive flow diagram strip above the diff when the active tour includes a diagram.
+    fn tour_diagram_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.layers.tour {
+            return None;
+        }
+        let view = self.tour.as_ref()?;
+        if !view.diagram_open || (self.rail != RailTab::Tour && !view.shown) {
+            return None;
+        }
+        let active_stop = view.shown.then_some(view.at).flatten().map(|idx| idx + 1);
+        let diagram = view.tour.diagram.clone()?;
+        let stop_titles: Vec<String> = view
+            .tour
+            .stops
+            .iter()
+            .map(|stop| stop.title.clone())
+            .collect();
+        let weak = cx.entity().downgrade();
+        let on_stop: crate::diagram::OnStop = Rc::new(move |index, _, cx| {
+            let _ = weak.update(cx, |this, cx| this.jump_to_stop(index, cx));
+        });
+        let hide = Button::new("tour-diagram-hide")
+            .ghost()
+            .xsmall()
+            .icon(IconName::Close)
+            .accessibility_label(t!("Hide Diagram").into_owned())
+            .tooltip(t!("Hide Diagram").into_owned())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(view) = &mut this.tour {
+                    view.diagram_open = false;
+                    cx.notify();
+                }
+            }))
+            .into_any_element();
+        let theme = cx.theme();
+        let surface = typecase::shell::recessed_colour(theme);
+        let hairline = typecase::shell::hairline(theme);
+        Some(
+            div()
+                .id("tour-diagram-strip")
+                .debug_selector(|| "tour-diagram-strip".into())
+                .flex_none()
+                .px_4()
+                .py_2p5()
+                .bg(surface)
+                .border_b_1()
+                .border_color(hairline)
+                .child(crate::diagram::render_diagram(
+                    "changes-tour-diagram",
+                    &diagram,
+                    &stop_titles,
+                    active_stop,
+                    self.rem,
+                    surface,
+                    Some(hide),
+                    on_stop,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -1435,16 +2663,26 @@ impl ChangesView {
         Some(card.into_any_element())
     }
 
-    /// Starts a note on the selected lines, or says to select some.
+    /// Starts a note on the selected lines, or on the active tour stop's lines, or on the whole file last moved to.
     pub fn note_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(range) = self.state.read(cx).selected_lines() {
+            return self.compose_on(&range, window, cx);
+        }
+        if let Some(TourView {
+            at: Some(index),
+            shown: true,
+            ..
+        }) = &self.tour
+        {
+            return self.note_on_stop(*index, Ink::Consider, window, cx);
+        }
         // With none selected, a note on the whole of the file last moved to.
         let file = match &self.showing {
             Showing::Files(files) => files.get(self.file).map(|file| file.path.to_string()),
             _ => None,
         };
-        match (self.state.read(cx).selected_lines(), file) {
-            (Some(range), _) => self.compose_on(&range, window, cx),
-            (None, Some(path)) => self.compose(
+        if let Some(path) = file {
+            self.compose(
                 Target::Lines(
                     Lines {
                         side: Side::New,
@@ -1455,8 +2693,7 @@ impl ChangesView {
                 ),
                 window,
                 cx,
-            ),
-            (None, None) => {}
+            );
         }
     }
 
@@ -1622,6 +2859,7 @@ impl ChangesView {
             cx.emit(Replied {
                 pull: self.name.clone(),
                 message,
+                show_panel: true,
             });
         }
     }
@@ -1830,7 +3068,7 @@ impl ChangesView {
                             lines.start as usize,
                             lines.end as usize,
                         ))
-                        .with_background(theme.primary.opacity(0.4)),
+                        .with_background(theme.primary.opacity(0.20)),
                     );
                 }
                 None => annotations.push(DiffAnnotation::file(id, path)),
@@ -1961,6 +3199,14 @@ impl ChangesView {
             self.read_viewed(cx);
             self.read_notes(true, cx);
             self.show_revealing(cx);
+            if self.revealing.is_none()
+                && self
+                    .tour
+                    .as_ref()
+                    .is_some_and(|view| view.shown && view.at.is_some())
+            {
+                self.show_stop(cx);
+            }
             self.widen(cx);
         }
         cx.notify();
@@ -2708,6 +3954,7 @@ impl ChangesView {
                 tour,
                 at: Some(at),
                 shown: true,
+                ..
             }) => {
                 let stop = &tour.stops[*at];
                 let about = format!("About stop {} of the tour “{}”, ", at + 1, tour.title);
@@ -3439,12 +4686,18 @@ fn scroll_catcher(areas: Vec<ScrollHandle>) -> impl IntoElement {
 struct StopCard {
     /// The tour's, which tells one from another.
     id: i64,
+    /// Zero-based index of this stop.
+    index: usize,
     number: usize,
     total: usize,
     tour: String,
     stop: tours::Stop,
     /// Whether its code has changed since, or it's in a file these changes don't have.
     gone: bool,
+    /// Whether this stop's file is already marked Viewed.
+    viewed: bool,
+    /// Whether we're waiting for the agent to reply to a question asked at this stop.
+    waiting: bool,
     /// What's been said at this stop, by you and the agent.
     thread: Vec<tours::Said>,
     /// The box to ask in, if there's an agent to ask.
@@ -3455,10 +4708,8 @@ struct StopCard {
     body_scroll: ScrollHandle,
 }
 
-/// The tour's card at a stop: which, its title and lines, what to notice, and the buttons. It goes pinned under the
-/// stop's lines, or floating over the diff if they can't be found.
-/// What the tour says at a stop, and the thread under it. Floating over the diff, the two are kept short and scroll;
-/// a row in the diff (`in_diff`) is as tall as they are, since a scroll there is the diff's.
+/// The tour's card at a stop: which, its title and lines, what to notice, any watch-out callout, and the buttons.
+/// Pinned inline under the stop's lines by default, or floating over the diff when Settings › Cards is Floating.
 fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, cx: &App) -> Div {
     let theme = cx.theme();
     let (first, last) = (card.number == 1, card.number == card.total);
@@ -3476,41 +4727,88 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
             detail,
             key,
         };
+    let stop_index = card.index;
+    let stop_path = card.stop.path.clone();
+    let viewed = card.viewed;
+    let view_toggle = view.clone();
+    let view_note_watch = view.clone();
+    let view_note_footer = view.clone();
     v_flex()
         .gap_2()
         .child(
             h_flex()
+                .items_center()
                 .gap_2()
-                .text_sm()
-                .child(div().font_semibold().child(t!("Tour").into_owned()))
+                .text_xs()
+                .child(
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(theme.primary.opacity(0.14))
+                        .text_color(theme.primary)
+                        .font_semibold()
+                        .child(
+                            t!(
+                                "Stop %{n} of %{total}",
+                                n = card.number,
+                                total = card.total
+                            )
+                            .into_owned(),
+                        ),
+                )
+                .when_some(card.stop.chapter.clone(), |row, chapter| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("· {chapter} ·")),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(card.tour.clone()),
+                        .font_family(theme.mono_font_family.clone())
+                        .child(card.stop.at()),
                 )
-                .child(div().flex_none().text_color(theme.muted_foreground).child(
-                    t!(
-                        "Stop %{n} of %{total}",
-                        n = card.number,
-                        total = card.total
-                    )
-                    .into_owned(),
-                )),
-        )
-        .child(div().font_semibold().child(card.stop.title.clone()))
-        .child(
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .font_family(theme.mono_font_family.clone())
-                .child(card.stop.at())
                 .when(card.gone, |row| {
-                    row.child(t!("· its code has changed since").into_owned())
-                }),
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.warning)
+                            .child(t!("· code changed").into_owned()),
+                    )
+                })
+                .child(
+                    Button::new("tour-stop-viewed")
+                        .ghost()
+                        .xsmall()
+                        .flex_none()
+                        .selected(viewed)
+                        .toggled(viewed)
+                        .icon(if viewed {
+                            IconName::SquareCheck
+                        } else {
+                            IconName::Square
+                        })
+                        .label(t!("Viewed").into_owned())
+                        .on_click(move |_, _, cx| {
+                            let _ = view_toggle.update(cx, |this, cx| {
+                                this.toggle_viewed(Some(stop_path.clone()), cx);
+                            });
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(theme.foreground)
+                .child(card.stop.title.clone()),
         )
         .child(
             div()
@@ -3532,7 +4830,69 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
                     ),
                 ),
         )
-        .when(!card.thread.is_empty(), |column| {
+        .when_some(card.stop.watch_out.clone(), |column, watch_out| {
+            column.child(
+                v_flex()
+                    .id("tour-watch-out")
+                    .px_3()
+                    .py_2p5()
+                    .gap_1p5()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.warning.opacity(0.35))
+                    .bg(theme.warning.opacity(0.08))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .xsmall()
+                                    .flex_none()
+                                    .text_color(theme.warning),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.warning)
+                                    .child(t!("Look out for").into_owned()),
+                            )
+                            .child(
+                                Button::new("tour-watch-note")
+                                    .outline()
+                                    .xsmall()
+                                    .flex_none()
+                                    .icon(IconName::FilePen)
+                                    .label(t!("Add Note").into_owned())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = view_note_watch.update(cx, |this, cx| {
+                                            this.note_on_stop(
+                                                stop_index,
+                                                Ink::Consider,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    }),
+                            ),
+                    )
+                    .child(
+                        tour_words(cx).child(
+                            TextView::markdown(
+                                SharedString::from(format!(
+                                    "tour {} stop {} watch",
+                                    card.id, card.number
+                                )),
+                                watch_out,
+                            )
+                            .selectable(true),
+                        ),
+                    ),
+            )
+        })
+        .when(!card.thread.is_empty() || card.waiting, |column| {
             column.child(
                 // A scrollbar, so a long answer is seen to go on rather than looking cut off.
                 v_flex()
@@ -3569,7 +4929,19 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
                                 )
                                 .selectable(true),
                             ))
-                    })),
+                    }))
+                    .when(card.waiting, |thread| {
+                        thread.child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .pl_3()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Spinner::new().xsmall())
+                                .child(t!("Waiting for answer…").into_owned()),
+                        )
+                    }),
             )
         })
         .when_some(card.input.clone(), |column, input| {
@@ -3577,6 +4949,7 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
         })
         .child(
             h_flex()
+                .items_center()
                 .gap_2()
                 .child(
                     button(
@@ -3593,7 +4966,7 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
                         "tour-next",
                         if last { t!("Finish") } else { t!("Next") }.into_owned(),
                         if last {
-                            t!("Ends the tour.")
+                            t!("Finishes the tour and returns to the summary.")
                         } else {
                             t!("Scrolls to the next stop.")
                         }
@@ -3607,7 +4980,7 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
                         button(
                             "tour-ask",
                             t!("Ask").into_owned(),
-                            t!("Types a question about this stop to the agent, whose answer comes under it.")
+                            t!("Sends a question about this stop quietly to the agent; its answer appears under this stop.")
                                 .into_owned(),
                             None,
                         )
@@ -3620,13 +4993,33 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
                         }),
                     )
                 })
+                .when(card.stop.watch_out.is_none(), |row| {
+                    row.child(
+                        Hinted {
+                            button: Button::new("tour-stop-note")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::FilePen)
+                                .label(t!("Note").into_owned()),
+                            id: ElementId::from("tour-stop-note-hint"),
+                            title: t!("Add Note").into_owned(),
+                            detail: t!("Starts a review note on this stop's lines.").into_owned(),
+                            key: Some("n"),
+                        }
+                        .on_click(move |_, window, cx| {
+                            let _ = view_note_footer.update(cx, |this, cx| {
+                                this.note_on_stop(stop_index, Ink::Consider, window, cx);
+                            });
+                        }),
+                    )
+                })
                 .child(div().flex_1())
                 .when(!last, |row| {
                     row.child(
                         button(
                             "tour-close",
-                            t!("Close").into_owned(),
-                            t!("Puts the tour away, where you are in it. The Tour button brings it back.")
+                            t!("Hide").into_owned(),
+                            t!("Hides the stop card while keeping the tour in the sidebar.")
                                 .into_owned(),
                             Some("escape"),
                         )
@@ -3636,7 +5029,7 @@ fn stop_content(card: &StopCard, in_diff: bool, view: &WeakEntity<ChangesView>, 
         )
 }
 
-/// The tour's card under its stop's lines, ringed in the tour's colour so it's plain which is the tour's.
+/// The tour's card under its stop's lines: inline recessed surface with a crisp boundary and no floating shadow.
 fn pinned_stop(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     stop_content(card, true, view, cx)
@@ -3644,10 +5037,9 @@ fn pinned_stop(card: &StopCard, view: &WeakEntity<ChangesView>, cx: &App) -> Any
         .my_2()
         .p_4()
         .rounded_xl()
-        .border_2()
-        .border_color(theme.primary)
-        // In the flow of the diff, so recessed; the popover surface and its shadow are for cards that float.
-        .bg(theme.muted)
+        .border_1()
+        .border_color(theme.primary.opacity(0.55))
+        .bg(typecase::shell::recessed_colour(theme))
         .text_color(theme.foreground)
         .into_any_element()
 }
@@ -4220,6 +5612,8 @@ const MARK_WIDE: f32 = 36.;
 const FILES_WIDTH: f32 = 13.;
 const FILES_NARROWEST: f32 = 10.;
 const FILES_WIDEST: f32 = 40.;
+/// Comfortable minimum width in rems when the left rail is in Tour mode so the briefing and stop titles read cleanly.
+const TOUR_RAIL_WIDTH: f32 = 19.5;
 
 /// What dragging the file list's edge carries, drawn as nothing.
 #[derive(Clone)]
@@ -4308,40 +5702,62 @@ impl Render for ChangesView {
         let tour_offer = self.tour_offer(cx);
         let mark_card = self.mark_card(&shown, cx);
         let stop_card = self.stop_card().map(Rc::new);
-        // A numbered badge in the gutter on the stop's first line, where the eye goes along the lines' tint.
-        let markers: Vec<DiffGutterMarker> = self
-            .tour_anchor()
-            .and_then(|(path, now)| {
-                now.map(|lines| {
-                    DiffGutterMarker::new(
-                        "tour-marker",
-                        DiffLinePosition::new(path, side(lines.side), lines.start as usize),
-                    )
-                    .with_label(t!("Tour stop").into_owned())
-                })
-            })
-            .into_iter()
-            // Floating, each note or comment on lines is a marker on the first of them, which opens it.
-            .chain(shown.iter().filter_map(|(id, mark)| {
-                let lines = mark.lines()?;
-                if self.mark_dropped(id, mark.path(), lines, cx) {
-                    return None;
+        // Numbered gutter badges on every resolved stop of the tour (clickable to jump straight there).
+        let mut tour_markers: HashMap<ElementId, (usize, bool, bool)> = HashMap::new();
+        let mut markers: Vec<DiffGutterMarker> = Vec::new();
+        if self.layers.tour
+            && let (Some(view), Some(diff), Showing::Files(files)) =
+                (&self.tour, &self.diff, &self.showing)
+            && (view.shown || self.rail == RailTab::Tour)
+        {
+            for (index, stop) in view.tour.stops.iter().enumerate() {
+                if !files.iter().any(|file| file.path.as_ref() == stop.path) {
+                    continue;
                 }
-                Some(DiffGutterMarker::new(
-                    id.clone(),
-                    DiffLinePosition::new(
-                        mark.path().to_string(),
-                        side(lines.side),
-                        lines.start as usize,
+                let Some(lines) = tours::place(stop, diff) else {
+                    continue;
+                };
+                let id = ElementId::from(SharedString::from(format!("tour-marker-{index}")));
+                let active = view.shown && view.at == Some(index);
+                tour_markers.insert(id.clone(), (index, active, stop.watch_out.is_some()));
+                markers.push(
+                    DiffGutterMarker::new(
+                        id,
+                        DiffLinePosition::new(
+                            stop.path.clone(),
+                            side(lines.side),
+                            lines.start as usize,
+                        ),
+                    )
+                    .with_label(
+                        t!(
+                            "Tour stop %{n}: %{title}",
+                            n = index + 1,
+                            title = stop.title.clone()
+                        )
+                        .into_owned(),
                     ),
-                ))
-            }))
-            .collect();
+                );
+            }
+        }
+        // Floating, each note or comment on lines is a marker on the first of them, which opens it.
+        markers.extend(shown.iter().filter_map(|(id, mark)| {
+            let lines = mark.lines()?;
+            if self.mark_dropped(id, mark.path(), lines, cx) {
+                return None;
+            }
+            Some(DiffGutterMarker::new(
+                id.clone(),
+                DiffLinePosition::new(
+                    mark.path().to_string(),
+                    side(lines.side),
+                    lines.start as usize,
+                ),
+            ))
+        }));
+        let tour_markers = Rc::new(tour_markers);
         let marked = shown.clone();
         let (marker_view, marker_current) = (view.clone(), current.clone());
-        let badge = stop_card
-            .as_ref()
-            .map_or(String::new(), |card| card.number.to_string());
         let tour_button = self.tour_button_element(cx);
         let show_menu = self.show_menu(cx);
         let ask_menu = self.subject.pull().is_some().then(|| self.ask_menu(cx));
@@ -4419,6 +5835,7 @@ impl Render for ChangesView {
                                 cx.emit(Replied {
                                     pull: this.conflict_topic(),
                                     message: prompt,
+                                    show_panel: true,
                                 });
                                 let _ = window;
                             }
@@ -4624,29 +6041,56 @@ impl Render for ChangesView {
             );
         let files_hidden = crate::restore::files_hidden(cx);
         let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
+        let files_toggle_label = if files_hidden {
+            t!("Show Changed Files")
+        } else {
+            t!("Hide Changed Files")
+        }
+        .into_owned();
+        let files_toggle = Hinted {
+            button: Button::new("toggle-changed-files")
+                .ghost()
+                .small()
+                .icon(if files_hidden {
+                    IconName::PanelLeftOpen
+                } else {
+                    IconName::PanelLeft
+                })
+                .accessibility_label(files_toggle_label.clone()),
+            id: ElementId::from("toggle-changed-files-hint"),
+            title: files_toggle_label,
+            detail: t!("Shows or hides the changed files sidebar.").into_owned(),
+            key: Some("f"),
+        }
+        .on_click(run("changes.files"));
         let theme = cx.theme();
+        let hairline = typecase::shell::hairline(theme);
+        let divider = || div().flex_none().w(px(1.)).h_4().bg(hairline);
         let heading = v_flex()
             .px_4()
-            .py_3()
+            .py_2()
             .gap_1()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(hairline)
             .child(
                 h_flex()
-                    .gap_3()
+                    .items_center()
+                    .gap_1p5()
+                    .child(files_toggle)
                     .child(
                         // One line, so the heading keeps its height in a narrow column; the title bar names it too.
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_lg()
+                            .text_sm()
                             .font_semibold()
                             .child(self.subject.title()),
                     )
-                    .children(ask_menu)
-                    .child(show_menu)
                     .child(view_toggles)
+                    .child(show_menu)
+                    .child(divider())
+                    .children(ask_menu)
                     .children(tour_button)
                     .when(
                         self.subject.pull().is_some_and(|pull| pull.conflicts),
@@ -4662,7 +6106,7 @@ impl Render for ChangesView {
                         },
                     )
                     .child(
-                        div().tour_target("review").child(
+                        div().pl_0p5().tour_target("review").child(
                             Button::new("review")
                                 .small()
                                 // Filled only while there's no composer: with one open, Post Review is the commit.
@@ -4686,7 +6130,6 @@ impl Render for ChangesView {
                                 ),
                         ),
                     )
-                    .child(agent_button)
                     .children(close_button),
             )
             .when(elsewhere > 0, |heading| {
@@ -4726,6 +6169,12 @@ impl Render for ChangesView {
                 .child(t!("It changes nothing.").into_owned())
                 .into_any_element(),
             Showing::Files(files) => {
+                let rail_tabs = self.render_rail_tabs(cx);
+                let tour_rail = (self.rail == RailTab::Tour
+                    && (self.tour.is_some() || self.tour_loading))
+                    .then(|| self.render_tour_rail(files, cx));
+                let tour_diagram = self.tour_diagram_strip(cx);
+                let theme = cx.theme();
                 let (added, taken) = files
                     .iter()
                     .fold((0, 0), |(a, t), file| (a + file.added, t + file.taken));
@@ -4733,6 +6182,16 @@ impl Render for ChangesView {
                     .iter()
                     .filter(|file| self.is_viewed(&file.path))
                     .count();
+                // Map each changed file path to its tour stop numbers (1-based) so Files mode reflects the tour.
+                let mut file_stops: HashMap<&str, Vec<usize>> = HashMap::new();
+                if let Some(tour_view) = &self.tour {
+                    for (index, stop) in tour_view.tour.stops.iter().enumerate() {
+                        file_stops
+                            .entry(stop.path.as_str())
+                            .or_default()
+                            .push(index + 1);
+                    }
+                }
                 let groups = grouped(files.iter().map(|file| file.path.as_ref()));
                 let file_row = |index: usize, file: &File, indented: bool| {
                     let (letter, color) = match file.status {
@@ -4748,6 +6207,7 @@ impl Render for ChangesView {
                         .map_or(file.path.to_string(), |(_, name)| name.to_string());
                     let viewed = self.is_viewed(&file.path);
                     let path = file.path.to_string();
+                    let stop_nums = file_stops.get(file.path.as_ref()).cloned();
                     h_flex()
                         .id(("changed-file", index))
                         // Inset and rounded, as the queue's and the sidebar's rows are.
@@ -4758,7 +6218,9 @@ impl Render for ChangesView {
                         .py_1()
                         .gap_2()
                         .text_sm()
-                        .when(index == self.file, |row| row.bg(theme.list_active))
+                        .when(index == self.file, |row| {
+                            row.bg(theme.list_active).font_medium()
+                        })
                         .hover(|row| row.bg(theme.list_hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.show_file(index, cx)))
                         .child(
@@ -4779,11 +6241,27 @@ impl Render for ChangesView {
                                 .when(viewed, |name| name.text_color(theme.muted_foreground))
                                 .child(name),
                         )
+                        .when_some(stop_nums, |row, nums| {
+                            let first_stop = nums[0] - 1;
+                            row.child(
+                                div()
+                                    .id(("file-tour-stop", index))
+                                    .flex_none()
+                                    .size(rems(0.45))
+                                    .rounded_full()
+                                    .bg(theme.primary.opacity(0.8))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.jump_to_stop(first_stop, cx);
+                                    })),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .flex_none()
                                 .gap_1()
                                 .text_xs()
+                                .font_family(theme.mono_font_family.clone())
                                 .when(viewed, |counts| counts.opacity(0.6))
                                 .when(file.added > 0, |counts| {
                                     counts.child(
@@ -4813,7 +6291,7 @@ impl Render for ChangesView {
                                 .text_color(if viewed {
                                     theme.success
                                 } else {
-                                    theme.muted_foreground
+                                    theme.muted_foreground.opacity(0.45)
                                 })
                                 .accessibility_label(t!("Mark the File Viewed or Not").into_owned())
                                 .tooltip(t!("Mark the File Viewed or Not").into_owned())
@@ -4823,110 +6301,129 @@ impl Render for ChangesView {
                                 })),
                         )
                 };
-                let list = v_flex()
-                    .id("changed-files")
-                    .tour_target("changed-files")
-                    .size_full()
-                    .overflow_y_scroll()
-                    // A step back from the diff, toward the window's colour, with only a hairline between.
-                    .bg(typecase::shell::recessed_colour(theme))
-                    .border_r_1()
-                    .border_color(typecase::shell::hairline(theme))
-                    .py_2()
-                    .child(
-                        h_flex()
-                            .px_3()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(t!("%{count} files", count = files.len()).into_owned())
-                            // A count of nothing is left out, as it is on each file.
-                            .when(added > 0, |line| {
-                                line.child(
-                                    div().text_color(theme.success).child(format!("+{added}")),
-                                )
-                            })
-                            .when(taken > 0, |line| {
-                                line.child(
-                                    div().text_color(theme.danger).child(format!("−{taken}")),
-                                )
-                            }),
-                    )
-                    // How far through them you are, as a count and a bar.
-                    .child(
-                        v_flex()
-                            .px_3()
-                            .pt_1()
-                            .pb_2()
-                            .gap_1()
-                            .debug_selector(|| "viewed-progress".into())
-                            .child(
-                                div().text_xs().text_color(theme.muted_foreground).child(
-                                    t!(
-                                        "%{viewed} of %{count} viewed",
-                                        viewed = viewed_count,
-                                        count = files.len()
-                                    )
-                                    .into_owned(),
-                                ),
-                            )
-                            .child(
-                                div().h_1().w_full().rounded_full().bg(theme.muted).child(
-                                    div()
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(theme.success)
-                                        .w(relative(viewed_count as f32 / files.len() as f32)),
-                                ),
-                            ),
-                    )
-                    .children(groups.into_iter().flat_map(|(folder, indices)| {
-                        let folded = !folder.is_empty() && self.folded.contains(&folder);
-                        let heading = (!folder.is_empty()).then(|| {
-                            let named = folder.clone();
+                let list =
+                    v_flex()
+                        .id("changed-files")
+                        .tour_target("changed-files")
+                        .size_full()
+                        .overflow_y_scroll()
+                        // A step back from the diff, toward the window's colour, with only a hairline between.
+                        .bg(typecase::shell::recessed_colour(theme))
+                        .border_r_1()
+                        .border_color(typecase::shell::hairline(theme))
+                        .py_2()
+                        .children(rail_tabs)
+                        .child(
                             h_flex()
-                                .id(SharedString::from(format!("folder-{folder}")))
                                 .px_3()
-                                .pt_1p5()
-                                .pb_0p5()
-                                .gap_1()
-                                .text_xs()
+                                .gap_2()
+                                .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .hover(|row| row.text_color(theme.foreground))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_folder(named.clone(), cx)
-                                }))
-                                .child(
-                                    Icon::new(if folded {
-                                        IconName::ChevronRight
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .xsmall()
-                                    .flex_none(),
-                                )
-                                .child(Icon::new(IconName::Folder).xsmall().flex_none())
-                                .child(div().min_w_0().truncate().child(folder.clone()))
-                                .when(folded, |row| {
-                                    row.child(
-                                        div().flex_none().child(format!("· {}", indices.len())),
+                                .child(t!("%{count} files", count = files.len()).into_owned())
+                                // A count of nothing is left out, as it is on each file.
+                                .when(added > 0, |line| {
+                                    line.child(
+                                        div().text_color(theme.success).child(format!("+{added}")),
                                     )
                                 })
-                                .into_any_element()
-                        });
-                        let indented = !folder.is_empty();
-                        let rows: Vec<AnyElement> = if folded {
-                            vec![]
-                        } else {
-                            indices
-                                .into_iter()
-                                .map(|index| {
-                                    file_row(index, &files[index], indented).into_any_element()
-                                })
-                                .collect()
-                        };
-                        heading.into_iter().chain(rows)
-                    }));
+                                .when(taken > 0, |line| {
+                                    line.child(
+                                        div().text_color(theme.danger).child(format!("−{taken}")),
+                                    )
+                                }),
+                        )
+                        // How far through them you are, as a count and a bar.
+                        .child(
+                            v_flex()
+                                .px_3()
+                                .pt_1()
+                                .pb_2p5()
+                                .mb_1p5()
+                                .gap_1()
+                                .border_b_1()
+                                .border_color(typecase::shell::hairline(theme))
+                                .debug_selector(|| "viewed-progress".into())
+                                .child(
+                                    div().text_xs().text_color(theme.muted_foreground).child(
+                                        t!(
+                                            "%{viewed} of %{count} viewed",
+                                            viewed = viewed_count,
+                                            count = files.len()
+                                        )
+                                        .into_owned(),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .h(px(3.))
+                                        .w_full()
+                                        .rounded_full()
+                                        .bg(theme.muted)
+                                        .child(
+                                            div().h_full().rounded_full().bg(theme.success).w(
+                                                relative(viewed_count as f32 / files.len() as f32),
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .children(groups.into_iter().flat_map(|(folder, indices)| {
+                            let folded = !folder.is_empty() && self.folded.contains(&folder);
+                            let heading = (!folder.is_empty()).then(|| {
+                                let named = folder.clone();
+                                h_flex()
+                                    .id(SharedString::from(format!("folder-{folder}")))
+                                    .px_3()
+                                    .pt_1p5()
+                                    .pb_0p5()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .hover(|row| row.text_color(theme.foreground))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_folder(named.clone(), cx)
+                                    }))
+                                    .child(
+                                        Icon::new(if folded {
+                                            IconName::ChevronRight
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
+                                        .xsmall()
+                                        .flex_none(),
+                                    )
+                                    .child(Icon::new(IconName::Folder).xsmall().flex_none())
+                                    .child(div().min_w_0().truncate().child(folder.clone()))
+                                    .when(folded, |row| {
+                                        row.child(
+                                            div().flex_none().child(format!("· {}", indices.len())),
+                                        )
+                                    })
+                                    .into_any_element()
+                            });
+                            let indented = !folder.is_empty();
+                            let rows: Vec<AnyElement> = if folded {
+                                vec![]
+                            } else {
+                                indices
+                                    .into_iter()
+                                    .map(|index| {
+                                        file_row(index, &files[index], indented).into_any_element()
+                                    })
+                                    .collect()
+                            };
+                            heading.into_iter().chain(rows)
+                        }));
+                let tour_min_width = match crate::settings::current(cx).note_size {
+                    NoteSize::Smaller => TOUR_RAIL_WIDTH,
+                    NoteSize::Same => 21.0,
+                    NoteSize::Larger => 23.5,
+                };
+                let rail_width = if tour_rail.is_some() {
+                    files_width.max(tour_min_width)
+                } else {
+                    files_width
+                };
+                let rail_content = tour_rail.unwrap_or_else(|| list.into_any_element());
                 h_flex()
                     .flex_1()
                     .min_h_0()
@@ -4949,8 +6446,8 @@ impl Render for ChangesView {
                                 .relative()
                                 .h_full()
                                 .flex_none()
-                                .w(rems(files_width))
-                                .child(list)
+                                .w(rems(rail_width))
+                                .child(rail_content)
                                 .child(
                                     resize_handle::<ResizeFiles, ResizeFiles>(
                                         "files-edge",
@@ -4978,6 +6475,7 @@ impl Render for ChangesView {
                             .flex()
                             .flex_col()
                             .tour_target("diff")
+                            .children(tour_diagram)
                             .child(
                                 div()
                                     .flex_1()
@@ -4998,21 +6496,53 @@ impl Render for ChangesView {
                                             .render_gutter_marker(move |marker, _, cx| {
                                                 let theme = cx.theme();
                                                 let id = marker.id().clone();
-                                                // The tour's stop is a numbered badge; a note or comment, a dot in its ink.
-                                                let Some(mark) = marked.get(&id) else {
-                                                    // Smaller than the gutter's cell, so it clears the + or - beside it.
+                                                // A tour stop is a clickable numbered badge; a note or comment, a dot in its ink.
+                                                if let Some(&(index, active, has_watch)) =
+                                                    tour_markers.get(&id)
+                                                {
+                                                    let view = marker_view.clone();
                                                     return div()
-                                                        .size(rems(0.875))
+                                                        .id(id)
+                                                        .size(rems(0.9))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
                                                         .rounded_full()
-                                                        .bg(theme.primary)
-                                                        .text_color(theme.primary_foreground)
-                                                        .text_size(rems(0.625))
+                                                        .text_size(rems(0.6))
                                                         .font_semibold()
-                                                        .child(badge.clone())
+                                                        .when_else(
+                                                            active,
+                                                            |b| {
+                                                                b.bg(theme.primary).text_color(
+                                                                    theme.primary_foreground,
+                                                                )
+                                                            },
+                                                            |b| {
+                                                                if has_watch {
+                                                                    b.bg(theme.warning.opacity(0.2))
+                                                                        .border_1()
+                                                                        .border_color(theme.warning)
+                                                                        .text_color(theme.warning)
+                                                                } else {
+                                                                    b.bg(theme.muted)
+                                                                        .border_1()
+                                                                        .border_color(theme.border)
+                                                                        .text_color(
+                                                                            theme.muted_foreground,
+                                                                        )
+                                                                }
+                                                            },
+                                                        )
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = view.update(cx, |this, cx| {
+                                                                this.jump_to_stop(index, cx);
+                                                            });
+                                                        })
+                                                        .child((index + 1).to_string())
                                                         .into_any_element();
+                                                }
+                                                let Some(mark) = marked.get(&id) else {
+                                                    return Empty.into_any_element();
                                                 };
                                                 let color = match mark {
                                                     Mark::Note(shown) => ink(shown.root.ink, theme),
@@ -5103,7 +6633,7 @@ impl Render for ChangesView {
             .debug_selector(|| "changes".into())
             .size_full()
             // A column of the window, which draws the edge beside it, not a card over the lists as it once was.
-            .bg(theme.background)
+            .bg(cx.theme().background)
             .overflow_hidden()
             .child(heading)
             .children(tour_offer)

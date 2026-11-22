@@ -18,11 +18,12 @@ pub(crate) fn file() -> Option<PathBuf> {
 }
 
 /// The tools that write what the person sees, which a specialist doesn't have: it reports instead.
-pub(crate) const WRITES: [&str; 8] = [
+pub(crate) const WRITES: [&str; 9] = [
     "open_with",
     "add_note",
     "suggest_change",
     "start_tour",
+    "set_tour_diagram",
     "tour_reply",
     "draft_reply",
     "resolve_note",

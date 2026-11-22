@@ -827,6 +827,7 @@ impl ChangesView {
         cx.emit(Replied {
             pull,
             message: prompt,
+            show_panel: true,
         });
     }
 
@@ -2024,6 +2025,7 @@ impl ChangesView {
         cx.emit(Replied {
             pull: self.conflict_topic(),
             message,
+            show_panel: true,
         });
         Toast::new(t!("Sent guidance to Agent for %{path}", path = path_label).into_owned())
             .key("conflict-ask")
@@ -2974,10 +2976,10 @@ impl ChangesView {
             };
             return v_flex()
                 .px_4()
-                .py_2p5()
+                .py_2()
                 .gap_1()
                 .border_b_1()
-                .border_color(theme.border)
+                .border_color(shell::hairline(theme))
                 .child(
                     h_flex()
                         .gap_2()
@@ -3094,10 +3096,10 @@ impl ChangesView {
 
         v_flex()
             .px_4()
-            .py_2p5()
+            .py_2()
             .gap_1()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(shell::hairline(theme))
             .child(
                 h_flex()
                     .gap_2()
@@ -5058,6 +5060,7 @@ impl ChangesView {
                                     cx.emit(Replied {
                                         pull: this.conflict_topic(),
                                         message: prompt,
+                                        show_panel: true,
                                     });
                                 }
                             })),
