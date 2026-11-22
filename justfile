@@ -36,6 +36,14 @@ shot name="app" appearance="light":
     REDPEN_APPEARANCE={{appearance}} REDPEN_SHOT="$(cd "${CARGO_TARGET_DIR:-target}/shots" && pwd)/{{name}}.png" \
         cargo run -p redpen --features screenshot
 
+# Record a clip without showing a window: every step of `REDPEN_KEYS` is saved as frames in target/recordings/<name>
+# (30 a second, with an events.json of what was done on which frame), for a video editor to draw a pointer over
+record name="clip" appearance="dark":
+    @mkdir -p "${CARGO_TARGET_DIR:-target}/recordings"
+    rm -rf "${CARGO_TARGET_DIR:-target}/recordings/{{name}}"
+    REDPEN_APPEARANCE={{appearance}} REDPEN_RECORD="$(cd "${CARGO_TARGET_DIR:-target}/recordings" && pwd)/{{name}}" \
+        cargo run -p redpen --features screenshot
+
 # Run with made-up pull requests and a database in memory, never fetching or touching your own
 sample:
     REDPEN_SAMPLE=1 cargo run -p redpen

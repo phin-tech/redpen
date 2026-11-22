@@ -201,6 +201,9 @@ foreground.
   `REDPEN_KEYS="cmd-, wait"` shows Settings and `cmd-k` the palette. Keys and clicks go to the first window until
   `window:last` sends them to the newest, as for stepping through Welcome.
 - The frame is at 2x: divide its pixel coordinates by two for `click:`.
+- `just record <name> <appearance>` is `shot` for a clip: with `REDPEN_RECORD` set, every step of `REDPEN_KEYS` saves frames (30 a
+  second, scrolls spread over ten) to `target/recordings/<name>/` with an `events.json` of what was done on which frame,
+  for a video editor to draw a pointer, click rings and key caps over; the window has no real pointer (`screenshot.rs`).
 - `REDPEN_LOCAL=<folder>` answers the folder picker, so `REDPEN_KEYS="cmd-o wait"` shows that clone's Local Changes.
 - Shots read and write no settings, so yours are safe. `REDPEN_SETTINGS=<file>` gives them some, and
   `REDPEN_WIDTH` sets the main window's width.
