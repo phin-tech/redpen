@@ -8,13 +8,24 @@ use gpui_kit::{
     rems,
 };
 use redpen_core::Appearance;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use crate::settings;
 
 /// Installs the shared themes and remembers their base text sizes, and keeps a theme chosen in Typecase's picker in
 /// the settings.
 pub fn init(cx: &mut App) {
-    typecase::theme::init(cx);
+    // Typecase shows a theme again from its file whenever one's hovered in the picker or the system's appearance
+    // changes, and the file's text size comes with it. Scaling each theme as Typecase shows it keeps the size chosen.
+    let scale = Scale::default();
+    let refining = scale.clone();
+    typecase::theme::init_with(cx, move |theme| {
+        let scale = refining.0.get();
+        theme.font_size = theme.font_size.map(|size| size * scale);
+        theme.mono_font_size = theme.mono_font_size.map(|size| size * scale);
+    });
+    cx.set_global(scale);
     let theme = Theme::global(cx);
     let base = BaseSizes(theme.font_size, theme.mono_font_size);
     cx.set_global(base);
@@ -73,6 +84,19 @@ struct BaseSizes(Pixels, Pixels);
 
 impl Global for BaseSizes {}
 
+/// The text size in Settings, shared with the refinement Typecase runs on each theme it shows, which has no `App` to
+/// read the settings from.
+#[derive(Clone)]
+struct Scale(Rc<Cell<f32>>);
+
+impl Default for Scale {
+    fn default() -> Self {
+        Self(Rc::new(Cell::new(1.0)))
+    }
+}
+
+impl Global for Scale {}
+
 /// Follows the appearance in Settings, which by default is the system's. `REDPEN_APPEARANCE` forces `light` or
 /// `dark`, for checking both offscreen.
 pub fn pick_mode(window: &mut Window, cx: &mut App) {
@@ -109,7 +133,20 @@ fn finish(cx: &mut App) {
     });
     if let Some(&BaseSizes(text, mono)) = cx.try_global::<BaseSizes>() {
         let scale = settings::current(cx).text_scale;
+        if let Some(Scale(shared)) = cx.try_global::<Scale>() {
+            shared.set(scale);
+        }
+        // The themes kept for each mode were scaled when they were shown, so a change of size takes them again, or
+        // the next change of mode would put the old size back.
+        let light = typecase::theme::config(&cx.theme().light_theme.name, cx);
+        let dark = typecase::theme::config(&cx.theme().dark_theme.name, cx);
         Theme::update(cx, |theme| {
+            if let Some(light) = light {
+                theme.light_theme = light;
+            }
+            if let Some(dark) = dark {
+                theme.dark_theme = dark;
+            }
             theme.font_size = text * scale;
             theme.mono_font_size = mono * scale;
         });
@@ -250,6 +287,46 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn bigger_text_stays_bigger_when_the_theme_is_shown_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::settings::in_memory(cx);
+            super::init(cx);
+        });
+        let before = cx.update(|cx| cx.theme().font_size);
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| crate::settings::step_text(1, window, cx));
+        let bigger = cx.update(|_, cx| cx.theme().font_size);
+        assert!(bigger > before, "{bigger:?} isn't bigger than {before:?}");
+        // Each of these shows the theme again, as hovering a theme in Settings, or the system's appearance changing
+        // under a window, does.
+        cx.update(|_, cx| {
+            let other = typecase::theme::themes(ThemeMode::Dark, cx)[0].clone();
+            typecase::theme::preview(Some(other), cx);
+        });
+        assert_eq!(
+            cx.update(|_, cx| cx.theme().font_size),
+            bigger,
+            "previewing"
+        );
+        cx.update(|_, cx| typecase::theme::preview(None, cx));
+        assert_eq!(
+            cx.update(|_, cx| cx.theme().font_size),
+            bigger,
+            "after the preview"
+        );
+        cx.update(|_, cx| {
+            let mode = cx.theme().mode;
+            Theme::change(mode, None, cx);
+        });
+        assert_eq!(
+            cx.update(|_, cx| cx.theme().font_size),
+            bigger,
+            "changed again"
+        );
     }
 
     #[gpui_kit::test]
