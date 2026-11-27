@@ -4143,7 +4143,18 @@ impl MainView {
             .py_1p5()
             .rounded_md()
             .when(selected, |row| {
-                row.bg(theme.list_active).tour_target("selected")
+                row.bg(theme.list_active).tour_target("selected").child(
+                    // A line down its left edge in the accent, since the fill alone is near the list's own colour.
+                    div()
+                        .debug_selector(|| "selected-bar".to_string())
+                        .absolute()
+                        .left(px(1.))
+                        .top(px(6.))
+                        .bottom(px(6.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
             })
             .hover(|row| row.bg(theme.list_hover))
             .on_click({
@@ -5883,6 +5894,33 @@ mod tests {
                 .iter()
                 .all(|lane| lane.size.width == lanes[0].size.width),
             "the lane is as wide with checks as without, so titles line up: {lanes:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_row_has_a_bar_down_its_left_edge(cx: &mut TestAppContext) {
+        let (view, cx) = showing_three(cx);
+        cx.simulate_keystrokes("j");
+        cx.run_until_parked();
+        let number = selected(&view, cx).expect("a row is selected");
+        let key = match number {
+            1 => "1:phin-tech/redpen#1",
+            2 => "1:phin-tech/redpen#2",
+            _ => "1:phin-tech/redpen#3",
+        };
+        let row = cx.debug_bounds(key).unwrap();
+        let bar = cx.debug_bounds("selected-bar").expect("the bar is drawn");
+        assert!(
+            bar.left() - row.left() < gpui_kit::px(4.),
+            "{bar:?} in {row:?}"
+        );
+        assert!(
+            bar.size.width <= gpui_kit::px(4.),
+            "a line, not a block: {bar:?}"
+        );
+        assert!(
+            bar.size.height >= row.size.height / 2.,
+            "most of the row's height: {bar:?} in {row:?}"
         );
     }
 
