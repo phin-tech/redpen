@@ -1655,7 +1655,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1692,7 +1692,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.7.4",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -1880,7 +1880,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5122,7 +5122,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6381,7 +6381,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7029,7 +7029,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7948,7 +7948,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8604,8 +8604,8 @@ dependencies = [
 
 [[package]]
 name = "typecase"
-version = "0.30.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.0#96a07195efd296d4f19e5faac343ec9faf9fb1e0"
+version = "0.30.2"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.2#4b36981ad57ff75d2189fdd075600563080daa8c"
 dependencies = [
  "ab_glyph",
  "futures",
@@ -8622,8 +8622,8 @@ dependencies = [
 
 [[package]]
 name = "typecase-agent"
-version = "0.30.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.0#96a07195efd296d4f19e5faac343ec9faf9fb1e0"
+version = "0.30.2"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.2#4b36981ad57ff75d2189fdd075600563080daa8c"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -8632,23 +8632,23 @@ dependencies = [
 
 [[package]]
 name = "typecase-dates"
-version = "0.30.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.0#96a07195efd296d4f19e5faac343ec9faf9fb1e0"
+version = "0.30.2"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.2#4b36981ad57ff75d2189fdd075600563080daa8c"
 
 [[package]]
 name = "typecase-drive"
-version = "0.30.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.0#96a07195efd296d4f19e5faac343ec9faf9fb1e0"
+version = "0.30.2"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.2#4b36981ad57ff75d2189fdd075600563080daa8c"
 
 [[package]]
 name = "typecase-leader"
-version = "0.30.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.0#96a07195efd296d4f19e5faac343ec9faf9fb1e0"
+version = "0.30.2"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.2#4b36981ad57ff75d2189fdd075600563080daa8c"
 
 [[package]]
 name = "typecase-query"
-version = "0.30.0"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.0#96a07195efd296d4f19e5faac343ec9faf9fb1e0"
+version = "0.30.2"
+source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.2#4b36981ad57ff75d2189fdd075600563080daa8c"
 dependencies = [
  "typecase-dates",
 ]
@@ -9439,7 +9439,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10073,7 +10073,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
