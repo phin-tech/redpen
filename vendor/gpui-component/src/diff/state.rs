@@ -1333,7 +1333,24 @@ impl DiffState {
     fn move_change(&mut self, forward: bool, cx: &mut Context<Self>) {
         let top = self.list.logical_scroll_top().item_ix;
         let groups = &self.change_rows;
-        let target = if forward {
+        // REDPEN: from the change selected, when there is one, so every change is reached in turn even when the
+        // viewport can't scroll to put it at the top, as in a short diff or its last screenful.
+        let selected = self
+            .selected_lines
+            .as_ref()
+            .and_then(|range| self.source_row(&range.start_position()));
+        let target = if let Some(row) = selected {
+            let after = groups.partition_point(|ix| *ix <= row);
+            if forward {
+                groups.get(after).or(groups.first()).copied()
+            } else {
+                after
+                    .checked_sub(2)
+                    .and_then(|ix| groups.get(ix))
+                    .or(groups.last())
+                    .copied()
+            }
+        } else if forward {
             // Scrolled to the end, the list clamps any later change below the
             // top, so the top never passes it and the key would stop there.
             // The last row's bounds answer even when the rows above the
@@ -1362,8 +1379,49 @@ impl DiffState {
                 item_ix: ix,
                 offset_in_item: px(0.),
             });
+            // REDPEN: selects the change moved to, so it shows where the keys are and a note goes on it.
+            let group = self.change_group(ix);
+            self.set_selected_lines(group, cx);
             cx.notify();
         }
+    }
+
+    // REDPEN: the lines of the change starting at row `start`: its added lines, or with none, its removed ones, as a
+    // note on a change is on what it became.
+    fn change_group(&self, start: usize) -> Option<DiffLineRange> {
+        let file = self.rows.get(start)?.file();
+        let (mut added, mut removed) = (None::<(usize, usize)>, None::<(usize, usize)>);
+        let widen = |range: &mut Option<(usize, usize)>, ix: usize| {
+            *range = Some(range.map_or((ix, ix), |(first, _)| (first, ix)));
+        };
+        for row in self.rows[start..].iter() {
+            match row {
+                DisplayRow::Code {
+                    file: at,
+                    original,
+                    modified,
+                    changed: true,
+                } if *at == file => {
+                    if let Some(ix) = modified {
+                        widen(&mut added, *ix);
+                    }
+                    if let Some(ix) = original {
+                        widen(&mut removed, *ix);
+                    }
+                }
+                _ => break,
+            }
+        }
+        let (side, (first, last)) = added
+            .map(|range| (DiffSide::Modified, range))
+            .or(removed.map(|range| (DiffSide::Original, range)))?;
+        let document = &self.files[file];
+        Some(DiffLineRange::new(
+            document.path().clone(),
+            side,
+            document.line_number(side, first),
+            document.line_number(side, last),
+        ))
     }
 
     /// The source line shown by a row, looking past headers within its file.

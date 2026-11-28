@@ -2351,6 +2351,16 @@ impl MainView {
         // With the changes open, the list's keys move through them, and Escape (or q) closes them.
         if let Some(changes) = self.changes.clone() {
             match name {
+                // The changes have the window to themselves until the queue is asked for beside them, which is kept
+                // for next time; asking again gives them the window back.
+                "queue.toggle" => {
+                    let beside = !(restore::queue_beside_changes(cx) && !restore::queue_hidden(cx));
+                    restore::set_queue_beside_changes(beside, cx);
+                    if beside {
+                        restore::set_queue_hidden(false, cx);
+                    }
+                    return cx.notify();
+                }
                 "queue.down" => {
                     return changes.update(cx, |changes, cx| changes.step_change(true, cx));
                 }
@@ -5125,12 +5135,17 @@ impl Render for MainView {
             self.changes.is_some()
                 && width - agent_width - self.queue_width * rem - taken < CHANGES_LEAST * rem
         };
+        // Reviewing, the changes have the window: the queue and sidebar step aside for them, unless the queue's been
+        // asked for beside them (⌘B).
+        let stepped_aside = self.changes.is_some() && !restore::queue_beside_changes(cx);
         // The sidebar gives way first: in a narrow window, or when keeping it would squeeze the open changes.
         let show_sidebar = !restore::sidebar_hidden(cx)
             && !self.examples(cx)
             && width >= SIDEBAR_LEAST * rem
+            && !stepped_aside
             && !cramped_by(sidebar_room);
-        let cramped = cramped_by(if show_sidebar { sidebar_room } else { 0. });
+        let squeezed = cramped_by(if show_sidebar { sidebar_room } else { 0. });
+        let cramped = squeezed || stepped_aside;
         // The middle column: the open changes, or the selected pull request, or a word on what goes there.
         // A pull request or its changes, which can stand in for the queue when it's put away; a word on what goes
         // there can't.
@@ -5297,7 +5312,8 @@ impl Render for MainView {
         } else {
             t!("%{count} pull requests", count = visible_count).into_owned()
         };
-        let can_show_sidebar = !examples && width >= SIDEBAR_LEAST * rem;
+        // Stepped aside for the changes, the sidebar comes back with the queue (⌘B), not on its own.
+        let can_show_sidebar = !examples && width >= SIDEBAR_LEAST * rem && !stepped_aside;
         let queue_header = drag_bar("queue-toolbar", window, cx)
             .when_else(
                 !show_sidebar,
@@ -5523,38 +5539,43 @@ impl Render for MainView {
                                 ),
                         )
                     })
-                    .when(queue_hidden && shows_pull && !cramped, |row| {
-                        row.child(
-                            div()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    crate::changes::Hinted {
-                                        button: gpui_kit::component::button::Button::new(
-                                            "queue-toggle-in-detail",
-                                        )
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::PanelLeft)
-                                        .accessibility_label(t!("Show Queue").into_owned()),
-                                        id: ElementId::from("queue-open-detail-hint"),
-                                        title: t!("Show Queue").into_owned(),
-                                        detail: t!("Shows or hides the pull request queue.")
-                                            .into_owned(),
-                                        key: Some("cmd-b"),
-                                    }
-                                    .on_click(
-                                        |_, window, cx| {
-                                            window.dispatch_action(
-                                                Box::new(RunAction {
-                                                    name: "queue.toggle",
-                                                }),
-                                                cx,
-                                            );
-                                        },
+                    .when(
+                        (queue_hidden && shows_pull && !cramped) || (stepped_aside && !squeezed),
+                        |row| {
+                            row.child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(
+                                        crate::changes::Hinted {
+                                            button: gpui_kit::component::button::Button::new(
+                                                "queue-toggle-in-detail",
+                                            )
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::PanelLeft)
+                                            .accessibility_label(t!("Show Queue").into_owned()),
+                                            id: ElementId::from("queue-open-detail-hint"),
+                                            title: t!("Show Queue").into_owned(),
+                                            detail: t!("Shows or hides the pull request queue.")
+                                                .into_owned(),
+                                            key: Some("cmd-b"),
+                                        }
+                                        .on_click(
+                                            |_, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(RunAction {
+                                                        name: "queue.toggle",
+                                                    }),
+                                                    cx,
+                                                );
+                                            },
+                                        ),
                                     ),
-                                ),
-                        )
-                    })
+                            )
+                        },
+                    )
                     .when_some(local_title, |row, name| {
                         row.child(
                             div()
@@ -6288,12 +6309,14 @@ mod tests {
     fn a_click_on_another_pull_request_with_the_changes_open_shows_its_changes(
         cx: &mut TestAppContext,
     ) {
+        cx.update(crate::restore::in_memory);
         let (view, cx) = showing_three(cx);
         cx.simulate_window_resize(
             cx.windows()[0],
             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
         );
         cx.simulate_keystrokes("j c");
+        run(&view, "queue.toggle", cx);
         cx.run_until_parked();
         let showing = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, cx| {
@@ -6609,12 +6632,14 @@ mod tests {
 
     #[gpui_kit::test]
     fn writing_in_the_changes_keeps_their_tab(cx: &mut TestAppContext) {
+        cx.update(crate::restore::in_memory);
         let (view, cx) = showing_three(cx);
         cx.simulate_window_resize(
             cx.windows()[0],
             gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
         );
         cx.simulate_keystrokes("j c");
+        run(&view, "queue.toggle", cx);
         cx.run_until_parked();
         // A click on another row with the changes open shows its changes, in the tab that follows the selection.
         let row = cx.debug_bounds("1:phin-tech/redpen#2").expect("its row");
@@ -6668,7 +6693,42 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_changes_have_the_window_until_the_queue_is_asked_for_beside_them(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::restore::in_memory);
+        let (view, cx) = showing_three(cx);
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.simulate_keystrokes("j c");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_none(), "the queue steps aside");
+        run(&view, "queue.toggle", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_some(), "asked for beside them");
+        run(&view, "view.back", cx);
+        cx.simulate_keystrokes("c");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("filter").is_some(),
+            "still beside the changes opened again"
+        );
+        run(&view, "queue.toggle", cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("filter").is_none(), "and away again");
+        run(&view, "view.back", cx);
+        assert!(
+            cx.debug_bounds("filter").is_some(),
+            "back once they're put away"
+        );
+    }
+
+    #[gpui_kit::test]
     fn the_queue_makes_way_for_the_changes_in_a_narrow_window(cx: &mut TestAppContext) {
+        cx.update(crate::restore::in_memory);
+        cx.update(|cx| crate::restore::set_queue_beside_changes(true, cx));
         let (view, cx) = showing_three(cx);
         let width = |cx: &mut VisualTestContext, width: f32| {
             cx.simulate_window_resize(
@@ -7896,5 +7956,102 @@ mod tests {
                 .is_some_and(|c| c.read(cx).is_composing())),
             "n opens the note composer for the current stop"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_note_goes_on_the_change_the_keys_moved_to(cx: &mut TestAppContext) {
+        let (_yours, cx) = showing_three(cx);
+        let examples = cx.update(|_, cx| queue::examples(cx)).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
+            let main = cx.new(|cx| MainView::over(Some(examples.clone()), window, cx));
+            Root::new(main, window, cx)
+        });
+        let main = view.read_with(cx, |root, _| {
+            root.view().clone().downcast::<MainView>().unwrap()
+        });
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        );
+        cx.run_until_parked();
+        run(&main, "queue.down", cx);
+        run(&main, "queue.changes", cx);
+        cx.run_until_parked();
+        // The tour isn't started, so n is about the change moved to and not a stop.
+        run(&main, "queue.down", cx);
+        cx.run_until_parked();
+        run(&main, "queue.down", cx);
+        cx.run_until_parked();
+        run(&main, "changes.note", cx);
+        let on = main.read_with(cx, |view, cx| {
+            view.changes
+                .as_ref()
+                .and_then(|changes| changes.read(cx).composing_on())
+        });
+        let (path, start, end) = on.expect("a note being written");
+        assert_ne!(
+            path, "Cargo.toml",
+            "not the first file, which the keys moved past"
+        );
+        assert!(
+            start > 0 && start <= end,
+            "on the change's lines, not the whole file"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_change_keys_reach_every_change_in_turn_and_back(cx: &mut TestAppContext) {
+        let (_yours, cx) = showing_three(cx);
+        let examples = cx.update(|_, cx| queue::examples(cx)).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx: &mut Context<Root>| {
+            let main = cx.new(|cx| MainView::over(Some(examples.clone()), window, cx));
+            Root::new(main, window, cx)
+        });
+        let main = view.read_with(cx, |root, _| {
+            root.view().clone().downcast::<MainView>().unwrap()
+        });
+        // Tall enough that the whole diff fits, so it can't scroll each change to the top.
+        cx.simulate_window_resize(
+            cx.windows()[0],
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(4000.)),
+        );
+        cx.run_until_parked();
+        run(&main, "queue.down", cx);
+        run(&main, "queue.changes", cx);
+        cx.run_until_parked();
+        let step = |name: &'static str, cx: &mut VisualTestContext| {
+            run(&main, name, cx);
+            cx.run_until_parked();
+            main.read_with(cx, |view, cx| {
+                let changes = view.changes.as_ref().expect("the changes");
+                let range = changes.read(cx).state.read(cx).selected_lines();
+                range.map(|range| (range.path().to_string(), range.start()))
+            })
+            .expect("a change selected")
+        };
+        let mut seen: Vec<(String, usize)> = vec![];
+        loop {
+            let at = step("queue.down", cx);
+            if seen.first() == Some(&at) {
+                break;
+            }
+            assert!(
+                !seen.contains(&at),
+                "{at:?} came round again before the rest"
+            );
+            seen.push(at);
+            assert!(seen.len() < 50, "it never came back to the first");
+        }
+        assert!(
+            seen.len() > 3,
+            "each change, not the first and last only: {seen:?}"
+        );
+        assert_eq!(
+            seen.last().map(|(path, _)| path.as_str()),
+            Some("src/pool.rs")
+        );
+        // Now on the first again, k goes back round to the last, then the one before it.
+        assert_eq!(step("queue.up", cx), seen[seen.len() - 1]);
+        assert_eq!(step("queue.up", cx), seen[seen.len() - 2]);
     }
 }

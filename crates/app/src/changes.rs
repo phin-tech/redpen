@@ -137,8 +137,10 @@ enum RailTab {
 struct TourView {
     tour: Tour,
     at: Option<usize>,
-    /// Whether its stop card is up on the diff (or the tour is being offered).
+    /// Whether its stop card is up on the diff.
     shown: bool,
+    /// Whether it's new to you, not yet opened, which the Tour button shows instead of a strip over the diff.
+    fresh: bool,
     /// Whether the Overview briefing section at the top of the Tour rail is expanded.
     overview_open: bool,
     /// Whether the interactive flow diagram strip above the diff is shown (when the tour has one).
@@ -563,6 +565,7 @@ impl ChangesView {
                     }
                     self.tour = Some(TourView {
                         shown: true,
+                        fresh: false,
                         at: (!made.stops.is_empty()).then_some(0),
                         overview_open: true,
                         diagram_open: true,
@@ -573,9 +576,11 @@ impl ChangesView {
                     });
                     jump_to_first = true;
                 } else {
-                    // One you haven't been shown is offered; one you have waits for the Tour button.
+                    // Either waits for the Tour button, which stands out while you haven't opened the tour, so
+                    // nothing is put over the diff or between you and it before you ask.
                     self.tour = Some(TourView {
-                        shown: !made.seen,
+                        shown: false,
+                        fresh: !made.seen,
                         at: None,
                         overview_open: true,
                         diagram_open: true,
@@ -699,6 +704,15 @@ impl ChangesView {
     #[cfg(test)]
     pub fn is_composing(&self) -> bool {
         self.composing.is_some()
+    }
+
+    /// The file and lines the note being written is on, with 0 for the whole file.
+    #[cfg(test)]
+    pub fn composing_on(&self) -> Option<(String, u32, u32)> {
+        match &self.composing.as_ref()?.target {
+            Target::Lines(lines, path) => Some((path.clone(), lines.start, lines.end)),
+            _ => None,
+        }
     }
 
     /// Whether the tour's card is up, which Escape puts away before it closes the changes.
@@ -896,7 +910,10 @@ impl ChangesView {
     }
 
     /// Keeps that you've been shown the tour, so it isn't offered again when the changes are opened another time.
-    fn tour_seen(&self, cx: &mut Context<Self>) {
+    fn tour_seen(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.tour {
+            view.fresh = false;
+        }
         self.queue.read(cx).see_tour(&self.subject.key(), cx);
     }
 
@@ -1241,6 +1258,10 @@ impl ChangesView {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.rail = target;
+                    // Opening the tour here is opening it, so the Tour button stops saying it's new.
+                    if target == RailTab::Tour {
+                        this.tour_seen(cx);
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -2029,9 +2050,24 @@ impl ChangesView {
 
     /// The Show menu in the heading: which kinds of notes and comments are on the diff, to tick or untick. It says
     /// how many are hidden, so a diff with a quiet corner isn't a mystery.
-    fn show_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// How the diff is shown, in one menu so the heading stays short: side by side or not, whitespace, and which
+    /// kinds of thing are on it.
+    fn show_menu(
+        &self,
+        split: bool,
+        whitespace_hidden: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (layers, view) = (self.layers, cx.entity());
-        let hidden = layers.hidden();
+        // Whitespace left out is lines left out, so it counts as hidden too.
+        let hidden = layers.hidden() + usize::from(whitespace_hidden);
+        let command = |label: String, checked: bool, name: &'static str| {
+            PopupMenuItem::new(label)
+                .checked(checked)
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(crate::shortcuts::RunAction { name }), cx);
+                })
+        };
         Button::new("show")
             .ghost()
             .small()
@@ -2053,24 +2089,35 @@ impl ChangesView {
                         })
                 };
                 let all = view.clone();
-                menu.item(item(t!("Notes").into_owned(), layers.notes, Layer::Notes))
-                    .item(item(
-                        t!("Forge Comments").into_owned(),
-                        layers.forge,
-                        Layer::Forge,
-                    ))
-                    .item(item(
-                        t!("House Notes").into_owned(),
-                        layers.house,
-                        Layer::House,
-                    ))
-                    .item(item(t!("Tour").into_owned(), layers.tour, Layer::Tour))
-                    .separator()
-                    .item(PopupMenuItem::new(t!("Show All").into_owned()).on_click(
-                        move |_, _, cx| {
-                            all.update(cx, |this, cx| this.show_all_layers(cx));
-                        },
-                    ))
+                menu.item(command(
+                    t!("Side by Side").into_owned(),
+                    split,
+                    "changes.split",
+                ))
+                .item(command(
+                    t!("Hide Whitespace Changes").into_owned(),
+                    whitespace_hidden,
+                    "changes.whitespace",
+                ))
+                .separator()
+                .item(item(t!("Notes").into_owned(), layers.notes, Layer::Notes))
+                .item(item(
+                    t!("Forge Comments").into_owned(),
+                    layers.forge,
+                    Layer::Forge,
+                ))
+                .item(item(
+                    t!("House Notes").into_owned(),
+                    layers.house,
+                    Layer::House,
+                ))
+                .item(item(t!("Tour").into_owned(), layers.tour, Layer::Tour))
+                .separator()
+                .item(
+                    PopupMenuItem::new(t!("Show All").into_owned()).on_click(move |_, _, cx| {
+                        all.update(cx, |this, cx| this.show_all_layers(cx));
+                    }),
+                )
             })
     }
 
@@ -2450,106 +2497,34 @@ impl ChangesView {
             }
         }
         .into_owned();
+        // A tour you haven't opened is the one place it's offered, so the button says so and how long it is.
+        let fresh = self
+            .tour
+            .as_ref()
+            .filter(|view| view.fresh && !active)
+            .map(|view| view.tour.stops.len());
+        let label = match fresh {
+            Some(stops) => t!("Tour (%{count})", count = stops).into_owned(),
+            None => t!("Tour").into_owned(),
+        };
         Some(Hinted {
             button: Button::new("tour")
-                .ghost()
                 .small()
+                .when_else(
+                    fresh.is_some(),
+                    |button| button.outline(),
+                    |button| button.ghost(),
+                )
+                .when_some(fresh, |button, _| button.icon(IconName::Bot))
                 .selected(active)
                 .toggled(active)
-                .label(t!("Tour").into_owned())
+                .label(label)
                 .on_click(cx.listener(|this, _, _, cx| this.tour_button(cx))),
             id: ElementId::from("tour-hint"),
             title: t!("Tour").into_owned(),
             detail,
             key: Some("t"),
         })
-    }
-
-    /// The tour on offer, before it's started: a strip under the heading, so it's seen without hiding any lines.
-    fn tour_offer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tour = self.tour.as_ref()?;
-        if self.tour_loading
-            || self.rail == RailTab::Tour
-            || !tour.shown
-            || tour.at.is_some()
-            || tour.finished
-            || !self.layers.tour
-        {
-            return None;
-        }
-        let button =
-            |name: &'static str, label: String, detail: String, key: Option<&'static str>| Hinted {
-                button: Button::new(name).outline().xsmall().label(label.clone()),
-                id: ElementId::from(name),
-                title: label,
-                detail,
-                key,
-            };
-        let start = button(
-            "tour-start",
-            t!("Start").into_owned(),
-            t!("Opens the tour overview and scrolls to the first stop.").into_owned(),
-            Some("t"),
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.start_tour(cx)));
-        let dismiss = button(
-            "tour-dismiss",
-            t!("Not now").into_owned(),
-            t!("Puts the tour away. The Tour button brings it back.").into_owned(),
-            Some("escape"),
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.tour_hide(cx)));
-        let theme = cx.theme();
-        let hairline = typecase::shell::hairline(theme);
-        let watch_outs = tour.tour.watch_out_count();
-        Some(
-            h_flex()
-                .id("tour-offer")
-                .debug_selector(|| "tour-offer".into())
-                .px_4()
-                .py_1p5()
-                .gap_2p5()
-                .items_center()
-                .text_xs()
-                .border_b_1()
-                .border_color(hairline)
-                .bg(theme.info.opacity(0.07))
-                .text_color(theme.foreground)
-                .child(Icon::new(IconName::Bot).xsmall().text_color(theme.info))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_semibold()
-                        .child(t!("Tour").into_owned()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child(if watch_outs > 0 {
-                            t!(
-                                "%{agent} made a tour in %{total} stops (%{watch} to look out for): %{title}.",
-                                agent = tour.tour.by.clone(),
-                                title = tour.tour.title.clone(),
-                                total = tour.tour.stops.len(),
-                                watch = watch_outs
-                            )
-                            .into_owned()
-                        } else {
-                            t!(
-                                "%{agent} made a tour of this change in %{total} stops: %{title}.",
-                                agent = tour.tour.by.clone(),
-                                title = tour.tour.title.clone(),
-                                total = tour.tour.stops.len()
-                            )
-                            .into_owned()
-                        }),
-                )
-                .child(h_flex().flex_none().gap_1p5().child(start).child(dismiss))
-                .into_any_element(),
-        )
     }
 
     /// Collapsible interactive flow diagram strip above the diff when the active tour includes a diagram.
@@ -2638,7 +2613,7 @@ impl ChangesView {
             .text_color(theme.popover_foreground)
             .shadow_lg();
         let card = match at {
-            // The offer is a strip under the heading (`tour_offer`), where it covers none of the diff.
+            // Not started, there's no stop to show; the Tour button says there's a tour.
             None => return None,
             Some(_) => {
                 let stop_card = self.stop_card()?;
@@ -2665,7 +2640,12 @@ impl ChangesView {
 
     /// Starts a note on the selected lines, or on the active tour stop's lines, or on the whole file last moved to.
     pub fn note_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(range) = self.state.read(cx).selected_lines() {
+        // A selection scrolled out of sight isn't what you're looking at, so it's passed over for the file you are.
+        let state = self.state.read(cx);
+        if let Some(range) = state.selected_lines().filter(|range| {
+            let start = DiffLinePosition::new(range.path().clone(), range.side(), range.start());
+            state.line_bounds(&start).is_some()
+        }) {
             return self.compose_on(&range, window, cx);
         }
         if let Some(TourView {
@@ -2676,9 +2656,15 @@ impl ChangesView {
         {
             return self.note_on_stop(*index, Ink::Consider, window, cx);
         }
-        // With none selected, a note on the whole of the file last moved to.
+        // With none selected, a note on the whole of the file being read: the one at the top of the diff, which
+        // scrolling or the change keys may have moved past the file last picked from the list.
         let file = match &self.showing {
-            Showing::Files(files) => files.get(self.file).map(|file| file.path.to_string()),
+            Showing::Files(files) => self
+                .state
+                .read(cx)
+                .top_file()
+                .map(|path| path.to_string())
+                .or_else(|| files.get(self.file).map(|file| file.path.to_string())),
             _ => None,
         };
         if let Some(path) = file {
@@ -5699,7 +5685,6 @@ impl Render for ChangesView {
         let adding = view.clone();
         let composer = self.composer(cx);
         let tour_card = self.tour_card(cx);
-        let tour_offer = self.tour_offer(cx);
         let mark_card = self.mark_card(&shown, cx);
         let stop_card = self.stop_card().map(Rc::new);
         // Numbered gutter badges on every resolved stop of the tour (clickable to jump straight there).
@@ -5759,7 +5744,8 @@ impl Render for ChangesView {
         let marked = shown.clone();
         let (marker_view, marker_current) = (view.clone(), current.clone());
         let tour_button = self.tour_button_element(cx);
-        let show_menu = self.show_menu(cx);
+        let split = self.state.read(cx).mode() == DiffMode::Split;
+        let show_menu = self.show_menu(split, crate::restore::whitespace_hidden(cx), cx);
         let ask_menu = self.subject.pull().is_some().then(|| self.ask_menu(cx));
         let forge = self.subject.pull().is_some();
         // The Agent panel beside the changes, and back to the lists, as their keys do.
@@ -5937,8 +5923,6 @@ impl Render for ChangesView {
                 .cloned()
                 .collect(),
         );
-        let split = self.state.read(cx).mode() == DiffMode::Split;
-        let whitespace_hidden = crate::restore::whitespace_hidden(cx);
         let header_view = view.clone();
         let file_controls = move |file: &DiffFile, _: &mut Window, cx: &mut App| {
             let path = file.path().to_string();
@@ -5990,55 +5974,6 @@ impl Render for ChangesView {
                     }),
                 )
         };
-        // Whole-diff choices, so they sit once in the heading and not in every file's.
-        let split_label = if split {
-            t!("Show in One Column")
-        } else {
-            t!("Show Side by Side")
-        }
-        .into_owned();
-        let whitespace_label = if whitespace_hidden {
-            t!("Show Whitespace Changes")
-        } else {
-            t!("Hide Whitespace Changes")
-        }
-        .into_owned();
-        let view_toggles = h_flex()
-            .gap_0p5()
-            .child(
-                Hinted {
-                    button: Button::new("split")
-                        .ghost()
-                        .small()
-                        .icon(if split {
-                            IconName::Rows2
-                        } else {
-                            IconName::Columns2
-                        })
-                        .accessibility_label(split_label.clone()),
-                    id: ElementId::from("split-hint"),
-                    title: split_label,
-                    detail: t!("Switches between one column and side by side.").into_owned(),
-                    key: Some("v"),
-                }
-                .on_click(run("changes.split")),
-            )
-            .child(
-                Hinted {
-                    button: Button::new("whitespace")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Space)
-                        .accessibility_label(whitespace_label.clone())
-                        .selected(whitespace_hidden),
-                    id: ElementId::from("whitespace-hint"),
-                    title: whitespace_label,
-                    detail: t!("Shows or hides lines that only change spaces or tabs.")
-                        .into_owned(),
-                    key: Some("w"),
-                }
-                .on_click(run("changes.whitespace")),
-            );
         let files_hidden = crate::restore::files_hidden(cx);
         let files_width = crate::restore::files_width(cx).unwrap_or(FILES_WIDTH);
         let files_toggle_label = if files_hidden {
@@ -6065,7 +6000,6 @@ impl Render for ChangesView {
         .on_click(run("changes.files"));
         let theme = cx.theme();
         let hairline = typecase::shell::hairline(theme);
-        let divider = || div().flex_none().w(px(1.)).h_4().bg(hairline);
         let heading = v_flex()
             .px_4()
             .py_2()
@@ -6087,9 +6021,7 @@ impl Render for ChangesView {
                             .font_semibold()
                             .child(self.subject.title()),
                     )
-                    .child(view_toggles)
                     .child(show_menu)
-                    .child(divider())
                     .children(ask_menu)
                     .children(tour_button)
                     .when(
@@ -6636,7 +6568,6 @@ impl Render for ChangesView {
             .bg(cx.theme().background)
             .overflow_hidden()
             .child(heading)
-            .children(tour_offer)
             .child(body)
     }
 }

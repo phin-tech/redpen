@@ -114,6 +114,19 @@ pub fn set_queue_hidden(hidden: bool, cx: &mut App) {
     }
 }
 
+/// Whether the queue was asked for beside the open changes, which otherwise have the window to themselves.
+pub fn queue_beside_changes(cx: &App) -> bool {
+    cx.try_global::<Remembered>()
+        .is_some_and(|remembered| remembered.state.queue_beside_changes)
+}
+
+/// Remembers whether the queue shows beside the open changes, to be saved on quitting with the rest.
+pub fn set_queue_beside_changes(beside: bool, cx: &mut App) {
+    if cx.has_global::<Remembered>() {
+        cx.global_mut::<Remembered>().state.queue_beside_changes = beside;
+    }
+}
+
 /// Whether the sidebar of places was put away.
 pub fn sidebar_hidden(cx: &App) -> bool {
     cx.try_global::<Remembered>()

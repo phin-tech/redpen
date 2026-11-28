@@ -20,9 +20,11 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   Typecase's floating panel over the pull request's column, or over the diff below the changes' heading
   (`ChangesView::set_floating_agent`), sliding out before it's gone (`agent_leaving`). The panel's header button
   switches it (`AgentSetup::on_place`), and hidden while floating it leaves Typecase's `pill` in the corner. Docked,
-  it's `Place::edge(false)`, its rounded panel being its edge, and it's outlined while `has_focus`. Clicking
-  another row with the changes open shows that one's changes; a note being written keeps its tab. A window too
-  narrow for all three (`CHANGES_LEAST`) has the open changes take the queue's place until Escape. The pull request
+  it's `Place::edge(false)`, its rounded panel being its edge, and it's outlined while `has_focus`. The open
+  changes have the window: the queue and sidebar step aside until Escape, unless ⌘B asked for the queue beside them
+  (`queue_beside_changes` in `state.toml`, kept for next time), and even then a window too narrow for all three
+  (`CHANGES_LEAST`) gives them the queue's place. Clicking another row with the queue beside the changes shows that
+  one's changes; a note being written keeps its tab. The pull request
   and the Agent panel are under a strip of Tabs (`Tab`), each with its own description or changes, scroll and panel;
   the active one's are in `MainView`'s own fields, the rest `Parked`. One tab isn't kept and follows the selection
   (`follow_tab`), and isn't drawn: the strip shows only tabs opened on purpose, with a double click, ⌘-click, ⌘Return,
@@ -150,15 +152,20 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
 - Agent tours: an agent offers one with `start_tour` (`redpen tour`), stops on lines of a pull request's diff or of
   Local Changes, kept in the database (`redpen_core::tours`) because the agent's MCP server is another process. It's
   kept while the head commit is the one it was made on (new commits end it), and replaced when the agent makes another.
-  `changes.rs` shows it as a card floating over the diff (`tour_card`), offered first if unseen, then stop by stop (`t`,
+  `changes.rs` shows it as a card floating over the diff (`tour_card`), once it's asked for: an unseen
+  one puts nothing over the diff, only marks the Tour button with its stops (`fresh`), and its diagram waits for the
+  tour to start. Then it goes stop by stop (`t`,
   `⇧T`, Escape puts it away), scrolling the diff to each stop; the Tour button in the heading brings it back or, with
   none, asks the agent for one, and each stop has a thread under it in the card: you ask in its box (a message to the agent, only for pull requests), and the agent answers with `tour_reply`, kept with the tour (`tour_thread`) and gone with it. The card floats beside
   the stop's lines (`anchored_stop`), following them as the diff scrolls and sticking to the top or bottom edge when they
   leave the view, or is a row pinned under them, as `cards` in Settings says (`drops_in`). Floating needs `line_bounds` and a
   scroll notification, which the vendored kit has (`vendor/`, every change marked `REDPEN:`).
 - Showing kinds on the diff: `Layer` in `changes.rs` (notes, the forge's comments, House notes, the tour's pinned stop)
-  is hidden or shown from the On the Diff menu in the heading, the View menu and the leader (`Space v n/f/h/t/a`), for the
+  is hidden or shown from the On the Diff menu in the changes' heading (with side
+  by side and whitespace, so the heading stays short), the View menu and the leader (`Space v n/f/h/t/a`), for the
   open changes only. A hidden kind is left out of `marks`, so it's out of the notes keys' way too.
+- The change keys (`j`, `k` in the changes) select the change they move to (the kit's `change_group`), so it shows
+  where they are and `n` notes on it; with nothing selected, `n` notes on the file being read (`top_file`).
 - Notes, the forge's comments and House notes on a diff are blocks under their lines, or with `cards` in
   Settings floating, a marker in the gutter each (`render_gutter_marker`), the one moved to (`]`, `[`, or a click) floating beside
   its lines as a card (`mark_card`, placed by `card_place` like the tour's), which Escape puts away. Both floating

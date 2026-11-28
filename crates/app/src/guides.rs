@@ -164,8 +164,7 @@ fn review() -> Vec<(Step, Vec<Setup>)> {
             step(
                 t!("The Files"),
                 t!(
-                    "Every file it touches, with what was added and taken out. J and K move between files, or \
-                     click one."
+                    "Every file it touches, with what was added and taken out. Click one to go to it."
                 ),
             )
             .on("changed-files")
@@ -188,7 +187,7 @@ fn review() -> Vec<(Step, Vec<Setup>)> {
             step(
                 t!("Leave a Note"),
                 t!(
-                    "%{note} notes the selected lines. A note is in ink: yours alone, and not on the Forge. \
+                    "%{note} notes the selected lines, or the change j and k moved to. A note is in ink: yours alone, and not on the Forge. \
                      %{reply} replies to one and %{resolve} resolves it.",
                     note = key("changes.note"),
                     reply = key("changes.reply"),
