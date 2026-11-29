@@ -1,11 +1,15 @@
 //! Resolve Conflicts mode inside [`crate::changes::ChangesView`]: handles local clones mid-merge,
 //! mid-rebase, or mid-cherry-pick as well as conflicting pull requests opened in a managed git
-//! worktree. Works commit-by-commit (outer queue) and conflict-by-conflict (inner queue) with a
-//! side-by-side focused view, sticky 3-way Base toggle, batched Commit Ready checkpoint, and a
-//! full-file Diff toggle.
+//! worktree. Works commit-by-commit (outer queue) and conflict-by-conflict (inner queue). The focused
+//! view is laid out as JetBrains' merge is: Current, the Result and Incoming side by side (stacked when
+//! narrow), each side shaded where it differs from the base, » and « pushing a side into the Result,
+//! which is edited in place. The File view lays a file out whole the same way, in one scroll: what git
+//! merged from either side shaded as that side's, each conflict as its three panes, and unchanged lines
+//! folded between. Also a sticky Base toggle and a batched Commit Ready checkpoint.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -28,6 +32,7 @@ use redpen_core::conflicts::{
     ConflictSide, ConflictState, ConflictedFile, ContinueOutcome, PrResolveSession, ProposalChoice,
     ResolveStrategy, SpecialPreview, SpecialResolution, StartOutcome, UnmergedKind,
 };
+use redpen_core::merge::{self, Block, MergedFrom};
 use redpen_core::{ConflictAgent, Pull};
 use rust_i18n::t;
 use typecase::settings::Choice;
@@ -46,8 +51,8 @@ pub const SLASH: &[(&str, &str, &str)] = &[(
 const DEFAULT_CONTEXT_LINES: usize = 6;
 /// Additional context lines revealed each time the user clicks "+ Show more".
 const CONTEXT_STEP_LINES: usize = 15;
-/// Minimum content pane width (in rems) before side-by-side columns stack vertically.
-const SIDE_BY_SIDE_MIN_REMS: f32 = 36.0;
+/// Least width (in rems) for the three panes side by side; narrower, they stack.
+const SIDE_BY_SIDE_MIN_REMS: f32 = 54.0;
 
 /// One discrete conflict decision in the current commit: either a text hunk or a file-level conflict.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -138,6 +143,18 @@ pub(crate) struct ConflictMode {
     pub show_commit_context: bool,
     /// Extra `(before, after)` context lines expanded per hunk in the focused view.
     pub context_extra: HashMap<(String, usize), (usize, usize)>,
+    /// The focused view's width in rems at the last paint, which decides whether the three panes fit side by
+    /// side; the panes beside it come and go, so it's measured rather than worked out.
+    pub focused_width: Rc<Cell<Option<f32>>>,
+    /// Each conflicted file laid out whole for the File view, by path, with the fingerprint of the working
+    /// file it was laid out from, so an edit outside Red Pen lays it out again.
+    pub merge_layouts: HashMap<String, (String, Rc<merge::Layout>)>,
+    /// Files whose sides are being read for the File view.
+    pub merge_loading: HashSet<String>,
+    /// The File view's scroll, which stepping to a conflict moves.
+    pub merge_scroll: ScrollHandle,
+    /// How many lines of each folded run of unchanged lines the File view has opened, by path and block.
+    pub merge_unfolded: HashMap<(String, usize), usize>,
     /// Lazily loaded `git show --stat --patch` text keyed by commit SHA.
     pub commit_patch_cache: HashMap<String, String>,
     /// Lazily loaded merge-side commit summaries keyed by file path.
@@ -213,6 +230,11 @@ impl ConflictMode {
             file_view,
             show_commit_context: false,
             context_extra: HashMap::new(),
+            focused_width: Rc::new(Cell::new(None)),
+            merge_layouts: HashMap::new(),
+            merge_loading: HashSet::new(),
+            merge_scroll: ScrollHandle::new(),
+            merge_unfolded: HashMap::new(),
             commit_patch_cache: HashMap::new(),
             merge_commits_cache: HashMap::new(),
             special_preview_cache: HashMap::new(),
@@ -916,6 +938,7 @@ impl ChangesView {
         }
         if let Some((path, hunk)) = scroll_target {
             if let Some(ix) = hunk {
+                self.merge_scroll_to(&path, ix);
                 self.state
                     .update(cx, |diff, cx| diff.scroll_to_conflict(&path, ix, cx));
             } else {
@@ -1126,6 +1149,7 @@ impl ChangesView {
         let focus = mode.focused_hunk.clone();
         crate::restore::set_conflict_file_view(file_view, cx);
         if file_view && let Some((path, ix)) = focus {
+            self.merge_scroll_to(&path, ix);
             self.state
                 .update(cx, |diff, cx| diff.scroll_to_conflict(&path, ix, cx));
         }
@@ -1243,6 +1267,31 @@ impl ChangesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.resolve_hunk(path, ix, resolution, true, window, cx);
+    }
+
+    /// Pushes a side into the focused conflict's Result from its gutter arrow. Unlike the keys, it stays
+    /// on the conflict, so the other side can be pushed in after it, as in JetBrains' merge.
+    fn conflict_push_side(
+        &mut self,
+        path: String,
+        ix: usize,
+        resolution: DiffConflictResolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resolve_hunk(path, ix, Some(resolution), false, window, cx);
+    }
+
+    fn resolve_hunk(
+        &mut self,
+        path: String,
+        ix: usize,
+        resolution: Option<DiffConflictResolution>,
+        advance: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ensure_conflict_diff_loaded(cx);
         let previous = self.state.read(cx).conflict_resolution(&path, ix);
         let previous_custom = self.state.read(cx).custom_resolution(&path, ix).cloned();
@@ -1252,7 +1301,9 @@ impl ChangesView {
         });
         self.on_conflict_resolved(path.clone(), ix, cx);
         if let Some(res) = resolution {
-            self.advance_after_decision(cx);
+            if advance {
+                self.advance_after_decision(cx);
+            }
             let label = match (res, sides.as_ref()) {
                 (DiffConflictResolution::Current, Some(s)) => {
                     t!("Kept %{side}", side = s.current_title)
@@ -1375,9 +1426,12 @@ impl ChangesView {
             match self.state.read(cx).conflict_resolution(&path, ix) {
                 Some(DiffConflictResolution::Current) => hunk.current.clone(),
                 Some(DiffConflictResolution::Incoming) => hunk.incoming.clone(),
-                Some(DiffConflictResolution::Both) | None => {
-                    format!("{}{}", hunk.current, hunk.incoming)
-                }
+                // Unresolved, the Result shows the base, so writing it starts there, as JetBrains' does.
+                None => hunk
+                    .base
+                    .clone()
+                    .unwrap_or_else(|| format!("{}{}", hunk.current, hunk.incoming)),
+                Some(DiffConflictResolution::Both) => format!("{}{}", hunk.current, hunk.incoming),
                 _ => hunk.current.clone(),
             }
         });
@@ -1412,6 +1466,7 @@ impl ChangesView {
                 _typed: typed,
             });
         }
+        self.merge_scroll_to(&path, ix);
         self.state
             .update(cx, |diff, cx| diff.scroll_to_conflict(&path, ix, cx));
         cx.notify();
@@ -4632,7 +4687,6 @@ impl ChangesView {
         let more_after = after_end < all_lines.len();
 
         let resolution = diff.conflict_resolution(path, hunk_ix);
-        let custom_text = diff.custom_resolution(path, hunk_ix).cloned();
         let proposal = mode.proposal_for(path, hunk_ix);
         let is_editing = mode
             .editing
@@ -4641,32 +4695,42 @@ impl ChangesView {
         let has_base = hunk.base.is_some();
         let agent_mode = crate::settings::current(cx).conflict_agent;
 
-        // Decide side-by-side vs stacked from available content pane width.
-        let viewport_rems = f32::from(window.viewport_size().width) / f32::from(window.rem_size());
-        let nav_rems = if crate::restore::sidebar_hidden(cx) {
-            0.0
-        } else {
-            12.0
-        };
-        let queue_rems = if crate::restore::queue_hidden(cx) {
-            0.0
-        } else {
-            crate::restore::queue_width(cx).unwrap_or(22.0)
-        };
-        let files_rems = if crate::restore::files_hidden(cx) {
-            0.0
-        } else {
-            crate::restore::files_width(cx).unwrap_or(14.0)
-        };
-        let side_by_side =
-            (viewport_rems - nav_rems - queue_rems - files_rems) >= SIDE_BY_SIDE_MIN_REMS;
+        // Side by side when the three panes fit, measured at the last paint; until then, worked out from the
+        // window and the panes that may be beside the changes.
+        let measured = mode.focused_width.clone();
+        let side_by_side = measured.get().unwrap_or_else(|| {
+            let viewport_rems =
+                f32::from(window.viewport_size().width) / f32::from(window.rem_size());
+            let files_rems = if crate::restore::files_hidden(cx) {
+                0.0
+            } else {
+                crate::restore::files_width(cx).unwrap_or(14.0)
+            };
+            viewport_rems - files_rems
+        }) >= SIDE_BY_SIDE_MIN_REMS;
+        let measure = canvas(
+            move |bounds, window, _| {
+                let rems = f32::from(bounds.size.width) / f32::from(window.rem_size());
+                let before = measured.replace(Some(rems));
+                // Crossing the line changes the layout, so draw again with the new width.
+                if before.is_none_or(|before| {
+                    (before >= SIDE_BY_SIDE_MIN_REMS) != (rems >= SIDE_BY_SIDE_MIN_REMS)
+                }) {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
 
         let path_owned = path.to_string();
         let path_cur = path_owned.clone();
         let path_inc = path_owned.clone();
         let path_both = path_owned.clone();
         let path_edit = path_owned.clone();
-        let path_undo = path_owned.clone();
         let path_ask = path_owned.clone();
         let path_more_before = path_owned.clone();
         let path_more_after = path_owned.clone();
@@ -4797,61 +4861,17 @@ impl ChangesView {
                 .child(render_plain_code_block(base_text, cx))
         });
 
-        // Side-by-side (or stacked when narrow) Current vs Incoming panes with intra-line highlights
-        let cur_lines: Vec<&str> = lines_or_empty(&hunk.current);
-        let inc_lines: Vec<&str> = lines_or_empty(&hunk.incoming);
-        let current_pane = render_side_column(
-            "current-side",
-            &mode.state.sides.current_title,
-            mode.state.sides.current_detail.as_deref(),
-            &cur_lines,
-            &inc_lines,
-            hunk.start_line + 1,
-            theme.success,
-            resolution == Some(DiffConflictResolution::Current)
-                || resolution == Some(DiffConflictResolution::Both),
+        let comparison = self.render_hunk_panes(
+            path,
+            hunk,
+            side_by_side,
+            PaneLines {
+                current: hunk.start_line + 1,
+                result: hunk.start_line,
+                incoming: hunk.start_line + 1,
+            },
             cx,
         );
-        let incoming_pane = render_side_column(
-            "incoming-side",
-            &mode.state.sides.incoming_title,
-            mode.state.sides.incoming_detail.as_deref(),
-            &inc_lines,
-            &cur_lines,
-            hunk.start_line + 1,
-            theme.info,
-            resolution == Some(DiffConflictResolution::Incoming)
-                || resolution == Some(DiffConflictResolution::Both),
-            cx,
-        );
-
-        let comparison = if side_by_side {
-            h_flex()
-                .w_full()
-                .items_stretch()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .border_r_1()
-                        .border_color(shell::hairline(theme))
-                        .child(current_pane),
-                )
-                .child(div().flex_1().min_w_0().child(incoming_pane))
-                .into_any_element()
-        } else {
-            v_flex()
-                .w_full()
-                .child(
-                    div()
-                        .w_full()
-                        .border_b_1()
-                        .border_color(shell::hairline(theme))
-                        .child(current_pane),
-                )
-                .child(incoming_pane)
-                .into_any_element()
-        };
 
         // Context lines below
         let context_below = (after_start < after_end).then(|| {
@@ -4895,8 +4915,8 @@ impl ChangesView {
                 })
         });
 
-        // Inline custom editor (when `e` is active)
-        let editor_card = is_editing.then(|| {
+        // While the Result is being written, what helps write it: where to start from and how to finish.
+        let editor_bar = is_editing.then(|| {
             let edit = mode.editing.as_ref().expect("editing checked");
             self.render_inline_editor_card(edit, hunk, proposal.and_then(|p| p.code.as_deref()), cx)
         });
@@ -4904,77 +4924,6 @@ impl ChangesView {
         // Agent proposal card (when not editing)
         let proposal_card = (!is_editing)
             .then(|| proposal.map(|p| self.render_proposal_card(path, hunk_ix, p, cx)))
-            .flatten();
-
-        // Resolved output preview (when stepping back to inspect a resolved hunk)
-        let resolved_preview = (!is_editing)
-            .then(|| {
-                resolution.map(|res| {
-                    let preview_text = match res {
-                        DiffConflictResolution::Current => hunk.current.clone(),
-                        DiffConflictResolution::Incoming => hunk.incoming.clone(),
-                        DiffConflictResolution::Both => {
-                            format!("{}{}", hunk.current, hunk.incoming)
-                        }
-                        DiffConflictResolution::Custom => {
-                            custom_text.as_deref().unwrap_or("").to_string()
-                        }
-                        _ => String::new(),
-                    };
-                    v_flex()
-                        .w_full()
-                        .rounded(theme.radius_lg)
-                        .border_1()
-                        .border_color(theme.success.opacity(0.4))
-                        .bg(theme.success.opacity(0.06))
-                        .overflow_hidden()
-                        .child(
-                            h_flex()
-                                .px_3()
-                                .py_1p5()
-                                .gap_2()
-                                .items_center()
-                                .border_b_1()
-                                .border_color(shell::hairline(theme))
-                                .child(
-                                    Icon::new(IconName::Check)
-                                        .xsmall()
-                                        .text_color(theme.success),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(theme.foreground)
-                                        .child(
-                                            t!(
-                                                "Result: %{choice}",
-                                                choice =
-                                                    short_resolution_label(res, &mode.state.sides)
-                                            )
-                                            .into_owned(),
-                                        ),
-                                )
-                                .child(div().flex_1())
-                                .child(
-                                    Button::new("focused-undo")
-                                        .xsmall()
-                                        .ghost()
-                                        .label(t!("Undo").into_owned())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.conflict_choose_hunk(
-                                                path_undo.clone(),
-                                                hunk_ix,
-                                                None,
-                                                window,
-                                                cx,
-                                            )
-                                        })),
-                                ),
-                        )
-                        .child(render_plain_code_block(&preview_text, cx))
-                })
-            })
             .flatten();
 
         // Action bar for choosing a resolution
@@ -5069,9 +5018,11 @@ impl ChangesView {
         });
 
         v_flex()
+            .relative()
             .w_full()
             .p_4()
             .gap_3()
+            .child(measure)
             .child(item_header)
             .child(
                 v_flex()
@@ -5085,9 +5036,8 @@ impl ChangesView {
                     .child(comparison)
                     .children(context_below),
             )
-            .children(editor_card)
+            .children(editor_bar)
             .children(proposal_card)
-            .children(resolved_preview)
             .children(action_bar)
             .into_any_element()
     }
@@ -5913,6 +5863,808 @@ impl ChangesView {
             .into_any_element()
     }
 
+    /// The file the File view shows: the one with the conflict being decided, else the one selected, else the
+    /// first with conflicts in it.
+    fn merge_path(&self) -> Option<String> {
+        let mode = self.conflicts.as_ref()?;
+        let text_file = |path: &str| {
+            mode.state
+                .file(path)
+                .is_some_and(|file| file.kind == UnmergedKind::Content && !file.hunks.is_empty())
+        };
+        match &mode.active_item {
+            Some(ConflictItem::Hunk { path, .. }) => Some(path.clone()),
+            Some(ConflictItem::Special { path }) => text_file(path).then(|| path.clone()),
+            None => mode
+                .selected_file
+                .clone()
+                .filter(|path| text_file(path))
+                .or_else(|| {
+                    mode.state
+                        .files
+                        .iter()
+                        .find(|file| text_file(&file.path))
+                        .map(|file| file.path.clone())
+                }),
+        }
+    }
+
+    /// Reads the File view's file's two sides in the background and lays it out, unless it's laid out from
+    /// the file as it is now or being read already.
+    pub(crate) fn ensure_merge_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.merge_path() else {
+            return;
+        };
+        let Some(mode) = &mut self.conflicts else {
+            return;
+        };
+        let Some(file) = mode.state.file(&path).cloned() else {
+            return;
+        };
+        let fresh = mode
+            .merge_layouts
+            .get(&path)
+            .is_some_and(|(fingerprint, _)| *fingerprint == file.fingerprint);
+        if fresh || !mode.merge_loading.insert(path.clone()) {
+            return;
+        }
+        let root = mode.state.root.clone();
+        let task = cx.background_spawn(async move {
+            let (current, incoming) = conflicts::side_texts(&root, &file.path);
+            let layout = merge::layout(
+                file.text.as_deref().unwrap_or(""),
+                &file.hunks,
+                current.as_deref(),
+                incoming.as_deref(),
+            );
+            (file.fingerprint, layout)
+        });
+        cx.spawn(async move |this, cx| {
+            let (fingerprint, layout) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(mode) = &mut this.conflicts {
+                    mode.merge_loading.remove(&path);
+                    // Folds opened are kept by block, which a new layout numbers afresh.
+                    mode.merge_unfolded
+                        .retain(|(unfolded, _), _| *unfolded != path);
+                    mode.merge_layouts
+                        .insert(path.clone(), (fingerprint, Rc::new(layout)));
+                    if let Some((focused, ix)) = mode.focused_hunk.clone()
+                        && focused == path
+                    {
+                        this.merge_scroll_to(&focused, ix);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Scrolls the File view so conflict `hunk` of `path` is at the top, when that file is laid out.
+    fn merge_scroll_to(&self, path: &str, hunk: usize) {
+        let Some(mode) = &self.conflicts else {
+            return;
+        };
+        let Some((_, layout)) = mode.merge_layouts.get(path) else {
+            return;
+        };
+        let items = merge_items(layout, |block| {
+            mode.merge_unfolded
+                .get(&(path.to_string(), block))
+                .copied()
+                .unwrap_or(0)
+        });
+        if let Some(ix) = items
+            .iter()
+            .position(|item| matches!(item, MergeItem::Conflict { hunk: h, .. } if *h == hunk))
+        {
+            mode.merge_scroll.scroll_to_top_of_item(ix);
+        }
+    }
+
+    /// The File view: the file whole in three panes, Current, the Result and Incoming, lined up block by block
+    /// in one scroll. What git merged from one side is shaded as that side's, each conflict is its three panes
+    /// with their arrows, and unchanged lines between fold away. `None` when the file isn't one with conflicts
+    /// in its text, which the plain diff shows instead.
+    pub(crate) fn render_merge_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let path = self.merge_path()?;
+        let mode = self.conflicts.as_ref()?;
+        let file = mode.state.file(&path)?;
+        let theme = cx.theme();
+        let diff = self.state.read(cx);
+        let sides = &mode.state.sides;
+
+        let resolved = file
+            .hunks
+            .iter()
+            .filter(|hunk| diff.conflict_resolution(&path, hunk.index).is_some())
+            .count();
+        let layout = mode
+            .merge_layouts
+            .get(&path)
+            .map(|(_, layout)| layout.clone());
+        let summary = match &layout {
+            Some(layout) if layout.merged() > 0 => t!(
+                "%{resolved} of %{total} conflicts resolved · %{merged} changes merged without a conflict",
+                resolved = resolved,
+                total = file.hunks.len(),
+                merged = layout.merged()
+            ),
+            _ => t!(
+                "%{resolved} of %{total} conflicts resolved",
+                resolved = resolved,
+                total = file.hunks.len()
+            ),
+        }
+        .into_owned();
+        let header = h_flex()
+            .px_4()
+            .py_2()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(shell::hairline(theme))
+            .child(shell::code_chip(path.clone(), cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(summary),
+            )
+            .child(
+                Button::new("merge-prev")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronLeft)
+                    .accessibility_label(t!("Previous Conflict").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.conflict_step(false, false, cx))),
+            )
+            .child(
+                Button::new("merge-next")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ChevronRight)
+                    .accessibility_label(t!("Next Conflict").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.conflict_step(true, false, cx))),
+            );
+        let title = |name: String, detail: Option<&str>| {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .px_3()
+                .gap_2()
+                .child(div().flex_none().font_medium().child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .children(detail.map(str::to_string)),
+                )
+        };
+        let titles = h_flex()
+            .h(rems(1.9))
+            .items_center()
+            .text_xs()
+            .bg(shell::recessed_colour(theme))
+            .border_b_1()
+            .border_color(shell::hairline(theme))
+            .child(title(
+                sides.current_title.clone(),
+                sides.current_detail.as_deref(),
+            ))
+            .child(div().flex_none().w(rems(1.75)))
+            .child(title(t!("Result").into_owned(), None))
+            .child(div().flex_none().w(rems(1.75)))
+            .child(title(
+                sides.incoming_title.clone(),
+                sides.incoming_detail.as_deref(),
+            ));
+
+        let Some(layout) = layout else {
+            return Some(
+                v_flex()
+                    .size_full()
+                    .child(header)
+                    .child(
+                        div()
+                            .p_4()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("Reading both sides of the file…").into_owned()),
+                    )
+                    .into_any_element(),
+            );
+        };
+
+        // Where each block starts in the Result, which moves as conflicts are resolved.
+        let mut result_starts = Vec::with_capacity(layout.blocks.len());
+        let mut next = 1;
+        for block in &layout.blocks {
+            result_starts.push(next);
+            next += match block {
+                Block::Same { result, .. } | Block::Merged { result, .. } => result.len(),
+                Block::Conflict { hunk, .. } => file.hunks.get(*hunk).map_or(0, |hunk| {
+                    resolved_len(
+                        hunk,
+                        diff.conflict_resolution(&path, hunk.index),
+                        diff.custom_resolution(&path, hunk.index)
+                            .map(|text| text.as_ref()),
+                    )
+                }),
+            };
+        }
+
+        let items = merge_items(&layout, |block| {
+            mode.merge_unfolded
+                .get(&(path.clone(), block))
+                .copied()
+                .unwrap_or(0)
+        });
+        let children = items.into_iter().map(|item| match item {
+            MergeItem::Same { block, lines } => {
+                let Some(Block::Same {
+                    current, incoming, ..
+                }) = layout.blocks.get(block)
+                else {
+                    return div().into_any_element();
+                };
+                let result_start = result_starts[block];
+                let Block::Same { result, .. } = &layout.blocks[block] else {
+                    unreachable!("matched above");
+                };
+                v_flex()
+                    .w_full()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(lines.map(|offset| {
+                        let text = layout.result[result.start + offset].as_str();
+                        h_flex()
+                            .w_full()
+                            .items_stretch()
+                            .child(div().flex_1().min_w_0().child(merge_line(
+                                current.start + offset + 1,
+                                text,
+                                cx,
+                            )))
+                            .child(merge_gutter(cx))
+                            .child(div().flex_1().min_w_0().child(merge_line(
+                                result_start + offset,
+                                text,
+                                cx,
+                            )))
+                            .child(merge_gutter(cx))
+                            .child(div().flex_1().min_w_0().child(merge_line(
+                                incoming.start + offset + 1,
+                                text,
+                                cx,
+                            )))
+                    }))
+                    .into_any_element()
+            }
+            MergeItem::Fold { block, lines } => {
+                let key = (path.clone(), block);
+                h_flex()
+                    .id(SharedString::from(format!("merge-fold-{block}")))
+                    .w_full()
+                    .h(rems(1.6))
+                    .justify_center()
+                    .items_center()
+                    .bg(shell::recessed_colour(theme))
+                    .border_y_1()
+                    .border_color(shell::hairline(theme))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|row| row.text_color(theme.foreground))
+                    .child(if lines.len() > MERGE_UNFOLD_STEP {
+                        t!(
+                            "⋯ %{n} unchanged lines · show %{step} more",
+                            n = lines.len(),
+                            step = MERGE_UNFOLD_STEP
+                        )
+                        .into_owned()
+                    } else {
+                        t!("⋯ %{n} unchanged lines", n = lines.len()).into_owned()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(mode) = &mut this.conflicts {
+                            *mode.merge_unfolded.entry(key.clone()).or_insert(0) +=
+                                MERGE_UNFOLD_STEP;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element()
+            }
+            MergeItem::Merged { block } => {
+                let Some(Block::Merged {
+                    from,
+                    current,
+                    result,
+                    incoming,
+                }) = layout.blocks.get(block)
+                else {
+                    return div().into_any_element();
+                };
+                let tint = match from {
+                    MergedFrom::Current => theme.success,
+                    MergedFrom::Incoming => theme.info,
+                    MergedFrom::Both => theme.warning,
+                };
+                let column = |lines: &[String], range: &Range<usize>, first: usize| {
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .py_0p5()
+                        .bg(tint.opacity(if range.is_empty() { 0.04 } else { 0.10 }))
+                        .children(
+                            lines
+                                .get(range.clone())
+                                .unwrap_or_default()
+                                .iter()
+                                .enumerate()
+                                .map(|(n, line)| merge_line(first + n, line, cx)),
+                        )
+                };
+                // A muted arrow says which way git carried the change, where a conflict has its buttons.
+                let carried = |shown: bool, arrow: &'static str| {
+                    merge_gutter(cx)
+                        .pt_0p5()
+                        .bg(tint.opacity(0.10))
+                        .text_color(tint)
+                        .when(shown, |gutter| gutter.child(arrow))
+                };
+                h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(column(&layout.current, current, current.start + 1))
+                    .child(carried(
+                        matches!(from, MergedFrom::Current | MergedFrom::Both),
+                        "»",
+                    ))
+                    .child(column(&layout.result, result, result_starts[block]))
+                    .child(carried(
+                        matches!(from, MergedFrom::Incoming | MergedFrom::Both),
+                        "«",
+                    ))
+                    .child(column(&layout.incoming, incoming, incoming.start + 1))
+                    .into_any_element()
+            }
+            MergeItem::Conflict { block, hunk } => {
+                let Some(Block::Conflict {
+                    current, incoming, ..
+                }) = layout.blocks.get(block)
+                else {
+                    return div().into_any_element();
+                };
+                let Some(hunk) = file.hunks.get(hunk) else {
+                    return div().into_any_element();
+                };
+                let focused = mode.focused_hunk.as_ref() == Some(&(path.clone(), hunk.index));
+                let editing = mode
+                    .editing
+                    .as_ref()
+                    .filter(|edit| edit.path == path && edit.hunk_ix == hunk.index);
+                let proposal = mode.proposal_for(&path, hunk.index);
+                v_flex()
+                    .id(SharedString::from(format!("merge-conflict-{}", hunk.index)))
+                    .w_full()
+                    .my_1()
+                    .border_y_1()
+                    .border_color(if focused { theme.ring } else { theme.border })
+                    .child(self.render_hunk_panes(
+                        &path,
+                        hunk,
+                        true,
+                        PaneLines {
+                            current: current.start + 1,
+                            result: result_starts[block],
+                            incoming: incoming.start + 1,
+                        },
+                        cx,
+                    ))
+                    .children(editing.map(|edit| {
+                        div().p_2().child(self.render_inline_editor_card(
+                            edit,
+                            hunk,
+                            proposal.and_then(|p| p.code.as_deref()),
+                            cx,
+                        ))
+                    }))
+                    .when(editing.is_none(), |item| {
+                        item.children(proposal.map(|proposal| {
+                            div()
+                                .p_2()
+                                .child(self.render_proposal_card(&path, hunk.index, proposal, cx))
+                        }))
+                    })
+                    .into_any_element()
+            }
+        });
+
+        Some(
+            v_flex()
+                .size_full()
+                .child(header)
+                .child(titles)
+                .child(
+                    v_flex()
+                        .id("merge-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&mode.merge_scroll)
+                        .children(children),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A conflict's three panes, as JetBrains' merge lays them out: each side shaded where it differs from the
+    /// base (or, with no base, from the other side), and between them the Result, which » and « fill. Side by
+    /// side, or stacked with ↓ and ↑ when there isn't room; `lines` numbers each pane's first line.
+    fn render_hunk_panes(
+        &self,
+        path: &str,
+        hunk: &ConflictHunk,
+        side_by_side: bool,
+        lines: PaneLines,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mode = self.conflicts.as_ref().expect("in conflict mode");
+        let theme = cx.theme();
+        let diff = self.state.read(cx);
+        let hunk_ix = hunk.index;
+        let path_owned = path.to_string();
+        let resolution = diff.conflict_resolution(path, hunk_ix);
+        let is_editing = mode
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.path == path && e.hunk_ix == hunk_ix);
+        let cur_lines: Vec<&str> = lines_or_empty(&hunk.current);
+        let inc_lines: Vec<&str> = lines_or_empty(&hunk.incoming);
+        let base_lines: Option<Vec<&str>> = hunk.base.as_deref().map(lines_or_empty);
+        let cur_from: &[&str] = base_lines.as_deref().unwrap_or(&inc_lines);
+        let inc_from: &[&str] = base_lines.as_deref().unwrap_or(&cur_lines);
+        let cur_changes = conflicts::changed_lines(
+            hunk.base.as_deref().unwrap_or(&hunk.incoming),
+            &hunk.current,
+        );
+        let inc_changes = conflicts::changed_lines(
+            hunk.base.as_deref().unwrap_or(&hunk.current),
+            &hunk.incoming,
+        );
+        let push_current = pushed(resolution, Side::Current);
+        let push_incoming = pushed(resolution, Side::Incoming);
+        let push_button = |side: Side, stacked: bool| {
+            let next = pushed(resolution, side);
+            let path = path_owned.clone();
+            let (id, label, tooltip) = match (side, stacked) {
+                (Side::Current, false) => ("push-current", "»", t!("Accept Current Change")),
+                (Side::Current, true) => ("push-current", "↓", t!("Accept Current Change")),
+                (Side::Incoming, false) => ("push-incoming", "«", t!("Accept Incoming Change")),
+                (Side::Incoming, true) => ("push-incoming", "↑", t!("Accept Incoming Change")),
+            };
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .label(label)
+                .tooltip(tooltip.into_owned())
+                // While the Result is being written, pushing a side would change it under the editor.
+                .disabled(next.is_none() || is_editing)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(next) = next {
+                        this.conflict_push_side(path.clone(), hunk_ix, next, window, cx);
+                    }
+                }))
+        };
+        let current_pane = render_side_column(
+            SidePane {
+                id: "current-side",
+                title: &mode.state.sides.current_title,
+                detail: mode.state.sides.current_detail.as_deref(),
+                lines: &cur_lines,
+                from: cur_from,
+                changes: &cur_changes,
+                start_line_no: lines.current,
+                tint: theme.success,
+                chosen: matches!(
+                    resolution,
+                    Some(DiffConflictResolution::Current | DiffConflictResolution::Both)
+                ),
+            },
+            (!side_by_side).then(|| push_button(Side::Current, true).into_any_element()),
+            cx,
+        );
+        let incoming_pane = render_side_column(
+            SidePane {
+                id: "incoming-side",
+                title: &mode.state.sides.incoming_title,
+                detail: mode.state.sides.incoming_detail.as_deref(),
+                lines: &inc_lines,
+                from: inc_from,
+                changes: &inc_changes,
+                start_line_no: lines.incoming,
+                tint: theme.info,
+                chosen: matches!(
+                    resolution,
+                    Some(DiffConflictResolution::Incoming | DiffConflictResolution::Both)
+                ),
+            },
+            (!side_by_side).then(|| push_button(Side::Incoming, true).into_any_element()),
+            cx,
+        );
+        let editor = mode.editing.as_ref().filter(|_| is_editing);
+        let result_pane = self.render_result_column(path, hunk, editor, lines.result, cx);
+        let gutter = |button: Button, active: bool| {
+            v_flex()
+                .flex_none()
+                .w(rems(1.75))
+                .pt(rems(1.9))
+                .items_center()
+                .border_r_1()
+                .border_color(shell::hairline(theme))
+                .bg(if active {
+                    shell::recessed_colour(theme)
+                } else {
+                    theme.transparent
+                })
+                .child(button)
+        };
+
+        if side_by_side {
+            h_flex()
+                .w_full()
+                .items_stretch()
+                .child(div().flex_1().min_w_0().child(current_pane))
+                .child(
+                    gutter(push_button(Side::Current, false), push_current.is_some()).border_l_1(),
+                )
+                .child(div().flex_1().min_w_0().child(result_pane))
+                .child(
+                    gutter(push_button(Side::Incoming, false), push_incoming.is_some())
+                        .border_l_1(),
+                )
+                .child(div().flex_1().min_w_0().child(incoming_pane))
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .child(
+                    div()
+                        .w_full()
+                        .border_b_1()
+                        .border_color(shell::hairline(theme))
+                        .child(current_pane),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .border_b_1()
+                        .border_color(shell::hairline(theme))
+                        .child(result_pane),
+                )
+                .child(incoming_pane)
+                .into_any_element()
+        }
+    }
+
+    /// The middle pane: what this conflict resolves to, written in place while editing; unresolved, the
+    /// base it started from, or a word on how to fill it.
+    fn render_result_column(
+        &self,
+        path: &str,
+        hunk: &ConflictHunk,
+        editor: Option<&EditingConflict>,
+        first_line: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let ix = hunk.index;
+        let diff = self.state.read(cx);
+        let resolution = diff.conflict_resolution(path, ix);
+        let custom = diff.custom_resolution(path, ix).map(|text| text.as_ref());
+        let sides = &self
+            .conflicts
+            .as_ref()
+            .expect("in conflict mode")
+            .state
+            .sides;
+        // Each part of the Result, shaded by the side it came from, as the side panes are.
+        let parts: Vec<(&str, Option<Hsla>)> = match resolution {
+            Some(DiffConflictResolution::Current) => vec![(&hunk.current, Some(theme.success))],
+            Some(DiffConflictResolution::Incoming) => vec![(&hunk.incoming, Some(theme.info))],
+            Some(DiffConflictResolution::Both) => vec![
+                (&hunk.current, Some(theme.success)),
+                (&hunk.incoming, Some(theme.info)),
+            ],
+            Some(DiffConflictResolution::Custom) => vec![(custom.unwrap_or(""), None)],
+            _ => Vec::new(),
+        };
+        let path_undo = path.to_string();
+        let path_edit = path.to_string();
+        let header = h_flex()
+            .h(rems(1.9))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .bg(if resolution.is_some() {
+                theme.success.opacity(0.10)
+            } else {
+                theme.danger.opacity(0.08)
+            })
+            .border_b_1()
+            .border_color(shell::hairline(theme))
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(theme.foreground)
+                    .child(t!("Result").into_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(match (editor.is_some(), resolution) {
+                        (true, _) => t!("Editing").into_owned(),
+                        (false, Some(res)) => short_resolution_label(res, sides),
+                        (false, None) => t!("Unresolved").into_owned(),
+                    }),
+            )
+            .when(editor.is_none(), |row| {
+                row.child(
+                    Button::new("result-edit")
+                        .xsmall()
+                        .ghost()
+                        .label(t!("Edit").into_owned())
+                        .tooltip(t!("Edit Conflict…").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.conflict_start_edit(
+                                Some((path_edit.clone(), ix)),
+                                None,
+                                window,
+                                cx,
+                            )
+                        })),
+                )
+            })
+            .when(editor.is_none() && resolution.is_some(), |row| {
+                row.child(
+                    Button::new("result-undo")
+                        .xsmall()
+                        .ghost()
+                        .label(t!("Undo").into_owned())
+                        .tooltip(t!("Undo Conflict Resolution").into_owned())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.conflict_choose_hunk(path_undo.clone(), ix, None, window, cx)
+                        })),
+                )
+            });
+
+        let body = if let Some(edit) = editor {
+            div()
+                .key_context("ConflictEditor")
+                .w_full()
+                .p_1p5()
+                .font_family(theme.mono_font_family.clone())
+                .child(Textarea::new(&edit.input))
+                .into_any_element()
+        } else {
+            let path_click = path.to_string();
+            let lines: Vec<(String, Option<Hsla>)> = parts
+                .iter()
+                .flat_map(|(text, tint)| {
+                    lines_or_empty(text)
+                        .into_iter()
+                        .map(move |line| (line.to_string(), *tint))
+                })
+                .collect();
+            let unresolved = resolution.is_none();
+            let shown: Vec<(String, Option<Hsla>)> = if unresolved {
+                hunk.base
+                    .as_deref()
+                    .map(|base| {
+                        lines_or_empty(base)
+                            .into_iter()
+                            .map(|line| (line.to_string(), None))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                lines
+            };
+            v_flex()
+                .id("result-body")
+                .w_full()
+                .py_1()
+                .cursor_text()
+                .font_family(theme.mono_font_family.clone())
+                .text_xs()
+                .when(unresolved, |col| {
+                    col.child(
+                        div()
+                            .px_3()
+                            .pb_1()
+                            .font_family(theme.font_family.clone())
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child(if hunk.base.is_some() {
+                                t!("Not resolved yet: the base is shown. Push a side in, or click to write it.")
+                                    .into_owned()
+                            } else {
+                                t!("Not resolved yet. Push a side in, or click to write it.")
+                                    .into_owned()
+                            }),
+                    )
+                })
+                .when(!unresolved && shown.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .px_3()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("(deleted / empty)").into_owned()),
+                    )
+                })
+                .children(shown.into_iter().enumerate().map(|(n, (line, tint))| {
+                    h_flex()
+                        .w_full()
+                        .px_2p5()
+                        .gap_2()
+                        .items_start()
+                        .when_some(tint, |row, tint| row.bg(tint.opacity(0.10)))
+                        .child(
+                            div()
+                                .w_8()
+                                .flex_none()
+                                .text_right()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}", first_line + n)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(if unresolved {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(if line.is_empty() { " ".to_string() } else { line }),
+                        )
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.conflict_start_edit(Some((path_click.clone(), ix)), None, window, cx)
+                }))
+                .into_any_element()
+        };
+
+        v_flex()
+            .id("result-side")
+            .w_full()
+            .h_full()
+            .when(resolution.is_none() && editor.is_none(), |col| {
+                col.bg(theme.danger.opacity(0.04))
+            })
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
     fn render_inline_editor_card(
         &self,
         edit: &EditingConflict,
@@ -5972,6 +6724,9 @@ impl ChangesView {
                         t!("Both").into_owned(),
                         seed_text(hunk, SeedKind::Both),
                     ))
+                    .when_some(hunk.base.clone(), |row, base| {
+                        row.child(seed_button("base", t!("Base").into_owned(), base))
+                    })
                     .when_some(proposal_code, |row, code| {
                         row.child(seed_button(
                             "agent",
@@ -5986,11 +6741,6 @@ impl ChangesView {
                             .text_color(theme.muted_foreground)
                             .child(t!("⌘↩ Apply · ⎋ Cancel").into_owned()),
                     ),
-            )
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .child(Textarea::new(input)),
             )
             .when_some(warning, |col, msg| {
                 col.child(
@@ -6673,25 +7423,196 @@ fn lines_or_empty(text: &str) -> Vec<&str> {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders one side column of the focused conflict view with semantic header, highlights, and tint"
-)]
-fn render_side_column(
+/// Unchanged lines the File view keeps in sight on each side of a change; the rest of a run folds away.
+const MERGE_CONTEXT: usize = 3;
+/// Lines a click on a fold opens, so a long file never draws thousands of rows at once.
+const MERGE_UNFOLD_STEP: usize = 200;
+
+/// One child of the File view's scroll, so stepping to a conflict can scroll to it by its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MergeItem {
+    /// Lines of a `Same` block, as offsets into it.
+    Same {
+        block: usize,
+        lines: Range<usize>,
+    },
+    /// Lines of a `Same` block folded away, as offsets into it.
+    Fold {
+        block: usize,
+        lines: Range<usize>,
+    },
+    Merged {
+        block: usize,
+    },
+    Conflict {
+        block: usize,
+        hunk: usize,
+    },
+}
+
+/// The File view's children for `layout`: each change and conflict whole, and the unchanged lines between
+/// them folded down to a few on each side, less the lines `opened` says were shown from the top of that run.
+fn merge_items(layout: &merge::Layout, opened: impl Fn(usize) -> usize) -> Vec<MergeItem> {
+    let last = layout.blocks.len().saturating_sub(1);
+    let mut items = Vec::new();
+    for (ix, block) in layout.blocks.iter().enumerate() {
+        match block {
+            Block::Same { result, .. } => {
+                let len = result.len();
+                let tail = if ix == last { 0 } else { MERGE_CONTEXT };
+                let head = if ix == 0 { 0 } else { MERGE_CONTEXT } + opened(ix);
+                // Folding away a line or two would save nothing.
+                if len <= head + tail + 2 {
+                    items.push(MergeItem::Same {
+                        block: ix,
+                        lines: 0..len,
+                    });
+                    continue;
+                }
+                if head > 0 {
+                    items.push(MergeItem::Same {
+                        block: ix,
+                        lines: 0..head,
+                    });
+                }
+                items.push(MergeItem::Fold {
+                    block: ix,
+                    lines: head..len - tail,
+                });
+                if tail > 0 {
+                    items.push(MergeItem::Same {
+                        block: ix,
+                        lines: len - tail..len,
+                    });
+                }
+            }
+            Block::Merged { .. } => items.push(MergeItem::Merged { block: ix }),
+            Block::Conflict { hunk, .. } => items.push(MergeItem::Conflict {
+                block: ix,
+                hunk: *hunk,
+            }),
+        }
+    }
+    items
+}
+
+/// How many lines a conflict puts in the Result as it's resolved now; unresolved, the base it shows.
+fn resolved_len(
+    hunk: &ConflictHunk,
+    resolution: Option<DiffConflictResolution>,
+    custom: Option<&str>,
+) -> usize {
+    let count = |text: &str| text.lines().count();
+    match resolution {
+        Some(DiffConflictResolution::Current) => count(&hunk.current),
+        Some(DiffConflictResolution::Incoming) => count(&hunk.incoming),
+        Some(DiffConflictResolution::Both) => count(&hunk.current) + count(&hunk.incoming),
+        Some(DiffConflictResolution::Custom) => custom.map_or(0, count),
+        _ => hunk.base.as_deref().map_or(0, count),
+    }
+}
+
+/// A line in one of the File view's panes: its number and text, cut short rather than wrapped, so the panes
+/// stay lined up.
+fn merge_line(number: usize, text: &str, cx: &App) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .px_2p5()
+        .gap_2()
+        .child(
+            div()
+                .w_8()
+                .flex_none()
+                .text_right()
+                .text_color(theme.muted_foreground)
+                .child(number.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(if text.is_empty() {
+                    " ".to_string()
+                } else {
+                    text.to_string()
+                }),
+        )
+}
+
+/// The strip between two of the File view's panes, where a conflict's arrows are.
+fn merge_gutter(cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .flex_none()
+        .w(rems(1.75))
+        .items_center()
+        .border_l_1()
+        .border_r_1()
+        .border_color(shell::hairline(theme))
+}
+
+/// Which side of a conflict a gutter arrow pushes into the Result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Current,
+    Incoming,
+}
+
+/// What the Result becomes when `side` is pushed into it: that side alone, or after the other side
+/// is already in, both, as JetBrains appends the second. `None` when that side is in it already.
+fn pushed(
+    resolution: Option<DiffConflictResolution>,
+    side: Side,
+) -> Option<DiffConflictResolution> {
+    use DiffConflictResolution::{Both, Current, Incoming};
+    match (side, resolution) {
+        (_, Some(Both)) | (Side::Current, Some(Current)) | (Side::Incoming, Some(Incoming)) => None,
+        (Side::Current, Some(Incoming)) | (Side::Incoming, Some(Current)) => Some(Both),
+        (Side::Current, _) => Some(Current),
+        (Side::Incoming, _) => Some(Incoming),
+    }
+}
+
+/// The line number each of a conflict's three panes starts at.
+struct PaneLines {
+    current: usize,
+    result: usize,
+    incoming: usize,
+}
+
+/// One side of a conflict as its pane shows it.
+struct SidePane<'a> {
     id: &'static str,
-    title: &str,
-    detail: Option<&str>,
-    lines: &[&str],
-    other_lines: &[&str],
+    title: &'a str,
+    detail: Option<&'a str>,
+    lines: &'a [&'a str],
+    /// What the side is compared with: the base, or the other side when there's no base.
+    from: &'a [&'a str],
+    changes: &'a [conflicts::LineChange],
     start_line_no: usize,
     tint: Hsla,
+    /// The side is in the Result.
     chosen: bool,
-    cx: &App,
-) -> AnyElement {
+}
+
+fn render_side_column(pane: SidePane<'_>, push: Option<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
+    let SidePane {
+        id,
+        title,
+        detail,
+        lines,
+        from,
+        changes,
+        start_line_no,
+        tint,
+        chosen,
+    } = pane;
     let header = h_flex()
+        .h(rems(1.9))
         .px_3()
-        .py_1p5()
         .gap_2()
         .items_center()
         .bg(tint.opacity(if chosen { 0.22 } else { 0.12 }))
@@ -6699,29 +7620,29 @@ fn render_side_column(
         .border_color(shell::hairline(theme))
         .child(
             div()
+                .flex_none()
                 .text_xs()
                 .font_medium()
                 .text_color(theme.foreground)
                 .child(title.to_string()),
         )
-        .when_some(detail, |row, d| {
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(d.to_string()),
-            )
-        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .children(detail.map(str::to_string)),
+        )
         .when(chosen, |row| {
             row.child(
                 Icon::new(IconName::Check)
                     .xsmall()
                     .text_color(theme.success),
             )
-        });
+        })
+        .children(push);
 
     let body = if lines.is_empty() {
         div()
@@ -6736,48 +7657,49 @@ fn render_side_column(
         v_flex()
             .w_full()
             .py_1()
-            .bg(tint.opacity(0.05))
             .font_family(theme.mono_font_family.clone())
             .text_xs()
             .children(lines.iter().enumerate().map(|(ix, line)| {
-                let content = if let Some(other) = other_lines.get(ix)
-                    && other != line
-                {
-                    let (spans, _) = conflicts::inline_diff_spans(line, other);
-                    let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
-                        .into_iter()
-                        .filter(|(_, changed)| *changed)
-                        .map(|(range, _)| {
-                            (
-                                range,
-                                HighlightStyle {
-                                    background_color: Some(tint.opacity(0.26)),
-                                    ..Default::default()
-                                },
-                            )
-                        })
-                        .collect();
-                    if line.is_empty() {
-                        div().child(" ").into_any_element()
-                    } else {
+                let change = changes.get(ix).copied().unwrap_or(conflicts::LineChange {
+                    changed: true,
+                    was: None,
+                });
+                // A rewritten line highlights the words it changed; a line added where nothing was is
+                // shaded whole, and one the side left alone isn't shaded at all.
+                let content = match change.was.and_then(|was| from.get(was)) {
+                    Some(old) if change.changed && !line.is_empty() => {
+                        let (_, spans) = conflicts::inline_diff_spans(old, line);
+                        let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = spans
+                            .into_iter()
+                            .filter(|(_, changed)| *changed)
+                            .map(|(range, _)| {
+                                (
+                                    range,
+                                    HighlightStyle {
+                                        background_color: Some(tint.opacity(0.30)),
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .collect();
                         StyledText::new(line.to_string())
                             .with_highlights(highlights)
                             .into_any_element()
                     }
-                } else {
-                    div()
+                    _ => div()
                         .child(if line.is_empty() {
                             " ".to_string()
                         } else {
                             (*line).to_string()
                         })
-                        .into_any_element()
+                        .into_any_element(),
                 };
                 h_flex()
                     .w_full()
                     .px_2p5()
                     .gap_2()
                     .items_start()
+                    .when(change.changed, |row| row.bg(tint.opacity(0.10)))
                     .child(
                         div()
                             .w_8()
@@ -6790,7 +7712,11 @@ fn render_side_column(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_color(theme.foreground)
+                            .text_color(if change.changed {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })
                             .child(content),
                     )
             }))
@@ -7371,9 +8297,97 @@ pub fn open_pr_resolve_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_custom_resolution;
+    use super::{MergeItem, Side, merge_items, normalize_custom_resolution, pushed};
     use gpui_kit::component::diff::{DiffConflictResolution, DiffFile, DiffState};
     use gpui_kit::{AppContext as _, TestAppContext};
+    use redpen_core::conflicts::parse_hunks;
+    use redpen_core::merge;
+
+    fn long_file() -> merge::Layout {
+        let mut lines: Vec<String> = (0..40).map(|n| format!("line {n}")).collect();
+        lines.insert(
+            20,
+            "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature".to_string(),
+        );
+        let working = lines.join("\n") + "\n";
+        let hunks = parse_hunks(&working).expect("the markers parse");
+        merge::layout(&working, &hunks, None, None)
+    }
+
+    #[test]
+    fn the_file_view_folds_unchanged_lines_down_to_a_few_around_each_conflict() {
+        let items = merge_items(&long_file(), |_| 0);
+        assert_eq!(
+            items,
+            vec![
+                MergeItem::Fold {
+                    block: 0,
+                    lines: 0..17
+                },
+                MergeItem::Same {
+                    block: 0,
+                    lines: 17..20
+                },
+                MergeItem::Conflict { block: 1, hunk: 0 },
+                MergeItem::Same {
+                    block: 2,
+                    lines: 0..3
+                },
+                MergeItem::Fold {
+                    block: 2,
+                    lines: 3..20
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn opening_a_fold_shows_lines_from_its_top_and_all_of_them_once_few_are_left() {
+        let items = merge_items(&long_file(), |block| if block == 0 { 10 } else { 0 });
+        assert_eq!(
+            items[..2],
+            [
+                MergeItem::Same {
+                    block: 0,
+                    lines: 0..10
+                },
+                MergeItem::Fold {
+                    block: 0,
+                    lines: 10..17
+                },
+            ]
+        );
+        let items = merge_items(&long_file(), |block| if block == 0 { 16 } else { 0 });
+        assert_eq!(
+            items[0],
+            MergeItem::Same {
+                block: 0,
+                lines: 0..20
+            }
+        );
+    }
+
+    #[test]
+    fn pushing_a_side_into_an_empty_result_takes_that_side() {
+        assert_eq!(
+            pushed(None, Side::Current),
+            Some(DiffConflictResolution::Current)
+        );
+        assert_eq!(
+            pushed(None, Side::Incoming),
+            Some(DiffConflictResolution::Incoming)
+        );
+    }
+
+    #[test]
+    fn pushing_the_second_side_keeps_both_and_pushing_one_already_in_does_nothing() {
+        use DiffConflictResolution::{Both, Current, Custom, Incoming};
+        assert_eq!(pushed(Some(Incoming), Side::Current), Some(Both));
+        assert_eq!(pushed(Some(Current), Side::Incoming), Some(Both));
+        assert_eq!(pushed(Some(Current), Side::Current), None);
+        assert_eq!(pushed(Some(Both), Side::Incoming), None);
+        assert_eq!(pushed(Some(Custom), Side::Current), Some(Current));
+    }
 
     #[test]
     fn custom_resolution_preserves_line_endings_and_trailing_newline() {

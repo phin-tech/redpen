@@ -817,6 +817,14 @@ fn git_show_stage(root: &Path, stage: u8, path: &str) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
+/// The whole of a conflicted file as each side has it: the index's stages 2 (Current) and 3 (Incoming), for
+/// laying it out whole (`crate::merge`). A side that isn't there, or isn't text, is `None`.
+pub fn side_texts(root: &Path, path: &str) -> (Option<String>, Option<String>) {
+    let text =
+        |stage| git_show_stage(root, stage, path).and_then(|bytes| String::from_utf8(bytes).ok());
+    (text(2), text(3))
+}
+
 /// Returns the original patch (`git show --stat --patch`) of a commit, used to show commit intent
 /// during rebase, cherry-pick, or revert conflict resolution.
 pub fn original_commit_patch(root: &Path, sha: &str) -> Result<String, ConflictError> {
@@ -1030,6 +1038,117 @@ pub fn inline_diff_spans(a: &str, b: &str) -> (DiffSpans, DiffSpans) {
         merge_token_spans(&a_tokens, &a_changed),
         merge_token_spans(&b_tokens, &b_changed),
     )
+}
+
+/// How one line of a conflict's side stands against what it's compared with: the common ancestor,
+/// or the other side when the conflict has no base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineChange {
+    /// The side added or rewrote this line.
+    pub changed: bool,
+    /// The zero-based line it is, or replaced, in what it's compared with; `None` for a line added
+    /// where nothing was.
+    pub was: Option<usize>,
+}
+
+/// Compares `side` with `from` line by line, saying for each line of `side` whether it changed and
+/// which line of `from` it stands for, so a merge view can shade only what a side did and highlight
+/// the words it changed within a rewritten line.
+pub fn changed_lines(from: &str, side: &str) -> Vec<LineChange> {
+    let a: Vec<&str> = from.lines().collect();
+    let b: Vec<&str> = side.lines().collect();
+    let (n, m) = (a.len(), b.len());
+    // Conflict hunks are small; a huge one is shown as wholly changed rather than diffed slowly.
+    if n == 0 || n * m > 250_000 {
+        return vec![
+            LineChange {
+                changed: true,
+                was: None,
+            };
+            m
+        ];
+    }
+    let mut dp = vec![0u32; (n + 1) * (m + 1)];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i * (m + 1) + j] = if a[i] == b[j] {
+                dp[(i + 1) * (m + 1) + j + 1] + 1
+            } else {
+                dp[(i + 1) * (m + 1) + j].max(dp[i * (m + 1) + j + 1])
+            };
+        }
+    }
+    let mut out = Vec::with_capacity(m);
+    let (mut i, mut j) = (0, 0);
+    // Lines of `from` dropped since the last match, and the lines of `side` added in their place.
+    let mut dropped = i..i;
+    let mut added = j..j;
+    loop {
+        if j < m && i < n && a[i] == b[j] {
+            out.extend(pair_rewrites(&a, &b, dropped, added));
+            out.push(LineChange {
+                changed: false,
+                was: Some(i),
+            });
+            i += 1;
+            j += 1;
+            dropped = i..i;
+            added = j..j;
+        } else if j < m && (i >= n || dp[(i + 1) * (m + 1) + j] < dp[i * (m + 1) + j + 1]) {
+            j += 1;
+            added.end = j;
+        } else if i < n {
+            i += 1;
+            dropped.end = i;
+        } else {
+            out.extend(pair_rewrites(&a, &b, dropped, added));
+            return out;
+        }
+    }
+}
+
+/// How many dropped lines past the last paired one an added line is compared with.
+const LOOK_AHEAD: usize = 4;
+
+/// Says which dropped line each added line rewrote: the next one, in order, that's at least half the same, so
+/// a changed line is compared word by word with the line it came from and a line that's new is shaded whole.
+fn pair_rewrites(
+    from: &[&str],
+    side: &[&str],
+    dropped: Range<usize>,
+    added: Range<usize>,
+) -> Vec<LineChange> {
+    let mut next = dropped.start;
+    added
+        .map(|j| {
+            // Looking a few lines ahead is enough to step over a line or two deleted between rewrites,
+            // and keeps a huge rewritten hunk from comparing every line with every other.
+            let ahead = dropped.end.min(next + LOOK_AHEAD);
+            let was = (next..ahead).find(|&i| similarity(from[i], side[j]) >= 0.5);
+            if let Some(i) = was {
+                next = i + 1;
+            }
+            LineChange { changed: true, was }
+        })
+        .collect()
+}
+
+/// How much of two lines is the same, from 0 to 1, by the bytes their word diff leaves unchanged; leading
+/// indentation doesn't count, so two lines aren't alike only for being indented alike.
+fn similarity(a: &str, b: &str) -> f32 {
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    let (sa, sb) = inline_diff_spans(a, b);
+    let same = |spans: &DiffSpans| -> usize {
+        spans
+            .iter()
+            .filter(|(_, changed)| !changed)
+            .map(|(r, _)| r.len())
+            .sum()
+    };
+    (same(&sa) + same(&sb)) as f32 / (a.len() + b.len()) as f32
 }
 
 fn split_tokens(s: &str) -> Vec<Range<usize>> {
@@ -2430,5 +2549,50 @@ mod tests {
             .collect();
         assert_eq!(a_changed, vec!["2"]);
         assert_eq!(b_changed, vec!["3 + jitter"]);
+    }
+
+    #[test]
+    fn a_side_marks_only_the_lines_it_changed_from_the_base() {
+        let base = "let size = 4;\nlet timeout = 5;\nfinish();\n";
+        let side = "let size = 8;\nlet retries = 3;\nlet timeout = 5;\nfinish();\n";
+        let changes = changed_lines(base, side);
+        let changed: Vec<bool> = changes.iter().map(|line| line.changed).collect();
+        assert_eq!(changed, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn a_changed_line_is_paired_with_the_base_line_it_replaced() {
+        let base = "let size = 4;\nlet timeout = 5;\n";
+        let side = "let size = 8;\nlet retries = 3;\nlet timeout = 5;\n";
+        let changes = changed_lines(base, side);
+        assert_eq!(changes[0].was, Some(0), "the new size replaced the old one");
+        assert_eq!(changes[1].was, None, "retries was added, replacing nothing");
+        assert_eq!(
+            changes[2].was,
+            Some(1),
+            "an unchanged line is its base line"
+        );
+    }
+
+    #[test]
+    fn a_new_line_among_rewritten_ones_is_not_paired_with_a_line_unlike_it() {
+        let base = "let size = 4;\nlet timeout = Duration::from_secs(5);\n";
+        let side = "let size = 8;\nlet retries = 3;\nlet timeout = Duration::from_secs(10);\n";
+        let was: Vec<Option<usize>> = changed_lines(base, side)
+            .iter()
+            .map(|line| line.was)
+            .collect();
+        assert_eq!(was, vec![Some(0), None, Some(1)]);
+    }
+
+    #[test]
+    fn every_line_is_changed_when_there_is_nothing_to_compare_against() {
+        let changes = changed_lines("", "one\ntwo\n");
+        assert!(
+            changes
+                .iter()
+                .all(|line| line.changed && line.was.is_none())
+        );
+        assert!(changed_lines("one\n", "").is_empty());
     }
 }

@@ -5662,6 +5662,9 @@ impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rem = window.rem_size();
         self.ensure_tour_input(window, cx);
+        if self.conflicts.as_ref().is_some_and(|mode| mode.file_view) {
+            self.ensure_merge_layout(cx);
+        }
         // What was said goes by in a Toast, not a line that stays in the heading.
         if self.said != self.toasted {
             if let Some(said) = self.said.clone() {
@@ -5795,7 +5798,24 @@ impl Render for ChangesView {
             let heading = self.render_conflict_heading(agent_button, close_button, cx);
             let sidebar = (!files_hidden).then(|| self.render_conflict_files(cx));
             let theme = cx.theme();
-            let main_surface = if file_view {
+            let merge_view = file_view.then(|| self.render_merge_view(cx)).flatten();
+            let main_surface = if let Some(merge_view) = merge_view {
+                // A file with conflicts in its text is laid out whole in three panes; others keep the diff.
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .relative()
+                    .track_focus(&self.state.focus_handle(cx))
+                    .children(self.render_conflict_banner(cx))
+                    .child(div().flex_1().min_h_0().child(merge_view))
+                    .children(
+                        self.floating_agent
+                            .clone()
+                            .map(|agent| typecase::shell::floating().child(agent)),
+                    )
+                    .into_any_element()
+            } else if file_view {
                 let banner = self.render_conflict_banner(cx);
                 let hunk_body = self.conflict_hunk_body_renderer(cx);
                 let focused_conflict = self

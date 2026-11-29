@@ -17,6 +17,7 @@ mod links;
 pub mod lists;
 pub mod local;
 mod locale;
+pub mod merge;
 pub mod notes;
 pub mod open_with;
 pub mod prompts;
