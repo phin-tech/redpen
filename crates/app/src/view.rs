@@ -2361,11 +2361,25 @@ impl MainView {
                     }
                     return cx.notify();
                 }
+                // In the Log, the list's keys move through its commits.
+                "queue.down" if changes.read(cx).log_shown() => {
+                    return changes.update(cx, |changes, cx| changes.log_step(1, cx));
+                }
+                "queue.up" if changes.read(cx).log_shown() => {
+                    return changes.update(cx, |changes, cx| changes.log_step(-1, cx));
+                }
                 "queue.down" => {
                     return changes.update(cx, |changes, cx| changes.step_change(true, cx));
                 }
                 "queue.up" => {
                     return changes.update(cx, |changes, cx| changes.step_change(false, cx));
+                }
+                // Comparing with the base, the files stepped through are those both have changed.
+                "queue.next" if changes.read(cx).base_compare_shown() => {
+                    return changes.update(cx, |changes, cx| changes.base_compare_step(1, cx));
+                }
+                "queue.previous" if changes.read(cx).base_compare_shown() => {
+                    return changes.update(cx, |changes, cx| changes.base_compare_step(-1, cx));
                 }
                 "queue.next" => return changes.update(cx, |changes, cx| changes.step_file(1, cx)),
                 "queue.previous" => {
@@ -2375,6 +2389,14 @@ impl MainView {
                 "view.back" if changes.read(cx).is_editing_conflict() => {
                     return changes
                         .update(cx, |changes, cx| changes.conflict_cancel_edit(window, cx));
+                }
+                // So is the Log, back to the changes.
+                "view.back" if changes.read(cx).log_shown() => {
+                    return changes.update(cx, |changes, cx| changes.toggle_log(window, cx));
+                }
+                // So is the comparison with the base, back to the changes.
+                "view.back" if changes.read(cx).base_compare_shown() => {
+                    return changes.update(cx, |changes, cx| changes.toggle_base_compare(cx));
                 }
                 // A tour's card is put away first, so Escape doesn't close the changes it's walking through.
                 "view.back" if changes.read(cx).tour_shown() => {
@@ -2451,6 +2473,15 @@ impl MainView {
                 }
                 "changes.whole-files" => {
                     return changes.update(cx, |changes, cx| changes.toggle_whole_files(cx));
+                }
+                "changes.compare-base" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_base_compare(cx));
+                }
+                "changes.annotate" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_annotate(cx));
+                }
+                "changes.log" => {
+                    return changes.update(cx, |changes, cx| changes.toggle_log(window, cx));
                 }
                 "changes.show-all" => {
                     return changes.update(cx, |changes, cx| changes.show_all_layers(cx));
@@ -2718,6 +2749,9 @@ impl MainView {
             | "changes.folder"
             | "changes.copy-path"
             | "changes.whole-files"
+            | "changes.compare-base"
+            | "changes.annotate"
+            | "changes.log"
             | "conflicts.next"
             | "conflicts.previous"
             | "conflicts.next-unresolved"
@@ -4808,7 +4842,7 @@ const PREVIEW_LINE: f32 = 60.;
 const PREVIEW_STEP: f32 = 240.;
 
 /// How long ago `at` was, shortly: `5m`, `3h`, `2d`.
-fn age(at: Timestamp) -> String {
+pub(crate) fn age(at: Timestamp) -> String {
     let seconds = Timestamp::now().as_second() - at.as_second();
     match seconds.max(0) {
         s if s < 60 => "now".to_string(),

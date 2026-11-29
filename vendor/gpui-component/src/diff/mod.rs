@@ -16,7 +16,8 @@ pub use decoration::{DiffDecoration, DiffGutterMarker};
 pub use document::{DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide};
 pub use parser::{DiffParseError, DiffParseOptions};
 pub use presentation::DiffInlineUnit;
-pub use state::{DiffEvent, DiffState};
+// REDPEN: DiffOverview and DiffChangeKind, for a strip marking the changes.
+pub use state::{DiffChangeKind, DiffEvent, DiffOverview, DiffState};
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -193,6 +194,8 @@ impl DiffAnnotation {
 type FileRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> AnyElement>;
 type AnnotationRenderer = Rc<dyn Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement>;
 type MarkerRenderer = Rc<dyn Fn(&DiffGutterMarker, &mut Window, &mut App) -> AnyElement>;
+// REDPEN: draws a line's entry in the line-info lane (who last changed it, say), or nothing.
+type LineInfoRenderer = Rc<dyn Fn(&DiffLinePosition, &mut Window, &mut App) -> Option<AnyElement>>;
 type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
 type ClickHandler = Rc<dyn Fn(&DiffLinePosition, &ClickEvent, &mut Window, &mut App)>;
 type HoverHandler = Rc<dyn Fn(Option<&DiffLinePosition>, &mut Window, &mut App)>;
@@ -240,6 +243,8 @@ pub struct Diff {
     decorations: Rc<Decorations>,
     gutter_markers: Rc<GutterMarkers>,
     gutter_marker_content: Option<MarkerRenderer>,
+    // REDPEN: a lane before the line numbers, `.0` wide, saying something of each line.
+    line_info: Option<(Pixels, LineInfoRenderer)>,
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
     on_line_hover: Option<HoverHandler>,
@@ -277,6 +282,7 @@ impl Diff {
             decorations: Rc::default(),
             gutter_markers: Rc::default(),
             gutter_marker_content: None,
+            line_info: None,
             on_add_annotation: None,
             on_line_click: None,
             on_line_hover: None,
@@ -417,6 +423,15 @@ impl Diff {
         self.gutter_marker_content = Some(Rc::new(move |marker, window, cx| {
             render(marker, window, cx).into_any_element()
         }));
+        self
+    }
+    // REDPEN: a lane `width` wide before the line numbers, with what `render` says of each line, such as who last
+    // changed it; a line it says nothing of leaves its place empty.
+    pub fn line_info<F>(mut self, width: Pixels, render: F) -> Self
+    where
+        F: Fn(&DiffLinePosition, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    {
+        self.line_info = Some((width, Rc::new(render)));
         self
     }
     /// Replaces the content of each file header, keeping its shell, separator
@@ -577,6 +592,8 @@ fn render_diff(
         props.line_number,
         marker_lane,
         soft_wrap,
+        // REDPEN: whether the line-info lane is shown.
+        props.line_info.is_some(),
     );
     if state.update_layout(layout, row_height) {
         // Wrapped rows take the viewport width instead of their longest line.
@@ -629,6 +646,7 @@ fn render_diff(
         gutter_markers: props.gutter_markers,
         gutter_marker_content: props.gutter_marker_content.filter(|_| marker_lane),
         lane_width,
+        line_info: props.line_info,
         on_add_annotation: props.on_add_annotation,
         on_line_click: props.on_line_click,
         on_line_hover: props.on_line_hover,
@@ -881,6 +899,8 @@ struct CodePresentation {
     /// Set only while the marker lane is shown.
     gutter_marker_content: Option<MarkerRenderer>,
     lane_width: Pixels,
+    // REDPEN: the line-info lane's width and drawing.
+    line_info: Option<(Pixels, LineInfoRenderer)>,
     on_add_annotation: Option<RangeHandler>,
     on_line_click: Option<ClickHandler>,
     on_line_hover: Option<HoverHandler>,
@@ -2003,11 +2023,17 @@ fn code_line(
         code.hover_highlight,
         DiffHoverHighlight::Line | DiffHoverHighlight::Both
     );
+    // REDPEN: the line-info lane is before the gutter, so the add button moves past it too.
+    let info_width = code
+        .line_info
+        .as_ref()
+        .filter(|_| code.mode == DiffMode::Unified || side == DiffSide::Modified)
+        .map_or(px(0.), |(width, _)| *width);
     let add_button = add_annotation_button(
         file,
         side,
         ix,
-        gutters_width + code.lane_width + code.rem / 2.,
+        gutters_width + code.lane_width + info_width + code.rem / 2.,
         &code,
         cx,
     );
@@ -2080,6 +2106,27 @@ fn code_line(
                 handler(hovered.then_some(&position), window, cx)
             })
         })
+        // REDPEN: the line-info lane, for the line as it is after the change, or before it for a removed one; side by
+        // side, only the after half has it.
+        .when_some(
+            code.line_info
+                .clone()
+                .filter(|_| code.mode == DiffMode::Unified || side == DiffSide::Modified),
+            |this, (width, render)| {
+            let shown = positions
+                .iter()
+                .find(|position| position.side() == DiffSide::Modified)
+                .or(positions.first())
+                .and_then(|position| render(position, window, cx));
+            this.child(
+                div()
+                    .flex_shrink_0()
+                    .w(width)
+                    .overflow_hidden()
+                    .children(shown),
+            )
+        },
+        )
         .when(code.line_number || marker_lane.is_some(), |this| {
             this.child(
                 h_flex()

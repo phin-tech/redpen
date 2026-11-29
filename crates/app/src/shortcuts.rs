@@ -29,6 +29,9 @@ const CHANGES: &str = "Changes && !Input";
 /// Resolve Conflicts mode in the changes, outside a text field.
 const CONFLICTS: &str = "Conflicts && !Input";
 
+/// Compare with the Base in the changes, outside a text field: `]` and `[` step through its files.
+const COMPARING: &str = "BaseCompare && !Input";
+
 /// A menu shows the first key bound to its Command, so list the one to show first: `primary-=` before `primary-+`.
 pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("primary-q", "app.quit", None),
@@ -153,6 +156,9 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ("shift-c", "queue.checks", Some(LIST)),
     ("v", "changes.split", Some(LIST)),
     ("w", "changes.whitespace", Some(LIST)),
+    ("shift-b", "changes.compare-base", Some(CHANGES)),
+    ("shift-a", "changes.annotate", Some(CHANGES)),
+    ("shift-l", "changes.log", Some(CHANGES)),
     ("x", "changes.viewed", Some(CHANGES)),
     ("z", "changes.folder", Some(CHANGES)),
     ("n", "changes.note", Some(LIST)),
@@ -185,6 +191,9 @@ pub const SHORTCUTS: &[(&str, &str, Option<&str>)] = &[
     ),
     // The kit's Input takes Escape for itself, so putting a note away needs a binding on it.
     ("escape", "changes.cancel-note", Some("Composer > Input")),
+    // Compare with the Base: `]` and `[` step through the files both sides changed, over the notes' keys.
+    ("]", "queue.next", Some(COMPARING)),
+    ("[", "queue.previous", Some(COMPARING)),
     // Resolve Conflicts mode: stepping through conflicts, choosing a side, editing inline, staging and continuing.
     ("]", "conflicts.next", Some(CONFLICTS)),
     ("[", "conflicts.previous", Some(CONFLICTS)),

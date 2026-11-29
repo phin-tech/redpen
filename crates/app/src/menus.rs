@@ -252,6 +252,12 @@ pub fn menus(settings: &Settings) -> Vec<Menu> {
                 run(t!("Copy the File's Path"), "changes.copy-path"),
                 run(t!("Show or Hide Whitespace Changes"), "changes.whitespace"),
                 run(
+                    t!("Compare with the Base as It Is Now"),
+                    "changes.compare-base",
+                ),
+                run(t!("Annotate: Who Changed Each Line"), "changes.annotate"),
+                run(t!("Show the Log"), "changes.log"),
+                run(
                     t!("Show the Whole Files or Only Around the Changes"),
                     "changes.whole-files",
                 ),

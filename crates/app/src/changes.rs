@@ -321,7 +321,7 @@ pub struct ChangesView {
     /// The file last moved to, for stepping through them.
     file: usize,
     /// The diff as it came, which says what code each note is on.
-    diff: Option<Arc<str>>,
+    pub(crate) diff: Option<Arc<str>>,
     /// Where the notes are kept: the queue's database.
     pub(crate) queue: Entity<Queue>,
     notes: Vec<Note>,
@@ -357,7 +357,7 @@ pub struct ChangesView {
     tour_offset: Point<Pixels>,
     mark_offset: Point<Pixels>,
     /// The size of a rem, as of the last time drawn, which the cards' widths are in.
-    rem: Pixels,
+    pub(crate) rem: Pixels,
     /// Where the pointer was at the last move of a drag, to know how far it's gone since.
     drag_from: Option<Point<Pixels>>,
     /// A note asked to be shown before the diff had arrived to show it in.
@@ -402,6 +402,12 @@ pub struct ChangesView {
     floating_agent: Option<Entity<typecase::agent::AgentPanel>>,
     /// Active Resolve Conflicts mode, if this clone or pull request is currently resolving merge/rebase conflicts.
     pub(crate) conflicts: Option<crate::conflicts::ConflictMode>,
+    /// The branch beside its base as it is now, shown in place of the diff while it's on.
+    pub(crate) base_compare: Option<crate::base_compare::BaseCompare>,
+    /// Who last changed each line, beside the line numbers while it's on.
+    pub(crate) annotate: Option<crate::annotate::Annotate>,
+    /// The clone's commits, shown in place of the changes while it's on.
+    pub(crate) log: Option<crate::history::Log>,
     _activation: Option<Subscription>,
     _reading: Task<()>,
 }
@@ -524,6 +530,9 @@ impl ChangesView {
             whole_files: false,
             floating_agent: None,
             conflicts: None,
+            base_compare: None,
+            annotate: None,
+            log: None,
             _activation: None,
             _reading: reading,
         }
@@ -624,6 +633,45 @@ impl ChangesView {
             self.show_stop(cx);
         }
         cx.notify();
+    }
+
+    /// Where Compare with the Base reads from: Local Changes' clone as it is, or a pull request's head in a clone of
+    /// yours, each against its base as that clone last fetched it.
+    pub(crate) fn compare_source(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Result<crate::base_compare::Source, String> {
+        match &self.subject {
+            Subject::Local(checkout) => Ok(crate::base_compare::Source {
+                roots: vec![checkout.root.clone()],
+                base_ref: checkout.base.clone(),
+                head: None,
+                branch: checkout.branch.clone(),
+            }),
+            Subject::Pull(_) if self.queue.read(cx).made_up() => {
+                Err(t!("Made-up pull requests have no clone to compare in.").into_owned())
+            }
+            Subject::Pull(pull) => {
+                // None while the folders are first looked through, which takes a moment.
+                let roots = crate::clones::of(&pull.repo, cx).ok_or_else(|| {
+                    t!("Still looking for your clones of this repository. Try again in a moment.")
+                        .into_owned()
+                })?;
+                if roots.is_empty() {
+                    return Err(t!(
+                        "This needs a clone of %{repo} of yours, in a folder Settings › Reviewing looks in.",
+                        repo = pull.repo.clone()
+                    )
+                    .into_owned());
+                }
+                Ok(crate::base_compare::Source {
+                    roots,
+                    base_ref: format!("origin/{}", pull.base),
+                    head: Some(pull.head.clone()),
+                    branch: pull.branch.clone(),
+                })
+            }
+        }
     }
 
     pub(crate) fn subject_key(&self) -> String {
@@ -2059,6 +2107,9 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (layers, view) = (self.layers, cx.entity());
+        let comparing = self.base_compare.is_some();
+        let annotating = self.annotate.is_some();
+        let logging = self.log.is_some();
         // Whitespace left out is lines left out, so it counts as hidden too.
         let hidden = layers.hidden() + usize::from(whitespace_hidden);
         let command = |label: String, checked: bool, name: &'static str| {
@@ -2099,6 +2150,17 @@ impl ChangesView {
                     whitespace_hidden,
                     "changes.whitespace",
                 ))
+                .item(command(
+                    t!("Compare with the Base as It Is Now").into_owned(),
+                    comparing,
+                    "changes.compare-base",
+                ))
+                .item(command(
+                    t!("Annotate: Who Changed Each Line").into_owned(),
+                    annotating,
+                    "changes.annotate",
+                ))
+                .item(command(t!("Log").into_owned(), logging, "changes.log"))
                 .separator()
                 .item(item(t!("Notes").into_owned(), layers.notes, Layer::Notes))
                 .item(item(
@@ -3365,7 +3427,7 @@ impl ChangesView {
     }
 
     /// Says `said` over the changes.
-    fn tell(&mut self, said: String, cx: &mut Context<Self>) {
+    pub(crate) fn tell(&mut self, said: String, cx: &mut Context<Self>) {
         self.said = Some(said);
         cx.notify();
     }
@@ -5662,6 +5724,8 @@ impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rem = window.rem_size();
         self.ensure_tour_input(window, cx);
+        // What's read from the clone beside the diff is read again once the diff it was read for is replaced.
+        self.keep_fresh(cx);
         if self.conflicts.as_ref().is_some_and(|mode| mode.file_view) {
             self.ensure_merge_layout(cx);
         }
@@ -5935,6 +5999,9 @@ impl Render for ChangesView {
         }
         // A pull request's Repository Copy may have been made since, to read the whole files from.
         self.widen(cx);
+        let base_compare = self.render_log(cx).or_else(|| self.render_base_compare(cx));
+        let annotation_lane = self.annotation_lane();
+        let comparing = base_compare.is_some();
         // Over each file in the diff: whether it's Viewed, its path to copy, and how the diff is shown.
         let viewed_paths: Rc<HashSet<String>> = Rc::new(
             self.fingerprints
@@ -6392,7 +6459,7 @@ impl Render for ChangesView {
                             cx.notify();
                         }),
                     )
-                    .when(!files_hidden, |row| {
+                    .when(!files_hidden && self.log.is_none(), |row| {
                         row.child(
                             div()
                                 .relative()
@@ -6438,22 +6505,42 @@ impl Render for ChangesView {
                                             this.drag_card(event, cx)
                                         },
                                     ))
-                                    .child(
-                                        Diff::new(&self.state)
-                                            .soft_wrap(true)
-                                            .render_header_suffix(file_controls)
-                                            .annotations(annotations)
-                                            .decorations(decorations)
-                                            .gutter_markers(markers)
-                                            .render_gutter_marker(move |marker, _, cx| {
-                                                let theme = cx.theme();
-                                                let id = marker.id().clone();
-                                                // A tour stop is a clickable numbered badge; a note or comment, a dot in its ink.
-                                                if let Some(&(index, active, has_watch)) =
-                                                    tour_markers.get(&id)
-                                                {
-                                                    let view = marker_view.clone();
-                                                    return div()
+                                    .child(match base_compare {
+                                        Some(compare) => compare,
+                                        None => {
+                                            h_flex()
+                                                .size_full()
+                                                .child(
+                                                    div().flex_1().min_w_0().h_full().child(
+                                                        Diff::new(&self.state)
+                                                            .soft_wrap(true)
+                                                            .map(|diff| {
+                                                                match annotation_lane {
+                                                Some(lane) => diff.line_info(
+                                                    self.rem * crate::annotate::LANE_WIDTH,
+                                                    lane,
+                                                ),
+                                                None => diff,
+                                            }
+                                                            })
+                                                            .render_header_suffix(file_controls)
+                                                            .annotations(annotations)
+                                                            .decorations(decorations)
+                                                            .gutter_markers(markers)
+                                                            .render_gutter_marker(
+                                                                move |marker, _, cx| {
+                                                                    let theme = cx.theme();
+                                                                    let id = marker.id().clone();
+                                                                    // A tour stop is a clickable numbered badge; a note or comment, a dot in its ink.
+                                                                    if let Some(&(
+                                                                        index,
+                                                                        active,
+                                                                        has_watch,
+                                                                    )) = tour_markers.get(&id)
+                                                                    {
+                                                                        let view =
+                                                                            marker_view.clone();
+                                                                        return div()
                                                         .id(id)
                                                         .size(rems(0.9))
                                                         .flex()
@@ -6492,18 +6579,30 @@ impl Render for ChangesView {
                                                         })
                                                         .child((index + 1).to_string())
                                                         .into_any_element();
-                                                }
-                                                let Some(mark) = marked.get(&id) else {
-                                                    return Empty.into_any_element();
-                                                };
-                                                let color = match mark {
-                                                    Mark::Note(shown) => ink(shown.root.ink, theme),
-                                                    Mark::Comments(_) => theme.muted_foreground,
-                                                    Mark::House(..) => theme.info,
-                                                };
-                                                let open = marker_current.as_ref() == Some(&id);
-                                                let view = marker_view.clone();
-                                                div()
+                                                                    }
+                                                                    let Some(mark) =
+                                                                        marked.get(&id)
+                                                                    else {
+                                                                        return Empty
+                                                                            .into_any_element();
+                                                                    };
+                                                                    let color = match mark {
+                                                                        Mark::Note(shown) => ink(
+                                                                            shown.root.ink,
+                                                                            theme,
+                                                                        ),
+                                                                        Mark::Comments(_) => {
+                                                                            theme.muted_foreground
+                                                                        }
+                                                                        Mark::House(..) => {
+                                                                            theme.info
+                                                                        }
+                                                                    };
+                                                                    let open = marker_current
+                                                                        .as_ref()
+                                                                        == Some(&id);
+                                                                    let view = marker_view.clone();
+                                                                    div()
                                                     .id(id.clone())
                                                     .size_3()
                                                     .rounded_full()
@@ -6519,8 +6618,11 @@ impl Render for ChangesView {
                                                         });
                                                     })
                                                     .into_any_element()
-                                            })
-                                            .render_annotation(move |annotation, _, cx| match shown
+                                                                },
+                                                            )
+                                                            .render_annotation(
+                                                                move |annotation, _, cx| {
+                                                                    match shown
                                                 .get(annotation.id())
                                             {
                                                 Some(Mark::Note(shown)) => thread(
@@ -6556,16 +6658,31 @@ impl Render for ChangesView {
                                                     }
                                                     _ => Empty.into_any_element(),
                                                 },
-                                            })
-                                            .on_add_annotation(move |range, window, cx| {
-                                                let _ = adding.update(cx, |this, cx| {
-                                                    this.compose_on(range, window, cx)
-                                                });
-                                            })
-                                            .size_full(),
-                                    )
-                                    .children(tour_card)
-                                    .children(mark_card)
+                                            }
+                                                                },
+                                                            )
+                                                            .on_add_annotation(
+                                                                move |range, window, cx| {
+                                                                    let _ = adding.update(
+                                                                        cx,
+                                                                        |this, cx| {
+                                                                            this.compose_on(
+                                                                                range, window, cx,
+                                                                            )
+                                                                        },
+                                                                    );
+                                                                },
+                                                            )
+                                                            .size_full(),
+                                                    ),
+                                                )
+                                                .children(crate::overview::strip(&self.state, cx))
+                                                .into_any_element()
+                                        }
+                                    })
+                                    .when(!comparing, |surface| {
+                                        surface.children(tour_card).children(mark_card)
+                                    })
                                     // Inset from the diff's edges, so it reads as over the code, not part of it.
                                     .children(
                                         self.floating_agent
@@ -6581,7 +6698,11 @@ impl Render for ChangesView {
         v_flex()
             .id("changes")
             // Its keys act on notes; the lists' own keys reach it through the view.
-            .key_context("Changes")
+            .key_context(if self.base_compare.is_some() {
+                "Changes BaseCompare"
+            } else {
+                "Changes"
+            })
             .debug_selector(|| "changes".into())
             .size_full()
             // A column of the window, which draws the edge beside it, not a card over the lists as it once was.

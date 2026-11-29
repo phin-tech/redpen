@@ -766,6 +766,10 @@ impl ChangesView {
         let root = state.root.clone();
         let topic = self.conflict_topic();
         crate::copies::set_conflict_folder(topic, Some(root), cx);
+        // Resolving conflicts has the changes' place, so what was shown in it, or beside the diff, goes.
+        self.base_compare = None;
+        self.annotate = None;
+        self.log = None;
         let mut mode = ConflictMode::new(state, session, &self.state, cx);
         mode.proposals = self
             .queue
@@ -807,6 +811,9 @@ impl ChangesView {
             },
         };
         let mut mode = ConflictMode::new(state, Some(session.clone()), &self.state, cx);
+        self.base_compare = None;
+        self.annotate = None;
+        self.log = None;
         mode.file_view = false;
         mode.commit_ready_screen = false;
         mode.ready_to_push = Some(ReadyToPush {
@@ -7415,7 +7422,7 @@ fn this_state_or_placeholder(state: &Entity<DiffState>) -> Entity<DiffState> {
 // Side-by-Side & Code Rendering Helpers
 // ============================================================================
 
-fn lines_or_empty(text: &str) -> Vec<&str> {
+pub(crate) fn lines_or_empty(text: &str) -> Vec<&str> {
     if text.is_empty() {
         Vec::new()
     } else {
@@ -7426,11 +7433,11 @@ fn lines_or_empty(text: &str) -> Vec<&str> {
 /// Unchanged lines the File view keeps in sight on each side of a change; the rest of a run folds away.
 const MERGE_CONTEXT: usize = 3;
 /// Lines a click on a fold opens, so a long file never draws thousands of rows at once.
-const MERGE_UNFOLD_STEP: usize = 200;
+pub(crate) const MERGE_UNFOLD_STEP: usize = 200;
 
 /// One child of the File view's scroll, so stepping to a conflict can scroll to it by its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum MergeItem {
+pub(crate) enum MergeItem {
     /// Lines of a `Same` block, as offsets into it.
     Same {
         block: usize,
@@ -7452,7 +7459,10 @@ enum MergeItem {
 
 /// The File view's children for `layout`: each change and conflict whole, and the unchanged lines between
 /// them folded down to a few on each side, less the lines `opened` says were shown from the top of that run.
-fn merge_items(layout: &merge::Layout, opened: impl Fn(usize) -> usize) -> Vec<MergeItem> {
+pub(crate) fn merge_items(
+    layout: &merge::Layout,
+    opened: impl Fn(usize) -> usize,
+) -> Vec<MergeItem> {
     let last = layout.blocks.len().saturating_sub(1);
     let mut items = Vec::new();
     for (ix, block) in layout.blocks.iter().enumerate() {
@@ -7514,7 +7524,7 @@ fn resolved_len(
 
 /// A line in one of the File view's panes: its number and text, cut short rather than wrapped, so the panes
 /// stay lined up.
-fn merge_line(number: usize, text: &str, cx: &App) -> Div {
+pub(crate) fn merge_line(number: usize, text: &str, cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .w_full()
@@ -7542,7 +7552,7 @@ fn merge_line(number: usize, text: &str, cx: &App) -> Div {
 }
 
 /// The strip between two of the File view's panes, where a conflict's arrows are.
-fn merge_gutter(cx: &App) -> Div {
+pub(crate) fn merge_gutter(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .flex_none()
@@ -7583,21 +7593,25 @@ struct PaneLines {
 }
 
 /// One side of a conflict as its pane shows it.
-struct SidePane<'a> {
-    id: &'static str,
-    title: &'a str,
-    detail: Option<&'a str>,
-    lines: &'a [&'a str],
+pub(crate) struct SidePane<'a> {
+    pub(crate) id: &'static str,
+    pub(crate) title: &'a str,
+    pub(crate) detail: Option<&'a str>,
+    pub(crate) lines: &'a [&'a str],
     /// What the side is compared with: the base, or the other side when there's no base.
-    from: &'a [&'a str],
-    changes: &'a [conflicts::LineChange],
-    start_line_no: usize,
-    tint: Hsla,
+    pub(crate) from: &'a [&'a str],
+    pub(crate) changes: &'a [conflicts::LineChange],
+    pub(crate) start_line_no: usize,
+    pub(crate) tint: Hsla,
     /// The side is in the Result.
-    chosen: bool,
+    pub(crate) chosen: bool,
 }
 
-fn render_side_column(pane: SidePane<'_>, push: Option<AnyElement>, cx: &App) -> AnyElement {
+pub(crate) fn render_side_column(
+    pane: SidePane<'_>,
+    push: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let SidePane {
         id,

@@ -109,6 +109,10 @@ pub fn tree() -> Binding {
                         ('x', action("file viewed", "changes.viewed")),
                         ('h', action("hide whitespace changes", "changes.whitespace")),
                         ('o', action("whole files", "changes.whole-files")),
+                        (
+                            'm',
+                            action("compare with the base now", "changes.compare-base"),
+                        ),
                         ('y', action("copy the file's path", "changes.copy-path")),
                         ('n', action("next note", "changes.next-note")),
                         ('p', action("previous note", "changes.previous-note")),

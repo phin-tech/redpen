@@ -145,6 +145,22 @@ headless; `crates/app` is the GPUI front end. Read `CONTEXT.md` before naming an
   folders in Settings › Reviewing, `clones` in the settings file, and read with `git show`; nothing is fetched),
   `diffs::widen` fills in the whole of each file, so the kit's folds can show more around a change
   (`changes.whole-files` shows all of it); the swap keeps your place (`replace_files_in_place`, vendored).
+- `base_compare.rs`: Compare with the Base (`changes.compare-base`, ⇧B, On the Diff), in place of the diff: in each
+  file both the branch and its base have changed since the branch left it, the base as it is now, the file as merging
+  the branch in now would leave it, and the branch, as the merge view lays them out (`conflicts::merge_items`), with
+  each conflict coming between them. `]` and `[` step through those files. `redpen_core::base_compare` merges each
+  with `git merge-file -p` from copies, so nothing in the clone changes; it reads Local Changes' clone as it is, or a
+  pull request's head in a clone of yours, against `origin/<base>` as that clone last fetched it, never fetching.
+- `overview.rs`: the strip beside the diff marking every change (added, removed, changed) and the part on screen, as
+  JetBrains marks them by its scrollbar; a click goes there. It reads the vendored kit's `DiffState::overview`.
+- `annotate.rs`: Annotate (`changes.annotate`, ⇧A, On the Diff): who last changed each line and how long ago, in the
+  vendored kit's line-info lane (`Diff::line_info`), the commit on hover. `redpen_core::blame` runs `git blame` in the
+  clone Compare with the Base uses, the working tree for Local Changes, so lines not committed say so.
+- `history.rs`: the Log (`changes.log`, ⇧L, On the Diff), in place of the changes: the clone's commits with the
+  branches drawn as a graph, newest first, the selected one's message and changes beside them (`j`, `k`), and a box
+  filtering by words, `author:` and `path:` (no graph while filtered, as the commits have gaps). Every branch for
+  Local Changes; a pull request's head and base. `redpen_core::history` reads `git log` a page at a time and lays out
+  the lanes (`graph`).
 - Local Changes (⌘O, `local.open`): a branch in a clone reviewed before it's a pull request, in the same changes view
   (`changes::Subject::Local`), read with `git` by `redpen_core::local`. Its notes never go to a Forge
   (`docs/adr/0002-…`); ⌘Return sends a Round (`redpen_core::rounds`) to the agent writing it, which `redpen poll`

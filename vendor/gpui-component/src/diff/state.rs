@@ -23,6 +23,25 @@ use super::{
     selection::SelectionGeometry,
 };
 
+// REDPEN: what [`DiffState::overview`] says of the diff seen whole.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiffOverview {
+    /// How many rows the diff has, headers and folds among them.
+    pub rows: usize,
+    /// Each change's rows, and what it does.
+    pub changes: Vec<(Range<usize>, DiffChangeKind)>,
+    /// The rows on screen, about.
+    pub shown: Range<usize>,
+}
+
+// REDPEN: what a change in [`DiffOverview`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffChangeKind {
+    Added,
+    Removed,
+    Modified,
+}
+
 /// One virtualized row. Every row belongs to exactly one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DisplayRow {
@@ -110,6 +129,8 @@ pub(crate) struct LayoutKey {
     line_number: bool,
     marker_lane: bool,
     soft_wrap: bool,
+    // REDPEN: the line-info lane narrows the code, so wrapped rows are measured again when it comes or goes.
+    line_info: bool,
 }
 
 impl LayoutKey {
@@ -121,6 +142,7 @@ impl LayoutKey {
         line_number: bool,
         marker_lane: bool,
         soft_wrap: bool,
+        line_info: bool,
     ) -> Self {
         Self {
             rem,
@@ -130,6 +152,7 @@ impl LayoutKey {
             line_number,
             marker_lane,
             soft_wrap,
+            line_info,
         }
     }
 }
@@ -920,6 +943,60 @@ impl DiffState {
     // REDPEN: the part of the diff that's on screen, in window coordinates.
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.list.viewport_bounds()
+    }
+
+    // REDPEN: the diff seen whole, for a strip beside it marking each change, as JetBrains' editor marks them by its
+    // scrollbar: how many rows there are, each change's rows and what it does, and the rows on screen.
+    pub fn overview(&self) -> DiffOverview {
+        let mut changes = Vec::new();
+        for &start in &self.change_rows {
+            let file = self.rows[start].file();
+            let (mut added, mut removed, mut end) = (false, false, start);
+            for (ix, row) in self.rows.iter().enumerate().skip(start) {
+                let DisplayRow::Code {
+                    file: at,
+                    original,
+                    modified,
+                    changed: true,
+                } = row
+                else {
+                    break;
+                };
+                if *at != file {
+                    break;
+                }
+                added |= modified.is_some();
+                removed |= original.is_some();
+                end = ix + 1;
+            }
+            let kind = match (added, removed) {
+                (true, false) => DiffChangeKind::Added,
+                (false, true) => DiffChangeKind::Removed,
+                _ => DiffChangeKind::Modified,
+            };
+            changes.push((start..end, kind));
+        }
+        let top = self.list.logical_scroll_top().item_ix;
+        let shown = self
+            .row_height
+            .filter(|height| *height > px(0.))
+            .map_or(1, |height| {
+                (self.list.viewport_bounds().size.height / height).ceil() as usize
+            });
+        DiffOverview {
+            rows: self.rows.len(),
+            changes,
+            shown: top..(top + shown).min(self.rows.len()),
+        }
+    }
+
+    // REDPEN: scrolls so row `row` of [`Self::overview`] is at the top, for a click on that strip.
+    pub fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.list.scroll_to(ListOffset {
+            item_ix: row.min(self.rows.len().saturating_sub(1)),
+            offset_in_item: px(0.),
+        });
+        cx.notify();
     }
 
     /// Reveals and scrolls to a source line, expanding its file and hidden

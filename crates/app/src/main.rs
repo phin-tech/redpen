@@ -2,7 +2,9 @@
 
 mod about;
 mod agent;
+mod annotate;
 mod apps;
+mod base_compare;
 mod changes;
 mod cli;
 mod clones;
@@ -15,6 +17,7 @@ mod database;
 mod diagram;
 mod form;
 mod guides;
+mod history;
 mod hooks;
 mod language;
 mod leader;
@@ -25,6 +28,7 @@ mod menu_bar;
 mod menus;
 mod open_with;
 mod opened;
+mod overview;
 mod palette;
 mod picks;
 mod pull_actions;
