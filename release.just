@@ -1,4 +1,4 @@
-# Release tooling: app-release (https://git.phin.tech/sam/app-release), pinned in scripts/release and run with uv;
+# Release tooling: app-release (https://github.com/phin-tech/app-release), pinned in scripts/release and run with uv;
 # release.toml says what it needs to know. Each recipe takes --dry-run, which checks and reads but only prints what it
 # would change. `just release-tool --help` lists it all. gpui-template keeps this file up to date (`copier update`), so
 # recipes of the project's own go in the justfile.

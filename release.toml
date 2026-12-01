@@ -1,5 +1,5 @@
 # What app-release (`just ship` and friends) knows about Red Pen. Every key: src/app_release/config.py
-# in https://git.phin.tech/sam/app-release. Top-level keys go before the tables.
+# in https://github.com/phin-tech/app-release. Top-level keys go before the tables.
 kind = "cargo-app"
 app = "Red Pen"
 slug = "redpen"

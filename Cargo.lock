@@ -8606,7 +8606,7 @@ dependencies = [
 [[package]]
 name = "typecase"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+ssh://git@github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 dependencies = [
  "ab_glyph",
  "futures",
@@ -8624,7 +8624,7 @@ dependencies = [
 [[package]]
 name = "typecase-agent"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+ssh://git@github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -8634,22 +8634,22 @@ dependencies = [
 [[package]]
 name = "typecase-dates"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+ssh://git@github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 
 [[package]]
 name = "typecase-drive"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+ssh://git@github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 
 [[package]]
 name = "typecase-leader"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+ssh://git@github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 
 [[package]]
 name = "typecase-query"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+ssh://git@github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 dependencies = [
  "typecase-dates",
 ]

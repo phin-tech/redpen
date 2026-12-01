@@ -98,7 +98,7 @@ anyone can install it.
 
 ## Releasing
 
-[app-release](https://git.phin.tech/sam/app-release) does it, from what's in `release.toml`:
+[app-release](https://github.com/phin-tech/app-release) does it, from what's in `release.toml`:
 
 ```sh
 just doctor              # everything a release needs outside the repo
