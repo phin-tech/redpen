@@ -13,6 +13,7 @@ You need rustup (`rust-toolchain.toml` names the toolchain), `just`, `uv`, and X
 | `just check` | Formatting, clippy and every test |
 | `just shot` | Save a frame without showing a window |
 | `just ci` | The CI in `.ci.star`, on this machine |
+| `just ci-compile` | Write `.ci.star` out as `.github/workflows/ci.yml`; run it after editing `.ci.star` |
 | `just install-local` | A release build in `/Applications`, signed only for this Mac, swapped in only once it's copied |
 | `just profile` | Record a Time Profiler trace of a release build with symbols, and open it in Instruments |
 | `just icon` | Rebuild `packaging/AppIcon.icns` from `packaging/logo.png`, which is also the About box's logo |
@@ -65,15 +66,16 @@ ask for something harmless.
 
 ## CI
 
-CI is [starci](https://git.phin.tech/sam/starci): the steps are in `.ci.star`, and `.forgejo/workflows/ci.yml` only
-starts `starci run .` on the Mac registered with the `macos` label, which needs rustup and starci on its `PATH`. Steps
-run bare, because GPUI needs macOS and Metal. Cargo's caches are kept on that Mac between runs. CI doesn't run
-`just release-check`, since app-release is private and bare steps have no credentials.
+CI is [starci](https://github.com/phin-tech/starci): the steps are in `.ci.star`, and `just ci-compile` writes them
+out as `.github/workflows/ci.yml`, a job per step on a GitHub-hosted Mac (`macos-latest`). Edit `.ci.star`, never the
+workflow, and compile again. Steps run bare, because GPUI needs macOS and Metal; Cargo's caches are kept in the Actions
+cache. CI doesn't run `just release-check`, since app-release is private. starci installs with
+`go install ./cmd/starci` in a clone of it.
 
 ## The browser extension
 
 `extensions/browser` is Open in Red Pen, for Chrome, Brave and Firefox (its README says what it does). CI tests and
-lints it in `.ci.star`. `.forgejo/workflows/extension.yml` publishes it to both stores when a tag
+lints it in `.ci.star`. `.github/workflows/extension.yml` publishes it to both stores when a tag
 `extension-v<version>` is pushed, the version being `manifest.json`'s, which has to go up each time:
 
 ```sh
@@ -81,8 +83,13 @@ lints it in `.ci.star`. `.forgejo/workflows/extension.yml` publishes it to both 
 git tag extension-v0.1.1 && git push origin extension-v0.1.1
 ```
 
-It's a Forgejo workflow and not a starci step because starci can't hand a step a secret. These are repository secrets
-on Forgejo (Settings › Actions › Secrets). A store whose secrets aren't set is skipped.
+The tag also makes a GitHub release with the zip. Every push to main that changes the extension builds it too, and
+keeps it on the run's page (Actions › Browser extension › Artifacts) as `open-in-redpen-<version>`, to download, unzip
+and try with Load unpacked before a release; `gh run download -R phin-tech/redpen -n open-in-redpen-0.1.0` fetches it.
+
+It's a workflow of its own, not a step in `.ci.star`, so that only a tag can publish. Its keys are repository secrets
+on GitHub (Settings › Secrets and variables › Actions, or `gh secret set`). A store whose secrets aren't set is
+skipped.
 
 | Secret | Where it comes from |
 |---|---|

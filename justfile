@@ -84,6 +84,10 @@ extension:
 ci:
     starci run . --bare
 
+# Write .ci.star out as the GitHub workflow, for a GitHub-hosted Mac. Run it after editing .ci.star (needs starci)
+ci-compile:
+    starci compile --runs-on macos-latest > .github/workflows/ci.yml
+
 # Remove build output. The installed copy stays
 clean:
     cargo clean

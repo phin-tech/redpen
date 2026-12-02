@@ -45,7 +45,7 @@ jobs:
       - name: "fmt"
         env:
           STARCI_RUN: |-
-            case "$TYPECASE_TOKEN" in ""|*"{{"*) ;; *) export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.https://x-access-token:$TYPECASE_TOKEN@github.com/phin-tech/.insteadOf" GIT_CONFIG_VALUE_0=ssh://git@github.com/phin-tech/ ;; esac; cargo fmt --all --check
+            cargo fmt --all --check
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"
@@ -57,8 +57,6 @@ jobs:
             TMPDIR="$starci_root/tmp" \
             LANG=C.UTF-8 \
             STARCI_WORKSPACE="$PWD" \
-            'CARGO_NET_GIT_FETCH_WITH_CLI=true' \
-            'TYPECASE_TOKEN=${{ secrets.TYPECASE_TOKEN }}' \
             CARGO_HOME="$RUNNER_TEMP/starci-cache/cargo" \
             CARGO_TARGET_DIR="$RUNNER_TEMP/starci-cache/redpen-target" \
             RUSTUP_HOME="$RUNNER_TEMP/starci-cache/rustup" \
@@ -92,7 +90,7 @@ jobs:
       - name: "clippy"
         env:
           STARCI_RUN: |-
-            case "$TYPECASE_TOKEN" in ""|*"{{"*) ;; *) export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.https://x-access-token:$TYPECASE_TOKEN@github.com/phin-tech/.insteadOf" GIT_CONFIG_VALUE_0=ssh://git@github.com/phin-tech/ ;; esac; cargo clippy --workspace --all-targets --locked -- -D warnings
+            cargo clippy --workspace --all-targets --locked -- -D warnings
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"
@@ -104,8 +102,6 @@ jobs:
             TMPDIR="$starci_root/tmp" \
             LANG=C.UTF-8 \
             STARCI_WORKSPACE="$PWD" \
-            'CARGO_NET_GIT_FETCH_WITH_CLI=true' \
-            'TYPECASE_TOKEN=${{ secrets.TYPECASE_TOKEN }}' \
             CARGO_HOME="$RUNNER_TEMP/starci-cache/cargo" \
             CARGO_TARGET_DIR="$RUNNER_TEMP/starci-cache/redpen-target" \
             RUSTUP_HOME="$RUNNER_TEMP/starci-cache/rustup" \
@@ -139,7 +135,7 @@ jobs:
       - name: "clippy with screenshots"
         env:
           STARCI_RUN: |-
-            case "$TYPECASE_TOKEN" in ""|*"{{"*) ;; *) export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.https://x-access-token:$TYPECASE_TOKEN@github.com/phin-tech/.insteadOf" GIT_CONFIG_VALUE_0=ssh://git@github.com/phin-tech/ ;; esac; cargo clippy -p redpen --all-targets --locked --features screenshot -- -D warnings
+            cargo clippy -p redpen --all-targets --locked --features screenshot -- -D warnings
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"
@@ -151,8 +147,6 @@ jobs:
             TMPDIR="$starci_root/tmp" \
             LANG=C.UTF-8 \
             STARCI_WORKSPACE="$PWD" \
-            'CARGO_NET_GIT_FETCH_WITH_CLI=true' \
-            'TYPECASE_TOKEN=${{ secrets.TYPECASE_TOKEN }}' \
             CARGO_HOME="$RUNNER_TEMP/starci-cache/cargo" \
             CARGO_TARGET_DIR="$RUNNER_TEMP/starci-cache/redpen-target" \
             RUSTUP_HOME="$RUNNER_TEMP/starci-cache/rustup" \
@@ -186,7 +180,7 @@ jobs:
       - name: "test"
         env:
           STARCI_RUN: |-
-            case "$TYPECASE_TOKEN" in ""|*"{{"*) ;; *) export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.https://x-access-token:$TYPECASE_TOKEN@github.com/phin-tech/.insteadOf" GIT_CONFIG_VALUE_0=ssh://git@github.com/phin-tech/ ;; esac; cargo test --workspace --locked
+            cargo test --workspace --locked
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"
@@ -198,8 +192,6 @@ jobs:
             TMPDIR="$starci_root/tmp" \
             LANG=C.UTF-8 \
             STARCI_WORKSPACE="$PWD" \
-            'CARGO_NET_GIT_FETCH_WITH_CLI=true' \
-            'TYPECASE_TOKEN=${{ secrets.TYPECASE_TOKEN }}' \
             CARGO_HOME="$RUNNER_TEMP/starci-cache/cargo" \
             CARGO_TARGET_DIR="$RUNNER_TEMP/starci-cache/redpen-target" \
             RUSTUP_HOME="$RUNNER_TEMP/starci-cache/rustup" \
@@ -233,7 +225,7 @@ jobs:
       - name: "lint"
         env:
           STARCI_RUN: |-
-            case "$TYPECASE_TOKEN" in ""|*"{{"*) ;; *) export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.https://x-access-token:$TYPECASE_TOKEN@github.com/phin-tech/.insteadOf" GIT_CONFIG_VALUE_0=ssh://git@github.com/phin-tech/ ;; esac; if command -v cargo-deny >/dev/null; then cargo deny check; else echo no cargo-deny here; fi && if command -v typos >/dev/null; then typos; else echo no typos here; fi
+            if command -v cargo-deny >/dev/null; then cargo deny check; else echo no cargo-deny here; fi && if command -v typos >/dev/null; then typos; else echo no typos here; fi
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"
@@ -245,8 +237,6 @@ jobs:
             TMPDIR="$starci_root/tmp" \
             LANG=C.UTF-8 \
             STARCI_WORKSPACE="$PWD" \
-            'CARGO_NET_GIT_FETCH_WITH_CLI=true' \
-            'TYPECASE_TOKEN=${{ secrets.TYPECASE_TOKEN }}' \
             CARGO_HOME="$RUNNER_TEMP/starci-cache/cargo" \
             CARGO_TARGET_DIR="$RUNNER_TEMP/starci-cache/redpen-target" \
             RUSTUP_HOME="$RUNNER_TEMP/starci-cache/rustup" \

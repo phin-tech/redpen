@@ -1,4 +1,4 @@
-# Red Pen's CI, for starci (https://git.phin.tech/sam/starci).
+# Red Pen's CI, for starci (https://github.com/phin-tech/starci).
 #
 #   just ci          run it here, against what is committed
 #   just ci-compile  write it out as .github/workflows/ci.yml, which GitHub runs on a GitHub-hosted Mac
@@ -14,26 +14,8 @@ CACHES = {
     "redpen-target": "CARGO_TARGET_DIR",
 }
 
-# Typecase is a private repository that Cargo.toml fetches over SSH, which a bare step, with no agent or keys, can't do.
-# Compiled for GitHub, `${{ … }}` is filled in with a token that can read it, and git is told to fetch it over HTTPS
-# with that. Where the token is empty, as it is under `just ci`, the command leaves git alone.
-FETCH_TYPECASE = {
-    "TYPECASE_TOKEN": "${{ secrets.TYPECASE_TOKEN }}",
-    "CARGO_NET_GIT_FETCH_WITH_CLI": "true",
-}
-
-def with_typecase(command):
-    return " ".join([
-        'case "$TYPECASE_TOKEN" in ""|*"{{"*) ;; *)',
-        "export GIT_CONFIG_COUNT=1",
-        'GIT_CONFIG_KEY_0="url.https://x-access-token:$TYPECASE_TOKEN@github.com/phin-tech/.insteadOf"',
-        "GIT_CONFIG_VALUE_0=ssh://git@github.com/phin-tech/ ;;",
-        "esac;",
-        command,
-    ])
-
 def cargo(name, command, needs = []):
-    return step(name, run = with_typecase(command), caches = CACHES, env = FETCH_TYPECASE, needs = needs)
+    return step(name, run = command, caches = CACHES, needs = needs)
 
 def ci(ctx):
     fmt = cargo("fmt", "cargo fmt --all --check")

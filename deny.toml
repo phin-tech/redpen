@@ -47,4 +47,4 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 # Typecase, the parts shared with the other apps, taken from its tags.
-allow-git = ["ssh://git@github.com/phin-tech/typecase.git"]
+allow-git = ["https://github.com/phin-tech/typecase.git"]

@@ -1,17 +1,24 @@
-# Publishes the browser extension (extensions/browser) to the Chrome Web Store and addons.mozilla.org when a tag
-# `extension-v<version>` is pushed, the version being the one in its manifest.json. It's a workflow of its own, apart from
-# ci.yml, so only a tag can publish. DEVELOPMENT.md says which secrets it takes and how to get
-# them. Either store is skipped while its secrets aren't set.
+# Builds the browser extension (extensions/browser) and, for a tag, releases it.
+#
+# - A push to main that changes it, or a manual run: tests it and keeps the zip as the run's artifact
+#   (open-in-redpen-<version>), to download from the run's page and try with Load unpacked.
+# - A tag `extension-v<version>`, the version being manifest.json's: the same, then a GitHub release with the zip, then
+#   the Chrome Web Store and addons.mozilla.org. Either store is skipped while its secrets aren't set; DEVELOPMENT.md
+#   says which they are. It's a workflow of its own, apart from ci.yml, so only a tag can publish.
 name: Browser extension
 
 on:
   push:
+    branches: [main]
+    paths: ["extensions/browser/**", ".github/workflows/extension.yml"]
     tags: ["extension-v*"]
   workflow_dispatch:
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release, for a tag
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,13 +28,16 @@ jobs:
       - name: Test
         run: node --test extensions/browser/test/pull.test.js
 
+      - name: Version
+        id: version
+        run: echo "version=$(node -p 'require("./extensions/browser/manifest.json").version')" >> "$GITHUB_OUTPUT"
+
       # A store refuses a version it already has, so the tag has to say the manifest's.
       - name: Check the tag is the manifest's version
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          version="$(node -p 'require("./extensions/browser/manifest.json").version')"
-          test "${GITHUB_REF_NAME}" = "extension-v${version}" \
-            || { echo "The tag is ${GITHUB_REF_NAME}, but manifest.json says ${version}"; exit 1; }
+          test "${GITHUB_REF_NAME}" = "extension-v${{ steps.version.outputs.version }}" \
+            || { echo "The tag is ${GITHUB_REF_NAME}, but manifest.json says ${{ steps.version.outputs.version }}"; exit 1; }
 
       - name: Zip
         run: |
@@ -35,7 +45,29 @@ jobs:
           cd extensions/browser
           zip -qr ../../target/extension/open-in-redpen.zip manifest.json pull.js content.js content.css icons
 
+      # Unzipped, for Load unpacked; the artifact comes down as a zip of these files.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-in-redpen-${{ steps.version.outputs.version }}
+          path: |
+            extensions/browser/manifest.json
+            extensions/browser/pull.js
+            extensions/browser/content.js
+            extensions/browser/content.css
+            extensions/browser/icons
+
+      - name: GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/extension/open-in-redpen.zip "target/extension/open-in-redpen-${{ steps.version.outputs.version }}.zip"
+          gh release create "$GITHUB_REF_NAME" "target/extension/open-in-redpen-${{ steps.version.outputs.version }}.zip" \
+            --title "Open in Red Pen ${{ steps.version.outputs.version }}" --latest=false \
+            --notes "The browser extension. Unzip it, then Load unpacked in chrome://extensions with Developer mode on."
+
       - name: Chrome Web Store
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
           CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
@@ -48,6 +80,7 @@ jobs:
 
       # Listed on addons.mozilla.org, which reviews it. It doesn't wait for the review, which can take days.
       - name: addons.mozilla.org
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}

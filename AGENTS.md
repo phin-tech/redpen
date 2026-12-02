@@ -271,7 +271,8 @@ foreground.
   run time has to be compiled in (`include_str!`, `include_bytes!`).
 - Files the app keeps (settings, state, documents) are written with `write_atomically` from the core, so a crash
   midway never leaves half a file.
-- `.ci.star`'s steps get a clean environment. A step that needs a variable sets it in its `env`.
+- `.ci.star`'s steps get a clean environment. A step that needs a variable sets it in its `env`. `.github/workflows/ci.yml`
+  is compiled from it (`just ci-compile`), so edit `.ci.star` and compile again.
 - The release tool is app-release, a separate repository pinned in `scripts/release/pyproject.toml`; change it there.
 
 ## Releases
