@@ -18,6 +18,10 @@ def cargo(name, command, needs = []):
     return step(name, run = command, caches = CACHES, needs = needs)
 
 def ci(ctx):
+    # The Macs cost ten times Linux's minutes, so CI runs for main, pull requests and by hand, not again for a tag (an
+    # extension release, which builds in its own workflow) or for a branch's pushes, which its pull request covers.
+    if ctx.event == "tag" or (ctx.event == "push" and ctx.ref != "main"):
+        return []
     fmt = cargo("fmt", "cargo fmt --all --check")
     clippy = cargo("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings", needs = [fmt])
     shots = cargo("clippy with screenshots", "cargo clippy -p redpen --all-targets --locked --features screenshot -- -D warnings", needs = [fmt])

@@ -5,6 +5,10 @@
 # already passed with the same inputs.
 #
 # What does not carry over:
+#  - The script looks at the branch. Whether it is main carries over; any other
+#    rule about branch names does not, and every other branch is treated alike.
+#  - The script plans nothing for a push to another branch or a tag, so the
+#    workflow does not run for them.
 #  - Passes are remembered in this repository's Actions cache, which GitHub
 #    scopes by branch and evicts when old. starci's own store has neither
 #    limit.
@@ -13,8 +17,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
-    tags: ['**']
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
