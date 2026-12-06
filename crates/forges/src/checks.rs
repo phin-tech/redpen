@@ -90,9 +90,15 @@ pub fn log(account: &Account, pull: &Pull, check: &Check) -> anyhow::Result<Stri
         pull.repo
     );
     // GitHub answers with a redirect to the file, which is followed without the token, as the file's address carries
-    // its own permission.
-    let (status, text) = call("GET", &url, &format!("bearer {token}"), "text/plain", None)
-        .with_context(|| format!("{} didn't send the log of {}", account.host, check.name))?;
+    // its own permission. The API refuses `text/plain` with a 415, though what it sends back is plain text.
+    let (status, text) = call(
+        "GET",
+        &url,
+        &format!("bearer {token}"),
+        "application/vnd.github+json",
+        None,
+    )
+    .with_context(|| format!("{} didn't send the log of {}", account.host, check.name))?;
     if !(200..300).contains(&status) {
         anyhow::bail!(refused(status, &text, "Actions"));
     }
