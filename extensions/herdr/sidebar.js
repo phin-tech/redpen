@@ -1,9 +1,9 @@
 // The sidebar: what is waiting on you, the agents at work, and starting a review.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { agents, exec, hc, home, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
+import { agents, layout, exec, hc, home, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, agentAt, folderOf, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, planAsk, pullLink, pullReviewScript, pullReviewTab, pulls, queueScript, QUEUE_TAB, reviewingPull, supported, supportTab, supportTask, task } from "./model.js";
+import { listener, label, url, update, age, agentAt, folderOf, chosen, clonesOf, fixing, fixTab, panelNamed, fixTask, following, localAgents, planAsk, pullLink, pullReviewScript, pullReviewTab, pulls, queueScript, QUEUE_TAB, reviewingPull, supported, supportTab, supportTask, task } from "./model.js";
 import { redpen, remotes, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
@@ -59,6 +59,7 @@ export const sidebar = {
       cx.timer.after(250, (cx) => { if (view.filter === typed) this.readPulls(view, cx); });
     });
     if (checking()) return;
+    nameThePanel();
     cx.spawn(async () => {
       for (;;) {
         const command = await nextCommand();
@@ -403,3 +404,9 @@ export const sidebar = {
           : quiet("None running")));
   },
 };
+
+// Gives Herdr's docked block the id Toggle Sidebar names, once; a shipped layout may refuse it.
+function nameThePanel() {
+  const named = panelNamed(layout());
+  if (named) try { run("layout.set", { layout: named }); } catch (error) { console.log(`redpen: ${error}`); }
+}

@@ -259,3 +259,19 @@ export function task(redpen, base) {
     `Write each problem as a note on its line: ${redpen} note . path:line wrong|consider|note "text" ` +
     `(line numbers are the new file's). Then say what you found in a few lines.`;
 }
+
+// Herdr docks a mod under a random id, but the palette's Toggle Sidebar needs a fixed one.
+export const PANEL_ID = "redpen-panel";
+const isSidebar = (node) => node?.type === "block" && node.content?.mod === "redpen" && !node.content.props;
+const hasId = (node, id) => node?.id === id || (node?.children ?? []).some((child) => hasId(child, id));
+const firstSidebar = (node) => isSidebar(node) || (node?.children ?? []).some(firstSidebar);
+
+function renamed(node, state = { done: false }) {
+  if (!state.done && isSidebar(node)) return (state.done = true), { ...node, id: PANEL_ID };
+  return node?.children ? { ...node, children: node.children.map((child) => renamed(child, state)) } : node;
+}
+
+export function panelNamed(tree) {
+  if (!tree || hasId(tree, PANEL_ID) || !firstSidebar(tree)) return null;
+  return renamed(tree);
+}
