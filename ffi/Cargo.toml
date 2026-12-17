@@ -27,9 +27,9 @@ redpen-forges = { path = "../../redpen/crates/forges" }
 redpen-mcp = { path = "../../redpen/crates/mcp" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-typecase-dates = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.30.3" }
-typecase-query = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.30.3" }
-typecase-agent = { git = "https://git.phin.tech/sam/typecase.git", tag = "v0.30.3" }
+typecase-dates = { git = "https://github.com/phin-tech/typecase.git", tag = "v0.30.3" }
+typecase-query = { git = "https://github.com/phin-tech/typecase.git", tag = "v0.30.3" }
+typecase-agent = { git = "https://github.com/phin-tech/typecase.git", tag = "v0.30.3" }
 thiserror = "2"
 # Asking a Forge whether a picked pull request is closed or merged, which the forges crate keeps to itself.
 ureq = { version = "3", features = ["json"] }

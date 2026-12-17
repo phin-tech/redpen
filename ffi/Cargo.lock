@@ -1261,7 +1261,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "redpen-core"
-version = "0.11.7"
+version = "0.11.9"
 dependencies = [
  "grep-regex",
  "grep-searcher",
@@ -1270,6 +1270,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "similar",
  "thiserror",
  "toml",
  "tree-sitter-go",
@@ -1318,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.11.7"
+version = "0.11.9"
 dependencies = [
  "anyhow",
  "jiff",
@@ -1332,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-mcp"
-version = "0.11.7"
+version = "0.11.9"
 dependencies = [
  "jiff",
  "redpen-core",
@@ -1694,6 +1695,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "siphasher"
@@ -2145,7 +2152,7 @@ dependencies = [
 [[package]]
 name = "typecase-agent"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+https://github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 dependencies = [
  "agent-client-protocol-schema",
  "serde",
@@ -2155,12 +2162,12 @@ dependencies = [
 [[package]]
 name = "typecase-dates"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+https://github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 
 [[package]]
 name = "typecase-query"
 version = "0.30.3"
-source = "git+https://git.phin.tech/sam/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
+source = "git+https://github.com/phin-tech/typecase.git?tag=v0.30.3#d7ff556527cb35d982c4121e8d7ec0c3a41c170e"
 dependencies = [
  "typecase-dates",
 ]
