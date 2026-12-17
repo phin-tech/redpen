@@ -3,8 +3,9 @@
 #   just ci          run it here, against what is committed
 #   just ci-compile  write it out as .github/workflows/ci.yml, which GitHub runs on a GitHub-hosted Mac
 #
-# It covers the engine (`crates/`), the app's Rust (`ffi/`) and the browser extension. The app itself is checked on a Mac
-# with `just check`: its build reads checkouts beside this one, and its drives a copy of real data.
+# It covers the engine (`crates/`) and the app's Rust (`ffi/`). The browser extension's checks need no Mac, so they're in
+# .github/workflows/extension.yml. The app itself is checked on a Mac with `just check`: its build reads checkouts beside
+# this one, and its drives a copy of real data.
 #
 # Every step is bare, on a Mac: the engine reads the keychain, so there's no image to run it in. A bare step gets a HOME of
 # its own and none of the machine's environment, so Cargo and rustup are pointed at caches kept between runs, and
@@ -29,17 +30,11 @@ def ci(ctx):
     clippy = cargo("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings", needs = [fmt])
     ffi = cargo("ffi", "cd ffi && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked", needs = [fmt])
     test = cargo("test", "cargo test --workspace --locked", needs = [fmt])
-    # The Mac has to have cargo-deny and typos on its PATH for this to check anything; without, it says so and passes.
+    # Homebrew brings the tools where they're missing, as on GitHub's Macs, so this always checks.
     lint = cargo("lint", " && ".join([
-        "if command -v cargo-deny >/dev/null; then cargo deny check; else echo no cargo-deny here; fi",
-        "if command -v typos >/dev/null; then typos; else echo no typos here; fi",
+        "{ command -v cargo-deny >/dev/null || brew install --quiet cargo-deny; }",
+        "{ command -v typos >/dev/null || brew install --quiet typos-cli; }",
+        "cargo deny check",
+        "typos",
     ]), needs = [fmt])
-    # The browser extension: its tests, and Mozilla's linter, which catches what addons.mozilla.org would refuse. It
-    # needs Node on the Mac's PATH; without, it says so and passes. Publishing it is .github/workflows/extension.yml,
-    # which only a tag starts.
-    extension = step("extension", run = " && ".join([
-        "if ! command -v node >/dev/null; then echo no node here; exit 0; fi",
-        "node --test extensions/browser/test/pull.test.js",
-        "npx --yes web-ext@8.3.0 lint --source-dir extensions/browser --ignore-files test README.md amo-metadata.json --self-hosted=false",
-    ]))
-    return [fmt, clippy, ffi, test, lint, extension]
+    return [fmt, clippy, ffi, test, lint]

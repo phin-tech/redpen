@@ -1,6 +1,6 @@
 # Builds the browser extension (extensions/browser) and, for a tag, releases it.
 #
-# - A push to main that changes it, or a manual run: tests it and keeps the zip as the run's artifact
+# - A push to main or a pull request that changes it, or a manual run: tests it and keeps the zip as the run's artifact
 #   (open-in-redpen-<version>), to download from the run's page and try with Load unpacked.
 # - A tag `extension-v<version>`, the version being manifest.json's: the same, then a GitHub release with the zip, then
 #   the Chrome Web Store and addons.mozilla.org. Either store is skipped while its secrets aren't set; DEVELOPMENT.md
@@ -12,6 +12,8 @@ on:
     branches: [main]
     paths: ["extensions/browser/**", ".github/workflows/extension.yml"]
     tags: ["extension-v*"]
+  pull_request:
+    paths: ["extensions/browser/**", ".github/workflows/extension.yml"]
   workflow_dispatch:
 
 jobs:
@@ -27,6 +29,10 @@ jobs:
 
       - name: Test
         run: node --test extensions/browser/test/pull.test.js
+
+      # Mozilla's linter, which catches what addons.mozilla.org would refuse.
+      - name: Lint
+        run: npx --yes web-ext@8.3.0 lint --source-dir extensions/browser --ignore-files test README.md amo-metadata.json --self-hosted=false
 
       - name: Version
         id: version

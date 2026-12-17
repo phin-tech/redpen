@@ -228,7 +228,7 @@ jobs:
       - name: "lint"
         env:
           STARCI_RUN: |-
-            if command -v cargo-deny >/dev/null; then cargo deny check; else echo no cargo-deny here; fi && if command -v typos >/dev/null; then typos; else echo no typos here; fi
+            { command -v cargo-deny >/dev/null || brew install --quiet cargo-deny; } && { command -v typos >/dev/null || brew install --quiet typos-cli; } && cargo deny check && typos
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"
@@ -243,25 +243,5 @@ jobs:
             CARGO_HOME="$RUNNER_TEMP/starci-cache/cargo" \
             CARGO_TARGET_DIR="$RUNNER_TEMP/starci-cache/redpen-target" \
             RUSTUP_HOME="$RUNNER_TEMP/starci-cache/rustup" \
-            PATH="$PATH" \
-            /bin/sh -c "$STARCI_RUN"
-
-  extension:
-    name: "extension"
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: "extension"
-        env:
-          STARCI_RUN: |-
-            if ! command -v node >/dev/null; then echo no node here; exit 0; fi && node --test extensions/browser/test/pull.test.js && npx --yes web-ext@8.3.0 lint --source-dir extensions/browser --ignore-files test README.md amo-metadata.json --self-hosted=false
-        run: |
-          starci_root="$(mktemp -d)"
-          mkdir "$starci_root/home" "$starci_root/tmp"
-          env -i \
-            HOME="$starci_root/home" \
-            TMPDIR="$starci_root/tmp" \
-            LANG=C.UTF-8 \
-            STARCI_WORKSPACE="$PWD" \
             PATH="$PATH" \
             /bin/sh -c "$STARCI_RUN"
