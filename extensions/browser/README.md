@@ -5,7 +5,7 @@ header. It's a link, `redpen:pull/` followed by the pull request's address, esca
 
     redpen:pull/https%3A%2F%2Fgithub.com%2Fphin-tech%2Fredpen%2Fpull%2F12
 
-Red Pen registers the `redpen:` scheme (`packaging/Info.plist`) and opens the link in `crates/app/src/opened.rs`. The
+Red Pen registers the `redpen:` scheme (`project.yml`) and reads the link in `ffi/src/links.rs`. The
 first click makes the browser ask whether to open Red Pen. Tick "always" there and it won't ask again.
 
 One Manifest V3 extension works in Chrome, Brave and other Chromium browsers, and Firefox 128 or later. Chrome warns

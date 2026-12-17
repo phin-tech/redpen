@@ -3,7 +3,10 @@
 #   just ci          run it here, against what is committed
 #   just ci-compile  write it out as .github/workflows/ci.yml, which GitHub runs on a GitHub-hosted Mac
 #
-# Every step is bare, on a Mac: GPUI needs macOS and Metal, so there's no image to run it in. A bare step gets a HOME of
+# It covers the engine (`crates/`), the app's Rust (`ffi/`) and the browser extension. The app itself is checked on a Mac
+# with `just check`: its build reads checkouts beside this one, and its drives a copy of real data.
+#
+# Every step is bare, on a Mac: the engine reads the keychain, so there's no image to run it in. A bare step gets a HOME of
 # its own and none of the machine's environment, so Cargo and rustup are pointed at caches kept between runs, and
 # rustup installs what rust-toolchain.toml names. The machine only has to provide rustup on its PATH. The steps name no
 # machine (`on`), since a compiled step that does asks for a self-hosted runner; `just ci-compile` picks the Mac.
@@ -24,7 +27,7 @@ def ci(ctx):
         return []
     fmt = cargo("fmt", "cargo fmt --all --check")
     clippy = cargo("clippy", "cargo clippy --workspace --all-targets --locked -- -D warnings", needs = [fmt])
-    shots = cargo("clippy with screenshots", "cargo clippy -p redpen --all-targets --locked --features screenshot -- -D warnings", needs = [fmt])
+    ffi = cargo("ffi", "cd ffi && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked", needs = [fmt])
     test = cargo("test", "cargo test --workspace --locked", needs = [fmt])
     # The Mac has to have cargo-deny and typos on its PATH for this to check anything; without, it says so and passes.
     lint = cargo("lint", " && ".join([
@@ -39,4 +42,4 @@ def ci(ctx):
         "node --test extensions/browser/test/pull.test.js",
         "npx --yes web-ext@8.3.0 lint --source-dir extensions/browser --ignore-files test README.md amo-metadata.json --self-hosted=false",
     ]))
-    return [fmt, clippy, shots, test, lint, extension]
+    return [fmt, clippy, ffi, test, lint, extension]

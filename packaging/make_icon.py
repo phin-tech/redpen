@@ -1,4 +1,4 @@
-"""Builds packaging/AppIcon.icns from packaging/logo.png, a square logo on transparency.
+"""Builds Resources/AppIcon.icns from packaging/logo.png, a square logo on transparency.
 Run `just icon`, on a Mac for `iconutil`."""
 
 import shutil
@@ -30,7 +30,7 @@ def main() -> None:
         for scale, suffix in ((1, ""), (2, "@2x")):
             size = points * scale
             icon.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{points}x{points}{suffix}.png")
-    subprocess.run(["iconutil", "-c", "icns", iconset, "-o", HERE / "AppIcon.icns"], check=True)
+    subprocess.run(["iconutil", "-c", "icns", iconset, "-o", HERE.parent / "Resources" / "AppIcon.icns"], check=True)
     shutil.rmtree(work)
 
 

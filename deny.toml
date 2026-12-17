@@ -7,7 +7,7 @@ all-features = true
 
 [advisories]
 yanked = "deny"
-# Unmaintained crates that GPUI depends on are GPUI's to replace; the app's own choices are held to it.
+# Held to the crates this workspace chooses itself.
 unmaintained = "workspace"
 
 [licenses]
@@ -38,7 +38,7 @@ confidence-threshold = 0.9
 ignore = true
 
 [bans]
-# GPUI pulls in several versions of some crates; that's GPUI's to fix, not a reason to fail.
+# Dependencies pull in several versions of some crates, which isn't a reason to fail.
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
