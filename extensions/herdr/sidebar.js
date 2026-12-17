@@ -1,13 +1,13 @@
 // The sidebar: what is waiting on you, the agents at work, and starting a review.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, exec, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
+import { agents, exec, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, folderOf, localAgents, supported, supportTab, supportTask, task } from "./model.js";
+import { listener, label, url, update, age, folderOf, chosen, following, localAgents, supported, supportTab, supportTask, task } from "./model.js";
 import { redpen, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
-const AGENT = "claude";
+const WITH = "redpen.agent";
 const STARTING_MS = 20 * 1000;
 
 // The focused terminal's folder, else the shown space's. Red Pen reads this computer's files only.
@@ -35,6 +35,8 @@ export const sidebar = {
     view.waiting = [];
     view.drawn = "";
     view.started = {};
+    view.known = [];
+    view.with = localStorage.getItem(WITH);
     try { view.seen = JSON.parse(localStorage.getItem(SEEN)) ?? {}; } catch { view.seen = {}; }
     if (checking()) return;
     cx.spawn(async () => {
@@ -42,6 +44,10 @@ export const sidebar = {
         const command = await nextCommand();
         try { await this.act(view, command); } catch (error) { failed(error); }
       }
+    });
+    cx.spawn(async (cx) => {
+      try { view.known = await knownAgents(); } catch {}
+      cx.notify();
     });
     cx.timer.every(2000, (cx) => this.poll(view, cx));
     cx.timer.every(400, () => this.settle(view));
@@ -64,6 +70,14 @@ export const sidebar = {
     }
   },
 
+  // How to start the agent reviews run with.
+  async launcher(view) {
+    view.known = await knownAgents();
+    const agent = chosen(view.known, view.with);
+    if (!agent) throw new Error("No agent Herdr knows is installed.");
+    return agent.run;
+  },
+
   // Opens what an agent is waiting on in the app.
   async open(subject) {
     await exec("/usr/bin/open", [url(subject)]);
@@ -79,7 +93,7 @@ export const sidebar = {
     if (now - (view.started[folder] ?? 0) < STARTING_MS || supported(folder, view.waiting, spaces(), panes())) return;
     view.started[folder] = now;
     try {
-      run("tab.new", { name: supportTab(folder), folder, argv: [AGENT], task: supportTask(await shellCommand()), focus: false });
+      run("tab.new", { name: supportTab(folder), folder, argv: await this.launcher(view), task: supportTask(await shellCommand()), focus: false });
     } catch (error) {
       delete view.started[folder];
       throw error;
@@ -91,7 +105,7 @@ export const sidebar = {
     let base = null;
     try { base = JSON.parse(await redpen(["pane", "state", folder])).base; } catch {}
     const before = focused()?.tab;
-    run("tab.new", { name: "Review", folder, argv: [AGENT], task: task(await shellCommand(), base) });
+    run("tab.new", { name: "Review", folder, argv: await this.launcher(view), task: task(await shellCommand(), base) });
     view.pending = { folder, before, until: Date.now() + 10000 };
   },
 
@@ -155,8 +169,16 @@ export const sidebar = {
 
     return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
       .child(action("rp-review", "Review changes in Red Pen", "review"))
-      .child(action("rp-ask", "Ask Claude to review", "ask"))
+      .child(action("rp-ask", "Ask an agent to review", "ask"))
       .child(action("rp-plan", "Send a plan…", "plan"))
+      .when(Boolean(chosen(view.known, view.with)), (e) => e.child(row("rp-with").text_color(t.dim)
+        .on_click((_e, cx) => {
+          view.with = following(view.known, view.with).key;
+          localStorage.setItem(WITH, view.with);
+          cx.notify();
+        })
+        .child(div().flex_1().truncate().child(`with ${chosen(view.known, view.with).name}`))
+        .child("change")))
       .child(heading("WAITING ON YOU"))
       .child(view.waiting.length
         ? v_flex().gap(2).children(view.waiting.map((w) => row(`rp-wait-${w.subject}`).text_color(t.foreground)

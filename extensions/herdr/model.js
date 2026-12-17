@@ -109,6 +109,18 @@ export function parse(patch) {
 export const notesAt = (notes, path, row) =>
   notes.filter((n) => n.path === path && (n.oldSide ? row.old : row.now) === n.line);
 
+// The agent reviews start: the one chosen here, else the one you start most. `known` is most picked first.
+export function chosen(known, key) {
+  const installed = known.filter((a) => a.installed);
+  return installed.find((a) => a.key === key) ?? installed[0] ?? null;
+}
+
+// The installed agent after `key`'s, around again at the end.
+export function following(known, key) {
+  const installed = known.filter((a) => a.installed);
+  return installed[(installed.indexOf(chosen(known, key)) + 1) % installed.length] ?? null;
+}
+
 // The tab of an agent that works through a folder's review.
 export const supportTab = (folder) => `Red Pen · ${folder.split("/").filter(Boolean).pop() ?? folder}`;
 
@@ -123,8 +135,8 @@ export function supported(folder, waiting, spaces, panes) {
 // The first message of an agent that supports a review you do in the app.
 export function supportTask(redpen) {
   return `I'm reviewing this branch's changes in Red Pen, and you're here to work through what I send back. Don't ` +
-    `change anything until I've sent something. Run \`${redpen} poll .\` in the background and wait for it: it ends ` +
-    `when I send a round of notes, and prints them. Exit code 0 is feedback, 3 means it looks good and you're done, ` +
+    `change anything until I've sent something. Run \`${redpen} poll .\` and wait for it, in the background if your ` +
+    `commands have a time limit: it ends when I send a round of notes, and prints them. Exit code 0 is feedback, 3 means it looks good and you're done, ` +
     `2 means the time ran out, so run it again. For each note #id: fix it, then \`${redpen} reply . <id> "what you ` +
     `changed"\` and \`${redpen} resolve <id>\`. If it's a question, or you disagree, reply and leave it open. ` +
     `When every note has an answer, poll again. Don't commit or push unless I ask.`;

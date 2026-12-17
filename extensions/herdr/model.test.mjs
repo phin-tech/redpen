@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listener, label, url, update, age, localAgents, supported, supportTab, SAME_WAIT_MS } from "./model.js";
+import { listener, label, url, update, age, chosen, following, localAgents, supported, supportTab, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -69,4 +69,14 @@ test("a review is supported by an agent waiting on it, or at work in its tab", (
   assert.equal(has([], [pane("t1", "/src/app", true)]), true);
   assert.equal(has([], [pane("t1", "/src/app", false)]), false, "its agent has ended");
   assert.equal(has([], [pane("t2", "/src/app", true)]), false, "an agent doing something else there");
+});
+
+test("reviews run with the agent chosen while it's installed, else the one started most", () => {
+  const known = [{ key: "a", installed: false }, { key: "b", installed: true }, { key: "c", installed: true }];
+  assert.equal(chosen(known, null).key, "b");
+  assert.equal(chosen(known, "c").key, "c");
+  assert.equal(chosen(known, "a").key, "b");
+  assert.equal(following(known, "b").key, "c");
+  assert.equal(following(known, "c").key, "b");
+  assert.equal(chosen([], null), null);
 });
