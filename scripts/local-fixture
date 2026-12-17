@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Makes the drive's own clones for Local Changes' Rounds and conflicts (`Sources/App/DriverRounds.swift`,
+# `DriverConflicts.swift`), each with a remote that's only a name: nothing is fetched or pushed.
+#
+#   scripts/local-fixture build/fixtures/local
+#
+# - `round`: `lease`, one commit past `main`.
+# - `merge`: `main` merged into `lease` and stopped: `pool.go` has two conflicts, `notes.md` was changed on `lease` and
+#   deleted on `main`.
+# - `rebase`: `lease`'s two commits being rebased onto `main`, stopped at the first, each conflicting in `pool.go`.
+set -euo pipefail
+
+folder="${1:?a folder}"
+rm -rf "$folder"
+mkdir -p "$folder"
+folder="$(cd "$folder" && pwd)"
+
+# The engine commits in these clones as it continues, so the clone has the name and the switches git needs itself.
+start() {
+    local clone="$folder/$1"
+    mkdir -p "$clone"
+    git -C "$clone" init -q -b main
+    git -C "$clone" config user.name drive
+    git -C "$clone" config user.email drive@example.com
+    git -C "$clone" config commit.gpgsign false
+    git -C "$clone" config core.editor true
+    git -C "$clone" remote add origin https://github.com/nipper/morgo.git
+}
+
+g() { local clone="$1"; shift; git -C "$folder/$clone" "$@"; }
+
+# Twenty lines of Go with line 4 and line 16 given.
+pool() {
+    local clone="$1" four="$2" sixteen="$3"
+    {
+        echo "package pool"
+        echo
+        echo "func Run(size int) error {"
+        echo "	$four"
+        for n in $(seq 5 15); do echo "	// line $n"; done
+        echo "	$sixteen"
+        echo "	return nil"
+        echo "}"
+    } >"$folder/$clone/pool.go"
+}
+
+start round
+pool round "go work(size)" "wait()"
+g round add -A
+g round commit -qm "The pool"
+g round checkout -qb lease
+pool round "go work(size, lease)" "wait()"
+g round commit -qam "Lease each job"
+
+start merge
+pool merge "go work(size)" "wait()"
+printf '# Notes\n\nKept here.\n' >"$folder/merge/notes.md"
+g merge add -A
+g merge commit -qm "The pool"
+g merge checkout -qb lease
+pool merge "go work(size, lease)" "wait(lease)"
+printf '# Notes\n\nKept here, with the lease.\n' >"$folder/merge/notes.md"
+g merge commit -qam "Lease each job"
+g merge checkout -q main
+pool merge "go work(size, ctx)" "wait(ctx)"
+g merge rm -q notes.md
+g merge commit -qam "Give the pool a context, and drop the notes"
+g merge checkout -q lease
+g merge merge main --no-edit >/dev/null 2>&1 || true
+
+start rebase
+pool rebase "go work(size)" "wait()"
+g rebase add -A
+g rebase commit -qm "The pool"
+g rebase checkout -qb lease
+pool rebase "go work(size, lease)" "wait()"
+g rebase commit -qam "Lease each job"
+pool rebase "go work(size, lease)" "wait(lease)"
+g rebase commit -qam "Wait for the lease"
+g rebase checkout -q main
+pool rebase "go work(size, ctx)" "wait(ctx)"
+g rebase commit -qam "Give the pool a context"
+g rebase checkout -q lease
+g rebase rebase main >/dev/null 2>&1 || true
+
+echo "$folder"

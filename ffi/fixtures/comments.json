@@ -1,0 +1,8 @@
+[
+  {"author": "ana", "at": "2026-11-30T10:00:00Z", "body": "Why a bool and not a count of edits?",
+   "kind": {"Inline": {"path": "crates/core/src/notes.rs", "line": 118, "code": "+    pub edited: bool,", "id": 501}}},
+  {"author": "sam", "at": "2026-11-30T11:00:00Z", "body": "Only whether matters for now.",
+   "kind": {"Inline": {"path": "crates/core/src/notes.rs", "line": 118, "code": "+    pub edited: bool,", "id": 502, "reply_to": 501}}},
+  {"author": "ci-bot", "at": "2026-11-30T12:00:00Z", "body": "Kept no comment of its own.",
+   "kind": "Reply", "bot": true}
+]

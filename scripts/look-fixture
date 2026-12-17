@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Makes a clone of the drive's own for how the diff looks (`Sources/App/DriverLook.swift`): three commits of a small Go
+# pool, its remote naming the repository given, so it's found as that pull request's clone, and the pull request's
+# patch from the first commit to the last. Nothing is fetched or pushed; the remote is only a name.
+#
+#   scripts/look-fixture build/fixtures/look owner/repo
+#
+# Then: `look-clones build/fixtures/look; look-head build/fixtures/look/clone HEAD;
+# look-seen build/fixtures/look/clone HEAD~1; pull-patch build/fixtures/look/pull.patch; show changes`.
+set -euo pipefail
+
+folder="${1:?a folder}"
+repo="${2:?owner/repo}"
+rm -rf "$folder"
+mkdir -p "$folder/clone/pool"
+folder="$(cd "$folder" && pwd)"
+clone="$folder/clone"
+
+git() { command git -C "$clone" -c user.name=drive -c user.email=drive@example.com -c commit.gpgsign=false "$@"; }
+
+# 60 lines of Go, line 8 and line 50 being the ones the later commits change.
+pool() {
+    local eight="$1" fifty="$2"
+    {
+        echo "package pool"
+        echo
+        echo "// Run starts the pool's workers."
+        echo "func Run(size int) error {"
+        echo "	for i := 0; i < size; i++ {"
+        echo "		go work(i)"
+        echo "	}"
+        echo "	$eight"
+        echo "}"
+        for n in $(seq 10 49); do echo "// line $n of the pool"; done
+        echo "	$fifty"
+        for n in $(seq 51 60); do echo "// line $n of the pool"; done
+    } >"$clone/pool/pool.go"
+}
+
+git init -q
+git remote add origin "https://github.com/$repo.git"
+pool "return nil" "const size = 4"
+printf '# Pool\n\nRuns workers.\n\nSee pool.go.\n' >"$clone/README.md"
+git add -A && git commit -qm "A pool"
+base="$(git rev-parse HEAD)"
+
+pool "return start(size)" "const size = 4"
+printf '# Pool\n\nRuns workers, as many as asked.\n\nSee pool.go.\n' >"$clone/README.md"
+git add -A && git commit -qm "Start the pool"
+
+pool "return start(size)" "const size = 8"
+printf 'package pool\n\n// Size is how many workers run.\nvar Size = 8\n' >"$clone/pool/size.go"
+git add -A && git commit -qm "More workers"
+
+git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$base" HEAD >"$folder/pull.patch"
+echo "$folder"

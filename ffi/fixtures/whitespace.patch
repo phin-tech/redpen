@@ -1,0 +1,25 @@
+diff --git a/pool/pool.go b/pool/pool.go
+--- a/pool/pool.go
++++ b/pool/pool.go
+@@ -1,9 +1,10 @@
+ package pool
+ 
+ // Run starts the pool's workers.
+ func Run(size int) error {
+-  for i := 0; i < size; i++ {
+-  	go work(i)
+-  }
++	for i := 0; i < size; i++ {
++		go work(i, "fast")
++	}
++	log.Println("started", size)
+ 	return nil
+ }
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -1,3 +1,3 @@
+ # Pool
+ 
+-Runs  workers. 
++Runs  workers.

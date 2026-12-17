@@ -1,0 +1,90 @@
+name: RedPenMac
+options:
+  bundleIdPrefix: tech.phin
+  # English is the String Catalog's source language and its keys (`Sources/App/Localizable.xcstrings`).
+  developmentLanguage: en
+  deploymentTarget:
+    macOS: "15.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.2.4"
+    CURRENT_PROJECT_VERSION: "6"
+packages:
+  # Dottie's drawing engine, from the checkout beside this one: it lays out and draws tour diagrams.
+  DottieKit:
+    path: ../dottie
+  # Shared native macOS Agent chat UI, also used by Dottie.
+  TypecaseAgentKit:
+    path: ../typecase/swift/TypecaseAgentKit
+  # GitHub-flavoured Markdown, at the version Dottie uses.
+  Markdown:
+    url: https://github.com/swiftlang/swift-markdown.git
+    exactVersion: 0.9.0
+  # In-place updates via https://apps.phin.tech/redpen/appcast.xml.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.0
+targets:
+  RedPenMac:
+    type: application
+    platform: macOS
+    scheme: {}
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
+    dependencies:
+      - package: DottieKit
+        product: DottieKit
+      - package: TypecaseAgentKit
+        product: TypecaseAgentKit
+      - package: Markdown
+      - package: Sparkle
+    sources:
+      - Sources/App
+      - path: Generated/redpen_ffi.swift
+      - path: Resources/AppIcon.icns
+        buildPhase: resources
+    postBuildScripts:
+      - name: Embed redpen CLI and MCP helper
+        basedOnDependencyAnalysis: false
+        script: |
+          SRC="${SRCROOT}/ffi/target/release/redpen"
+          DST="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers/redpen"
+          if [ -f "$SRC" ]; then
+            mkdir -p "$(dirname "$DST")"
+            cp "$SRC" "$DST"
+            chmod 755 "$DST"
+            SIGN_ID="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+            if [ "$SIGN_ID" != "-" ]; then
+              /usr/bin/codesign --force --sign "$SIGN_ID" -o runtime --timestamp "$DST"
+            elif [ "${ENABLE_HARDENED_RUNTIME:-NO}" = "YES" ]; then
+              /usr/bin/codesign --force --sign - -o runtime --timestamp=none "$DST"
+            fi
+          fi
+    # The Info Xcode makes, with this app's link scheme (`redpen:`), icon, and Sparkle feed.
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleIconFile: AppIcon
+        LSApplicationCategoryType: public.app-category.developer-tools
+        SUEnableAutomaticChecks: true
+        SUFeedURL: https://apps.phin.tech/redpen/appcast.xml
+        SUPublicEDKey: 2mirghhdXOaz0RtSlgkR5MOzQxF+QkubzK9tgq8eO8U=
+        CFBundleURLTypes:
+          - CFBundleURLName: tech.phin.redpen
+            CFBundleURLSchemes: [redpen, redpen-native]
+    settings:
+      base:
+        PRODUCT_NAME: Red Pen
+        PRODUCT_BUNDLE_IDENTIFIER: tech.phin.redpen
+        SWIFT_VERSION: "6.0"
+        ENABLE_HARDENED_RUNTIME: YES
+        GENERATE_INFOPLIST_FILE: YES
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        ARCHS: arm64
+        OTHER_SWIFT_FLAGS: "-Xcc -fmodule-map-file=$(SRCROOT)/Generated/redpen_ffiFFI.modulemap"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Generated"
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/ffi/target/release"
+        # The archive by name, so the linker never prefers a dylib beside it.
+        OTHER_LDFLAGS: "$(SRCROOT)/ffi/target/release/libredpen_ffi.a -liconv"

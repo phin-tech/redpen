@@ -1,0 +1,43 @@
+{
+ "account": 0,
+ "viewer": "me",
+ "repo": "phin-tech/redpen",
+ "number": 21,
+ "title": "Read notes from the new table, in batches",
+ "body": "On #20.",
+ "branch": "stack/notes-read",
+ "base": "stack/notes-table",
+ "url": "https://github.com/phin-tech/redpen/pull/21",
+ "author": "ana",
+ "draft": false,
+ "opened": "2026-12-01T09:00:00Z",
+ "activity": "2026-12-02T10:00:00Z",
+ "head": "0000000000000000000000000000000000000015",
+ "last_commit_at": "2026-12-01T09:00:00Z",
+ "last_reply": null,
+ "requested": [
+  {
+   "User": "me"
+  }
+ ],
+ "reviews": [],
+ "checks": "Passing",
+ "conflicts": false,
+ "followed": false,
+ "picked": false,
+ "labels": [],
+ "topics": [],
+ "comments": 0,
+ "bot": false,
+ "github_stack": {
+  "number": 4,
+  "url": "https://github.com/phin-tech/redpen/stack/4",
+  "numbers": [
+   20,
+   21,
+   22
+  ],
+  "merged": []
+ },
+ "merge": "unknown"
+}

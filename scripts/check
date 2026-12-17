@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Checks the app: the engine's lints and tests, one build, then every slice's drive (`scripts/drives/<name>.sh`) hidden,
+# one at a time, in light and dark. Each drive's output goes to `build/drives/<name>-<appearance>.log`, its shots to
+# `build/shots/`. Fails if anything did, and names what.
+#
+#   scripts/check                   everything
+#   scripts/check light review diff two drives, light only, after the lints, tests and build
+#   REDPEN_NO_BUILD=1 scripts/check  the drives alone, on the last build
+#
+# `.data/` is made by `scripts/run --fresh` first; the drives run on copies of it.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+w="$PWD"
+
+appearances=(light dark)
+if [[ "${1:-}" == light || "${1:-}" == dark ]]; then appearances=("$1"); shift; fi
+if (( $# )); then
+    names=("$@")
+else
+    names=()
+    for file in scripts/drives/*.sh; do names+=("$(basename "$file" .sh)"); done
+fi
+
+if [[ -z "${REDPEN_NO_BUILD:-}" ]]; then
+    (cd ffi && cargo clippy --all-targets -q -- -D warnings && cargo test -q)
+    scripts/build >/dev/null
+fi
+export REDPEN_NO_BUILD=1
+
+# The clones some drives read; `rounds` and `conflicts` make their own as their steps are printed.
+scripts/look-fixture build/fixtures/look nipper/morgo >/dev/null
+scripts/notes-fixture build/fixtures/notes nipper/morgo >/dev/null
+
+mkdir -p build/drives
+failed=()
+for appearance in "${appearances[@]}"; do
+    for name in "${names[@]}"; do
+        log="build/drives/$name-$appearance.log"
+        steps="$(bash "scripts/drives/$name.sh" "$appearance" "$w")"
+        # The app reads REDPEN_EXAMPLES being set at all, so only the examples drive has it.
+        run=(scripts/drive)
+        [[ "$name" == examples ]] && run=(env REDPEN_EXAMPLES=1 scripts/drive)
+        if "${run[@]}" "$appearance" "$steps" >"$log" 2>&1; then
+            echo "ok      $name $appearance"
+        else
+            echo "FAILED  $name $appearance: $(grep -m1 FAILED "$log" || tail -1 "$log")"
+            failed+=("$name-$appearance")
+        fi
+    done
+done
+
+if (( ${#failed[@]} )); then
+    echo "Failed: ${failed[*]} (build/drives/<name>-<appearance>.log)" >&2
+    exit 1
+fi

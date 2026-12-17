@@ -2,3 +2,8 @@ target/
 .DS_Store
 build/
 .cloudflare/
+.data/
+Generated/
+*.xcodeproj/
+# Captures. The artwork and screenshots kept are added by hand.
+/*.png

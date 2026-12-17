@@ -1,0 +1,35 @@
+{
+  "title": "Recording a hidden window",
+  "summary": "Adds `just record`, which saves a frame after each step of a scripted run, so a clip can be made of a window nobody sees.",
+  "changes": ["Captures were one frame; now a folder of frames and an events.json"],
+  "watch_out": ["The recorder writes into a folder the caller names: nothing cleans it up."],
+  "diagram": {
+    "caption": "Steps drive the window; the recorder saves what each did.",
+    "nodes": [
+      {"id": "just", "label": "just record", "kind": "added", "stop": 3},
+      {"id": "steps", "label": "REDPEN_KEYS steps", "kind": "context"},
+      {"id": "recorder", "label": "Recorder", "detail": "frames + events", "kind": "added", "stop": 1},
+      {"id": "note", "label": "Note.edited", "kind": "changed", "stop": 2}
+    ],
+    "edges": [
+      {"from": "just", "to": "steps", "label": "runs"},
+      {"from": "steps", "to": "recorder", "label": "each step"},
+      {"from": "recorder", "to": "note", "dashed": true}
+    ]
+  },
+  "stops": [
+    {"chapter": "Recording", "path": "crates/app/src/screenshot.rs",
+     "lines": {"side": "new", "start": 11, "end": 15},
+     "code": "struct Recorder {\n    dir: PathBuf,\n    frames: usize,\n    events: Vec<String>,\n}",
+     "title": "The recorder", "body": "Keeps where frames go and what was done on which frame.",
+     "watch_out": "`new` panics if the folder can't be made."},
+    {"chapter": "Notes", "path": "crates/core/src/notes.rs",
+     "lines": {"side": "new", "start": 118, "end": 118},
+     "code": "    pub edited: bool,",
+     "title": "Edited notes", "body": "A note says whether its words were changed after it was written."},
+    {"chapter": "Recording", "path": "justfile",
+     "lines": {"side": "new", "start": 41, "end": 43},
+     "code": "record name=\"clip\" appearance=\"dark\":\n    @mkdir -p \"${CARGO_TARGET_DIR:-target}/recordings\"\n    rm -rf \"${CARGO_TARGET_DIR:-target}/recordings/{{name}}\"",
+     "title": "just record", "body": "Runs the capture build with `REDPEN_RECORD` set."}
+  ]
+}

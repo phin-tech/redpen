@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Drives the app hidden, on a throwaway copy of `.data/`, through the steps given (Sources/App/Driver.swift lists
+# them), and fails if a check does. The window never comes forward or takes focus.
+#
+#   scripts/drive light "select first; wait 1; shot build/shots/pull-light.png"
+#   scripts/drive dark  "local /path/to/clone; note Why?; expect-rows 11"
+#
+# `.data/` is made by `scripts/run` first. `REDPEN_NO_BUILD=1` runs the last build as it is.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+appearance="${1:?light or dark}"
+steps="${2:?steps}"
+[[ -f .data/data.sqlite ]] || { echo "No .data/ yet: run scripts/run --fresh once." >&2; exit 1; }
+
+if [[ -n "${REDPEN_NO_BUILD:-}" ]]; then
+    binary="$PWD/build/Build/Products/Release/Red Pen.app/Contents/MacOS/Red Pen"
+else
+    binary="$(scripts/build)"
+fi
+copy="$(mktemp -d)"
+trap 'rm -rf "$copy"' EXIT
+sqlite3 .data/data.sqlite ".backup '$copy/data.sqlite'"
+cp .data/settings.toml "$copy/" 2>/dev/null || true
+mkdir -p build/shots
+# A run that was killed leaves macOS saved window state to put back, which holds a hidden launch up for good: the steps
+# never start. Ignore it.
+fresh=(-ApplePersistenceIgnoreState YES)
+export REDPEN_DATA="$copy" REDPEN_APPEARANCE="$appearance" REDPEN_STEPS="$steps"
+if [[ "${REDPEN_FOREGROUND:-}" == 1 ]]; then
+    # An app can't put itself in front any more; LaunchServices can, as a click in the Dock would.
+    "$binary" "${fresh[@]}" &
+    app=$!
+    sleep 2
+    open -a "${binary%/Contents/MacOS/*}"
+    wait "$app"
+else
+    "$binary" "${fresh[@]}"
+fi

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds the Rust engine, its Swift bindings and the app. Prints the app's executable on its last line, and only when
+# the build worked: the old app is removed first, so a failed build can't leave it behind to be run by mistake.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+configuration="${CONFIGURATION:-Release}"
+app="$PWD/build/Build/Products/$configuration/Red Pen.app"
+log="$PWD/build/xcodebuild.log"
+mkdir -p build
+rm -rf "$app"
+
+(
+    cd ffi
+    export MACOSX_DEPLOYMENT_TARGET=15.0
+    cargo build --release --quiet
+    cargo run --release --quiet --bin redpen-bindgen -- generate \
+        --library target/release/libredpen_ffi.a --language swift --out-dir ../Generated
+) >&2
+xcodegen generate --quiet >&2
+if ! xcodebuild -project RedPenMac.xcodeproj -scheme RedPenMac -configuration "$configuration" \
+    -derivedDataPath build ENABLE_HARDENED_RUNTIME=NO -quiet build >"$log" 2>&1; then
+    # xcodebuild's own noise (simulators, plug-ins) isn't the app's; its errors are the lines naming a source file.
+    grep -E '^/.*: error:' "$log" | sort -u >&2 || tail -30 "$log" >&2
+    echo "The build failed; all of it is in $log." >&2
+    exit 1
+fi
+echo "$app/Contents/MacOS/Red Pen"

@@ -1,0 +1,53 @@
+[package]
+name = "redpen-ffi"
+description = "What the SwiftUI app asks of Red Pen's core, over UniFFI."
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+# A workspace of its own, apart from the engine's in `crates/`, with its build in `ffi/target`.
+[workspace]
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "redpen-bindgen"
+path = "src/bin/bindgen.rs"
+
+[[bin]]
+name = "redpen"
+path = "src/bin/redpen.rs"
+
+[dependencies]
+redpen-core = { path = "../crates/core" }
+redpen-forges = { path = "../crates/forges" }
+# Validate a Comment and Review It with Specialists run as `redpen review` runs them.
+redpen-mcp = { path = "../crates/mcp" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+typecase-dates = { git = "https://github.com/phin-tech/typecase.git", tag = "v0.30.3" }
+typecase-query = { git = "https://github.com/phin-tech/typecase.git", tag = "v0.30.3" }
+typecase-agent = { git = "https://github.com/phin-tech/typecase.git", tag = "v0.30.3" }
+thiserror = "2"
+# Asking a Forge whether a picked pull request is closed or merged, which the forges crate keeps to itself.
+ureq = { version = "3", features = ["json"] }
+serde_json = "1"
+toml = "1"
+jiff = "0.2"
+uniffi = { version = "0.33", features = ["cli"] }
+tree-sitter-highlight = "0.26"
+tree-sitter-rust = "0.24"
+# The grammars of the languages Red Pen's repositories hold, all MIT, at the versions Red Pen's core uses.
+tree-sitter-bash = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-md = "0.5"
+tree-sitter-python = "0.23"
+tree-sitter-swift = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-language = "0.1"

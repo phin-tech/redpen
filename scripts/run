@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Runs the native app on a copy of Red Pen's data, never the data itself: notes, holds and conversations made here stay
+# in the copy, `.data/`, laid out as `~/.config/redpen` is. `scripts/run --fresh` takes the copy again.
+#
+# The agent's tools are the `redpen` command the build makes (`redpen mcp`), pointed at the copy.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+data="$PWD/.data"
+live="$HOME/.config/redpen"
+if [[ "${1:-}" == "--fresh" || ! -f "$data/data.sqlite" ]]; then
+    rm -rf "$data"
+    mkdir -p "$data"
+    # SQLite's own backup, which takes what's still in the write-ahead log too, and never writes to the original.
+    sqlite3 "file:$live/data.sqlite?mode=ro" ".backup '$data/data.sqlite'"
+    cp "$live/settings.toml" "$data/settings.toml" 2>/dev/null || true
+fi
+binary="$(scripts/build)"
+REDPEN_DATA="$data" REDPEN_BINARY="$PWD/ffi/target/release/redpen" exec "$binary"

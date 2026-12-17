@@ -1,0 +1,3 @@
+# The made-up pull requests and a guide over them; scripts/check runs it with REDPEN_EXAMPLES=1. $1 is light or dark, $2 the repo.
+a=$1; w=$2
+echo "expect-ui-offscreen; expect-ui-examples yes; place everything; expect-rows 11; select first; wait 1; shot build/shots/m-examples-$a.png; ui-guide review; expect-ui-guide review 1; expect-ui-target lists; expect-ui-target pull; ui-guide-next; expect-ui-guide review 2; ui-guide-next; wait 1; expect-ui-guide review 3; expect-files 3; shot build/shots/m-guide-$a.png; ui-guide-end; expect-ui-guide none; ui-text 1.5; wait 1; shot build/shots/m-examples-notes-big-$a.png; ui-text 1; ui-guide overview; ui-guide-next; expect-ui-guide overview 2; ui-guide-end; refresh; wait 1; expect-rows 11; expect-ui-offscreen"

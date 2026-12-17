@@ -1,0 +1,7 @@
+// Without a local override, builds are signed ad-hoc (`-`) for local dev.
+// `app-release` overrides signing during `just notarize` with Developer ID.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+#include? "Signing.local.xcconfig"

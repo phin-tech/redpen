@@ -1,0 +1,639 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Abort…" : {
+      "extractionState" : "manual"
+    },
+    "About All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "About the Selected Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Account 1" : {
+      "extractionState" : "manual"
+    },
+    "Account 2" : {
+      "extractionState" : "manual"
+    },
+    "Account 3" : {
+      "extractionState" : "manual"
+    },
+    "Account 4" : {
+      "extractionState" : "manual"
+    },
+    "Account 5" : {
+      "extractionState" : "manual"
+    },
+    "Account 6" : {
+      "extractionState" : "manual"
+    },
+    "Account 7" : {
+      "extractionState" : "manual"
+    },
+    "Account 8" : {
+      "extractionState" : "manual"
+    },
+    "Account 9" : {
+      "extractionState" : "manual"
+    },
+    "Actual Size" : {
+      "extractionState" : "manual"
+    },
+    "Add a Command…" : {
+      "extractionState" : "manual"
+    },
+    "Add Account…" : {
+      "extractionState" : "manual"
+    },
+    "Add Labels…" : {
+      "extractionState" : "manual"
+    },
+    "Add Note" : {
+      "extractionState" : "manual"
+    },
+    "Add to Review" : {
+      "extractionState" : "manual"
+    },
+    "Apply the Agent’s Resolution" : {
+      "extractionState" : "manual"
+    },
+    "Approve…" : {
+      "extractionState" : "manual"
+    },
+    "Ask" : {
+      "extractionState" : "manual"
+    },
+    "Ask the Agent…" : {
+      "extractionState" : "manual"
+    },
+    "Bigger Text" : {
+      "extractionState" : "manual"
+    },
+    "Blocked" : {
+      "extractionState" : "manual"
+    },
+    "Changes" : {
+      "extractionState" : "manual"
+    },
+    "Check Again" : {
+      "extractionState" : "manual"
+    },
+    "Check for Updates…" : {
+      "extractionState" : "manual"
+    },
+    "Clear the Choice" : {
+      "extractionState" : "manual"
+    },
+    "Close Tab" : {
+      "extractionState" : "manual"
+    },
+    "Close…" : {
+      "extractionState" : "manual"
+    },
+    "Command 1" : {
+      "extractionState" : "manual"
+    },
+    "Command 2" : {
+      "extractionState" : "manual"
+    },
+    "Command 3" : {
+      "extractionState" : "manual"
+    },
+    "Command 4" : {
+      "extractionState" : "manual"
+    },
+    "Command 5" : {
+      "extractionState" : "manual"
+    },
+    "Command 6" : {
+      "extractionState" : "manual"
+    },
+    "Command 7" : {
+      "extractionState" : "manual"
+    },
+    "Command 8" : {
+      "extractionState" : "manual"
+    },
+    "Command 9" : {
+      "extractionState" : "manual"
+    },
+    "Command Palette…" : {
+      "extractionState" : "manual"
+    },
+    "Comment…" : {
+      "extractionState" : "manual"
+    },
+    "Conflicts" : {
+      "extractionState" : "manual"
+    },
+    "Consider" : {
+      "extractionState" : "manual"
+    },
+    "Continue" : {
+      "extractionState" : "manual"
+    },
+    "Convert to Draft" : {
+      "extractionState" : "manual"
+    },
+    "Copy a Prompt for the Agent" : {
+      "extractionState" : "manual"
+    },
+    "Copy Branch Name" : {
+      "extractionState" : "manual"
+    },
+    "Copy gh stack link for the Stack" : {
+      "extractionState" : "manual"
+    },
+    "Copy gh stack merge up to Here" : {
+      "extractionState" : "manual"
+    },
+    "Copy Link" : {
+      "extractionState" : "manual"
+    },
+    "Copy Path" : {
+      "extractionState" : "manual"
+    },
+    "Create Trigger from Search…" : {
+      "extractionState" : "manual"
+    },
+    "Delete Note" : {
+      "extractionState" : "manual"
+    },
+    "Delete Saved Search" : {
+      "extractionState" : "manual"
+    },
+    "Delete the File" : {
+      "extractionState" : "manual"
+    },
+    "Dismiss the Agent’s Resolution" : {
+      "extractionState" : "manual"
+    },
+    "Dismiss Until Something Happens" : {
+      "extractionState" : "manual"
+    },
+    "Down the Stack" : {
+      "extractionState" : "manual"
+    },
+    "Edit" : {
+      "extractionState" : "manual"
+    },
+    "Edit Note…" : {
+      "extractionState" : "manual"
+    },
+    "Edit the Lines…" : {
+      "extractionState" : "manual"
+    },
+    "Everything" : {
+      "extractionState" : "manual"
+    },
+    "Exclude the Repository" : {
+      "extractionState" : "manual"
+    },
+    "File" : {
+      "extractionState" : "manual"
+    },
+    "Find Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "First Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Follow the Repository" : {
+      "extractionState" : "manual"
+    },
+    "Following" : {
+      "extractionState" : "manual"
+    },
+    "For 3 Hours" : {
+      "extractionState" : "manual"
+    },
+    "For a Day" : {
+      "extractionState" : "manual"
+    },
+    "For a Month" : {
+      "extractionState" : "manual"
+    },
+    "For a Week" : {
+      "extractionState" : "manual"
+    },
+    "For Good" : {
+      "extractionState" : "manual"
+    },
+    "Go" : {
+      "extractionState" : "manual"
+    },
+    "Group by Repository" : {
+      "extractionState" : "manual"
+    },
+    "Help" : {
+      "extractionState" : "manual"
+    },
+    "Hide Whitespace" : {
+      "extractionState" : "manual"
+    },
+    "House Note" : {
+      "extractionState" : "manual"
+    },
+    "House Notes" : {
+      "extractionState" : "manual"
+    },
+    "How To" : {
+      "extractionState" : "manual"
+    },
+    "How to Review a Branch" : {
+      "extractionState" : "manual"
+    },
+    "How to Review a Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "How to Triage the Queue" : {
+      "extractionState" : "manual"
+    },
+    "How to Work with the Agent" : {
+      "extractionState" : "manual"
+    },
+    "Ink" : {
+      "extractionState" : "manual"
+    },
+    "Install the Agent Skill" : {
+      "extractionState" : "manual"
+    },
+    "Install the redpen Command" : {
+      "extractionState" : "manual"
+    },
+    "Keep Both" : {
+      "extractionState" : "manual"
+    },
+    "Keep Current" : {
+      "extractionState" : "manual"
+    },
+    "Keep in a Tab" : {
+      "extractionState" : "manual"
+    },
+    "Keep Incoming" : {
+      "extractionState" : "manual"
+    },
+    "Keep the File" : {
+      "extractionState" : "manual"
+    },
+    "Last Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Leader Keys" : {
+      "extractionState" : "manual"
+    },
+    "Mark" : {
+      "extractionState" : "manual"
+    },
+    "Mark File Viewed" : {
+      "extractionState" : "manual"
+    },
+    "Mark Ready for Review" : {
+      "extractionState" : "manual"
+    },
+    "Mark…" : {
+      "extractionState" : "manual"
+    },
+    "Merge…" : {
+      "extractionState" : "manual"
+    },
+    "Needs Testing" : {
+      "extractionState" : "manual"
+    },
+    "Next Change" : {
+      "extractionState" : "manual"
+    },
+    "Next Conflict" : {
+      "extractionState" : "manual"
+    },
+    "Next File" : {
+      "extractionState" : "manual"
+    },
+    "Next Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Note" : {
+      "extractionState" : "manual"
+    },
+    "Notes" : {
+      "extractionState" : "manual"
+    },
+    "On the Diff" : {
+      "extractionState" : "manual"
+    },
+    "On the Forge" : {
+      "extractionState" : "manual"
+    },
+    "Open in Browser" : {
+      "extractionState" : "manual"
+    },
+    "Open in Red Pen" : {
+      "extractionState" : "manual"
+    },
+    "Open Local Changes…" : {
+      "extractionState" : "manual"
+    },
+    "Open Plan…" : {
+      "extractionState" : "manual"
+    },
+    "Open the Stack on GitHub" : {
+      "extractionState" : "manual"
+    },
+    "Open With" : {
+      "extractionState" : "manual"
+    },
+    "Picked" : {
+      "extractionState" : "manual"
+    },
+    "Previous Change" : {
+      "extractionState" : "manual"
+    },
+    "Previous Conflict" : {
+      "extractionState" : "manual"
+    },
+    "Previous File" : {
+      "extractionState" : "manual"
+    },
+    "Previous Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 1 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 1 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 2 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 2 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 3 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 3 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 4 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 4 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 5 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 5 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 6 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 6 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 7 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 7 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 8 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 8 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 9 about All Pull Requests" : {
+      "extractionState" : "manual"
+    },
+    "Prompt 9 about the Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Propose as a House Note File" : {
+      "extractionState" : "manual"
+    },
+    "Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Read Check’s Log" : {
+      "extractionState" : "manual"
+    },
+    "Read the Lists Again" : {
+      "extractionState" : "manual"
+    },
+    "Read the Local Changes Again" : {
+      "extractionState" : "manual"
+    },
+    "Rebase and Merge…" : {
+      "extractionState" : "manual"
+    },
+    "Red Pen" : {
+      "extractionState" : "manual"
+    },
+    "Refresh" : {
+      "extractionState" : "manual"
+    },
+    "Refresh Account" : {
+      "extractionState" : "manual"
+    },
+    "Refresh This Pull Request" : {
+      "extractionState" : "manual"
+    },
+    "Remove Labels…" : {
+      "extractionState" : "manual"
+    },
+    "Reopen" : {
+      "extractionState" : "manual"
+    },
+    "Reply…" : {
+      "extractionState" : "manual"
+    },
+    "Request Changes…" : {
+      "extractionState" : "manual"
+    },
+    "Request Reviewers…" : {
+      "extractionState" : "manual"
+    },
+    "Resolve Note" : {
+      "extractionState" : "manual"
+    },
+    "Review a Pull Request…" : {
+      "extractionState" : "manual"
+    },
+    "Review It with Specialists" : {
+      "extractionState" : "manual"
+    },
+    "Review Queue" : {
+      "extractionState" : "manual"
+    },
+    "Review…" : {
+      "extractionState" : "manual"
+    },
+    "Reviewed" : {
+      "extractionState" : "manual"
+    },
+    "Save and Stage the File" : {
+      "extractionState" : "manual"
+    },
+    "Save Search…" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 1" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 2" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 3" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 4" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 5" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 6" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 7" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 8" : {
+      "extractionState" : "manual"
+    },
+    "Saved Search 9" : {
+      "extractionState" : "manual"
+    },
+    "Settings" : {
+      "extractionState" : "manual"
+    },
+    "Show All" : {
+      "extractionState" : "manual"
+    },
+    "Show Changes" : {
+      "extractionState" : "manual"
+    },
+    "Show Checks" : {
+      "extractionState" : "manual"
+    },
+    "Show Description" : {
+      "extractionState" : "manual"
+    },
+    "Show Every Repository" : {
+      "extractionState" : "manual"
+    },
+    "Show Next Tab" : {
+      "extractionState" : "manual"
+    },
+    "Show Only This Repository" : {
+      "extractionState" : "manual"
+    },
+    "Show Only What’s New" : {
+      "extractionState" : "manual"
+    },
+    "Show or Hide the Agent" : {
+      "extractionState" : "manual"
+    },
+    "Show or Hide the Tour" : {
+      "extractionState" : "manual"
+    },
+    "Show Previous Tab" : {
+      "extractionState" : "manual"
+    },
+    "Show Whole Files" : {
+      "extractionState" : "manual"
+    },
+    "Side by Side" : {
+      "extractionState" : "manual"
+    },
+    "Skip This Commit" : {
+      "extractionState" : "manual"
+    },
+    "Smaller Text" : {
+      "extractionState" : "manual"
+    },
+    "Snooze" : {
+      "extractionState" : "manual"
+    },
+    "Squash and Merge When Ready…" : {
+      "extractionState" : "manual"
+    },
+    "Squash and Merge…" : {
+      "extractionState" : "manual"
+    },
+    "Stack" : {
+      "extractionState" : "manual"
+    },
+    "Stop Answering" : {
+      "extractionState" : "manual"
+    },
+    "Stop Reviewing" : {
+      "extractionState" : "manual"
+    },
+    "Stop the Specialists" : {
+      "extractionState" : "manual"
+    },
+    "Suggest a Change…" : {
+      "extractionState" : "manual"
+    },
+    "Switch between This Pull Request and All" : {
+      "extractionState" : "manual"
+    },
+    "Take a Tour" : {
+      "extractionState" : "manual"
+    },
+    "Take the Marks Off" : {
+      "extractionState" : "manual"
+    },
+    "Team Requests" : {
+      "extractionState" : "manual"
+    },
+    "The Forge’s Comments" : {
+      "extractionState" : "manual"
+    },
+    "The Tour" : {
+      "extractionState" : "manual"
+    },
+    "Until Monday" : {
+      "extractionState" : "manual"
+    },
+    "Until Tomorrow" : {
+      "extractionState" : "manual"
+    },
+    "Until…" : {
+      "extractionState" : "manual"
+    },
+    "Up the Stack" : {
+      "extractionState" : "manual"
+    },
+    "Update Branch" : {
+      "extractionState" : "manual"
+    },
+    "Validate the Comment…" : {
+      "extractionState" : "manual"
+    },
+    "View" : {
+      "extractionState" : "manual"
+    },
+    "Waiting for Author" : {
+      "extractionState" : "manual"
+    },
+    "Waiting on Review" : {
+      "extractionState" : "manual"
+    },
+    "Welcome to Red Pen" : {
+      "extractionState" : "manual"
+    },
+    "Wrong" : {
+      "extractionState" : "manual"
+    },
+    "Your Pulls" : {
+      "extractionState" : "manual"
+    }
+  },
+  "version" : "1.0"
+}
