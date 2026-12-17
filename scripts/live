@@ -28,4 +28,4 @@ fi
 folder="${REDPEN_LIVE_DATA:-$(mktemp -d)}"
 mkdir -p build/shots
 REDPEN_LIVE=1 REDPEN_LIVE_ACCOUNT="$account" REDPEN_LIVE_REPO="$repo" REDPEN_LIVE_TOKEN="$token" REDPEN_DATA="$folder" REDPEN_APPEARANCE="$appearance" \
-    REDPEN_STEPS="$steps" "$binary"
+    REDPEN_STEPS="$steps" "$binary" -ApplePersistenceIgnoreState YES

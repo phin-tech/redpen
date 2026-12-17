@@ -23,14 +23,17 @@ trap 'rm -rf "$copy"' EXIT
 sqlite3 .data/data.sqlite ".backup '$copy/data.sqlite'"
 cp .data/settings.toml "$copy/" 2>/dev/null || true
 mkdir -p build/shots
+# A run that was killed leaves macOS saved window state to put back, which holds a hidden launch up for good: the steps
+# never start. Ignore it.
+fresh=(-ApplePersistenceIgnoreState YES)
 export REDPEN_DATA="$copy" REDPEN_APPEARANCE="$appearance" REDPEN_STEPS="$steps"
 if [[ "${REDPEN_FOREGROUND:-}" == 1 ]]; then
     # An app can't put itself in front any more; LaunchServices can, as a click in the Dock would.
-    "$binary" &
+    "$binary" "${fresh[@]}" &
     app=$!
     sleep 2
     open -a "${binary%/Contents/MacOS/*}"
     wait "$app"
 else
-    "$binary"
+    "$binary" "${fresh[@]}"
 fi
