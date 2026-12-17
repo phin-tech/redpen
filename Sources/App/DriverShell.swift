@@ -143,7 +143,12 @@ extension Driver.Probe {
             around.binaryOverride = rest
             await around.loadCli()
         case "shell-install":
-            await around.install(skill: rest == "skill")
+            let target: Around.InstallTarget = switch rest {
+            case "skill": .skill
+            case "herdr": .herdrMod
+            default: .command
+            }
+            await around.install(target)
         case "shell-expect-cli":
             func said(_ installed: Installed?) -> String {
                 switch installed {
@@ -153,7 +158,10 @@ extension Driver.Probe {
                 case nil: "none"
                 }
             }
-            let got = "\(said(around.cli?.command)) \(said(around.cli?.skill))"
+            let parts = rest.split(separator: " ")
+            let got = parts.count >= 3
+                ? "\(said(around.cli?.command)) \(said(around.cli?.skill)) \(said(around.cli?.herdrMod))"
+                : "\(said(around.cli?.command)) \(said(around.cli?.skill))"
             check(got == rest, "command line \(got), expected \(rest)")
         case "shell-expect-log":
             AppLog.shared.flush()

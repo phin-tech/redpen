@@ -23,17 +23,39 @@ pub enum Installed {
     },
 }
 
-/// The command's and the skill's state, and where each goes.
+/// The files of the Herdr mod (`extensions/herdr`), embedded so the app installs them with no checkout.
+const HERDR_MOD_FILES: &[(&str, &str)] = &[
+    ("mod.json", include_str!("../../extensions/herdr/mod.json")),
+    ("main.js", include_str!("../../extensions/herdr/main.js")),
+    (
+        "helper.js",
+        include_str!("../../extensions/herdr/helper.js"),
+    ),
+    ("model.js", include_str!("../../extensions/herdr/model.js")),
+    (
+        "review.js",
+        include_str!("../../extensions/herdr/review.js"),
+    ),
+    (
+        "sidebar.js",
+        include_str!("../../extensions/herdr/sidebar.js"),
+    ),
+];
+
+/// The command's, the skill's and the Herdr mod's state, and where each goes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CliState {
     pub command: Installed,
     pub skill: Installed,
     /// Cross-agent skill copy in `~/.agents/skills/redpen/SKILL.md`.
     pub agents_skill: Installed,
+    /// Herdr app mod in `~/.config/herdr-app/mods/redpen`.
+    pub herdr_mod: Installed,
     /// `~/.local/bin/redpen`, written from the tilde.
     pub command_at: String,
     pub skill_at: String,
     pub agents_skill_at: String,
+    pub herdr_mod_at: String,
     /// Command to register Red Pen's MCP server in Claude Code.
     pub mcp_command: String,
     /// Generic JSON snippet for MCP clients (Cursor, Codex, Antigravity, etc.).
@@ -46,6 +68,10 @@ fn skill_folder(home: &Path) -> PathBuf {
 
 fn agents_skill_folder(home: &Path) -> PathBuf {
     home.join(".agents/skills/redpen")
+}
+
+fn herdr_mod_folder(home: &Path) -> PathBuf {
+    home.join(".config/herdr-app/mods/redpen")
 }
 
 /// The `claude mcp add` command for `binary`.
@@ -125,15 +151,43 @@ pub fn cli_state(binary: String, home: String) -> CliState {
     };
     let skill = check_skill(&skills);
     let agents_skill = check_skill(&agents_skills);
+    let herdr_folder = herdr_mod_folder(&home);
+    let herdr_mod = check_herdr_mod(&herdr_folder);
     CliState {
         command,
         skill,
         agents_skill,
+        herdr_mod,
         command_at: tilde(&folder.join(cli::NAME), &home),
         skill_at: tilde(&skills.join("SKILL.md"), &home),
         agents_skill_at: tilde(&agents_skills.join("SKILL.md"), &home),
+        herdr_mod_at: tilde(&herdr_folder, &home),
         mcp_command: mcp_claude_command(&binary),
         mcp_json: mcp_config_json(&binary),
+    }
+}
+
+fn check_herdr_mod(folder: &Path) -> Installed {
+    let Ok(meta) = std::fs::symlink_metadata(folder) else {
+        return Installed::No;
+    };
+    if meta.file_type().is_symlink() {
+        let what = match std::fs::read_link(folder) {
+            Ok(target) => format!("linked to {}", target.display()),
+            Err(_) => "linked to another folder".into(),
+        };
+        return Installed::Other { what };
+    }
+    let current = HERDR_MOD_FILES.iter().all(|(name, expected)| {
+        std::fs::read_to_string(folder.join(name))
+            .is_ok_and(|installed| installed.trim_end() == expected.trim_end())
+    });
+    if current {
+        Installed::Current
+    } else {
+        Installed::Other {
+            what: "from another version of Red Pen".into(),
+        }
     }
 }
 
@@ -202,6 +256,35 @@ pub fn install_skill(binary: String, home: String) -> Result<String, FfiError> {
         said.push_str("\n\nThe skill runs redpen, so install the command too.");
     }
     Ok(said)
+}
+
+/// Installs the Herdr app mod into `~/.config/herdr-app/mods/redpen` in `home`, replacing any symlink so a git
+/// checkout isn't written through.
+#[uniffi::export]
+pub fn install_herdr_mod(home: String) -> Result<String, FfiError> {
+    let home = PathBuf::from(home);
+    let folder = herdr_mod_folder(&home);
+    if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        std::fs::remove_file(&folder).map_err(|error| {
+            FfiError::Other(format!(
+                "Couldn't replace the link at {}: {error}",
+                folder.display()
+            ))
+        })?;
+    }
+    std::fs::create_dir_all(&folder).map_err(|error| {
+        FfiError::Other(format!("Couldn't create {}: {error}", folder.display()))
+    })?;
+    for (name, content) in HERDR_MOD_FILES {
+        let path = folder.join(name);
+        std::fs::write(&path, content).map_err(|error| {
+            FfiError::Other(format!("Couldn't write {}: {error}", path.display()))
+        })?;
+    }
+    Ok(format!(
+        "Installed the Herdr mod at {}.",
+        tilde(&folder, &home)
+    ))
 }
 
 /// The user's shell, as it says it is to programs it starts.
@@ -314,5 +397,67 @@ mod tests {
             install_command("/nowhere/redpen".into(), home.display().to_string()).unwrap_err();
         assert!(format!("{error}").contains("no redpen command"), "{error}");
         assert!(!home.join(".local/bin/redpen").exists());
+    }
+
+    #[test]
+    fn herdr_mod_installs_all_files_and_reports_current() {
+        let home = scratch("herdr");
+        let redpen = binary(&home, "skill");
+        let state = cli_state(redpen.clone(), home.display().to_string());
+        assert_eq!(state.herdr_mod, Installed::No);
+        assert_eq!(state.herdr_mod_at, "~/.config/herdr-app/mods/redpen");
+
+        let said = install_herdr_mod(home.display().to_string()).unwrap();
+        assert_eq!(
+            said,
+            "Installed the Herdr mod at ~/.config/herdr-app/mods/redpen."
+        );
+        let state = cli_state(redpen.clone(), home.display().to_string());
+        assert_eq!(state.herdr_mod, Installed::Current);
+
+        fs::write(herdr_mod_folder(&home).join("main.js"), "// old").unwrap();
+        let state = cli_state(redpen.clone(), home.display().to_string());
+        assert!(
+            matches!(state.herdr_mod, Installed::Other { .. }),
+            "{state:?}"
+        );
+        install_herdr_mod(home.display().to_string()).unwrap();
+        assert_eq!(
+            cli_state(redpen, home.display().to_string()).herdr_mod,
+            Installed::Current
+        );
+    }
+
+    #[test]
+    fn herdr_mod_replaces_a_symlink_without_writing_through_it() {
+        let home = scratch("herdr-link");
+        let target = scratch("herdr-link-target");
+        fs::write(target.join("main.js"), "// checkout").unwrap();
+        let folder = herdr_mod_folder(&home);
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &folder).unwrap();
+
+        let redpen = binary(&home, "skill");
+        let state = cli_state(redpen.clone(), home.display().to_string());
+        assert!(
+            matches!(state.herdr_mod, Installed::Other { ref what } if what.starts_with("linked to ")),
+            "{state:?}"
+        );
+
+        install_herdr_mod(home.display().to_string()).unwrap();
+        assert!(
+            !fs::symlink_metadata(&folder)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("main.js")).unwrap(),
+            "// checkout"
+        );
+        assert_eq!(
+            cli_state(redpen, home.display().to_string()).herdr_mod,
+            Installed::Current
+        );
     }
 }

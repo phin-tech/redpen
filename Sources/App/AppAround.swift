@@ -429,9 +429,17 @@ final class Around {
         cli = await Task.detached { cliState(binary: binary, home: home) }.value
     }
 
-    /// Installs the command, or the skill, and says how it went.
-    func install(skill: Bool) async {
-        guard let binary else {
+    /// What the user can install from Settings › General or the app menu.
+    enum InstallTarget: Sendable {
+        case command
+        case skill
+        case herdrMod
+    }
+
+    /// Installs the command, the skill, or the Herdr mod, and says how it went.
+    func install(_ target: InstallTarget) async {
+        let binary = self.binary
+        if target != .herdrMod, binary == nil {
             notice = "REDPEN_BINARY isn’t set, so there’s no Red Pen binary to install. Run the app with scripts/run."
             return
         }
@@ -440,7 +448,11 @@ final class Around {
         defer { cliWorking = false }
         do {
             let said = try await Task.detached {
-                skill ? try installSkill(binary: binary, home: home) : try installCommand(binary: binary, home: home)
+                switch target {
+                case .command: try installCommand(binary: binary!, home: home)
+                case .skill: try installSkill(binary: binary!, home: home)
+                case .herdrMod: try installHerdrMod(home: home)
+                }
             }.value
             lastSaid = said
             AppLog.shared.info(said)

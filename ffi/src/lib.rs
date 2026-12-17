@@ -57,7 +57,7 @@ pub use agent_settings::{
     AgentSetup, ChosenModel, FoundApp, McpServerRow, OfferedChoice, OfferedKind, OfferedSetting,
     SpecialistRow, SpecialistsPlan,
 };
-pub use cli::{CliState, Installed, cli_state, install_command, install_skill};
+pub use cli::{CliState, Installed, cli_state, install_command, install_herdr_mod, install_skill};
 pub use conflicts::{
     ConflictFileKind, ConflictFileView, ConflictHunkView, ConflictKind, ConflictProposalView,
     ConflictsStep, ConflictsView, FilePick, FileResolution, HunkChoice, HunkPick, ProposalPick,

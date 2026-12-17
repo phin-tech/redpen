@@ -9,11 +9,15 @@ extension AppCommands {
     static let aroundApp: [AppCommand] = [
         AppCommand(id: "app.install-command", name: "Install the redpen Command", place: MenuPlace(spot: .app, section: 1),
                    keywords: ["cli", "terminal", "path", "link"]) { context in
-            Task { await context.model.around.install(skill: false) }
+            Task { await context.model.around.install(.command) }
         },
         AppCommand(id: "app.install-skill", name: "Install the Agent Skill", place: MenuPlace(spot: .app, section: 1),
                    keywords: ["claude", "skill", "agent", "cli"]) { context in
-            Task { await context.model.around.install(skill: true) }
+            Task { await context.model.around.install(.skill) }
+        },
+        AppCommand(id: "app.install-herdr-mod", name: "Install the Herdr Mod", place: MenuPlace(spot: .app, section: 1),
+                   keywords: ["herdr", "mod", "extension", "sidebar"]) { context in
+            Task { await context.model.around.install(.herdrMod) }
         },
     ]
 }
@@ -83,8 +87,9 @@ struct CommandLineSection: View {
     var body: some View {
         Section {
             if let cli = around.cli {
-                row("redpen command", cli.command, at: cli.commandAt, skill: false)
-                row("Agent skill", combinedSkill(cli), at: "\(cli.skillAt) & \(cli.agentsSkillAt)", skill: true)
+                row("redpen command", cli.command, at: cli.commandAt, target: .command)
+                row("Agent skill", combinedSkill(cli), at: "\(cli.skillAt) & \(cli.agentsSkillAt)", target: .skill)
+                row("Herdr mod", cli.herdrMod, at: cli.herdrModAt, target: .herdrMod)
                 LabeledContent {
                     HStack(spacing: 8) {
                         Button(copiedMcp == "cli" ? "Copied" : "Copy claude mcp add") {
@@ -129,10 +134,10 @@ struct CommandLineSection: View {
         copiedMcp = tag
     }
 
-    private func row(_ title: String, _ installed: Installed, at: String, skill: Bool) -> some View {
+    private func row(_ title: String, _ installed: Installed, at: String, target: Around.InstallTarget) -> some View {
         LabeledContent {
             Button(installed == .current ? "Install Again" : "Install") {
-                Task { await around.install(skill: skill) }
+                Task { await around.install(target) }
             }
             .disabled(around.cliWorking)
         } label: {
