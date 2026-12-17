@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listener, label, url, update, age, SAME_WAIT_MS } from "./model.js";
+import { listener, label, url, update, age, localAgents, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -37,4 +37,25 @@ test("a patch gives each row its numbers, and notes find their row", async () =>
   assert.equal(notesAt([{ path: "x.rs", line: 2, oldSide: true }], "x.rs", a.rows[2]).length, 1);
   assert.equal(notesAt([{ path: "x.rs", line: 2, oldSide: true }], "x.rs", a.rows[3]).length, 0);
   assert.equal(folderOf("local:/a/b#c"), "/a/b");
+});
+
+test("an agent that reports no status is listed, once, and only on this computer", () => {
+  const program = (name, agent) => ({ name, agent });
+  const spaces = [
+    { id: "s1", name: "app", machine: null, tabs: [{ id: "t1" }] },
+    { id: "mini/s1", name: "far", machine: "mini", tabs: [{ id: "mini/t1" }] },
+  ];
+  const agents = [
+    { address: "a1", pane: "p1", space: "s1", space_name: "app", program: program("Codex", true), status: "idle" },
+    { address: "mini/a", pane: "mini/p1", space: "mini/s1", space_name: "far", program: program("Pi", true), status: "done" },
+  ];
+  const panes = [
+    { pane: "p1", terminal: "a1", tab: "t1", program: program("Codex", true) },
+    { pane: "p2", terminal: "a2", tab: "t1", program: program("Claude Code", true) },
+    { pane: "p3", terminal: "a3", tab: "t1", program: program("fish", false) },
+    { pane: "p4", terminal: null, mod: "redpen", tab: "t1" },
+    { pane: "mini/p2", terminal: "mini/b", tab: "mini/t1", program: program("Claude Code", true) },
+  ];
+  assert.deepEqual(localAgents(agents, panes, spaces).map((a) => [a.name, a.status]), [
+    ["app · Codex", "idle"], ["app · Claude Code", null]]);
 });

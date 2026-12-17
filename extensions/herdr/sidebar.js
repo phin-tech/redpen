@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, exec, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, folderOf, task } from "./model.js";
+import { listener, label, url, update, age, folderOf, localAgents, task } from "./model.js";
 import { redpen, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
@@ -126,7 +126,7 @@ export const sidebar = {
     const dot = (color) => div().w(7).h(7).flex_none().rounded(4).bg(color);
     const action = (id, text, command) => row(id).text_color(t.foreground).child(text)
       .on_click(() => this.act(view, command).catch(failed));
-    const local = agents().filter((a) => !spaces().find((s) => s.id === a.space)?.machine);
+    const local = localAgents(agents(), panes(), spaces());
 
     return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
       .child(action("rp-review", "Review changes in a tab", "review"))
@@ -142,13 +142,13 @@ export const sidebar = {
         : quiet("Nothing"))
       .child(heading("AGENTS ON THIS COMPUTER"))
       .child(local.length
-        ? v_flex().gap(2).children(local.map((a) => row(`rp-agent-${a.address}`).text_color(t.foreground)
+        ? v_flex().gap(2).children(local.map((a) => row(`rp-agent-${a.id}`).text_color(t.foreground)
           .on_click(() => {
             const cwd = panes().find((p) => p.pane === a.pane)?.cwd ?? spaces().find((s) => s.id === a.space)?.folder;
             if (cwd) reviewTab(cwd);
           })
           .child(dot(t[a.status] ?? t.unknown))
-          .child(div().flex_1().truncate().child(`${a.space_name} · ${a.program.name}`))
+          .child(div().flex_1().truncate().child(a.name))
           .child(div().text_color(t.dim).child("review"))))
         : quiet("None running"));
   },

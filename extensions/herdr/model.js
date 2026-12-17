@@ -61,6 +61,22 @@ export function folderOf(subject) {
   return at < 0 ? rest : rest.slice(0, at);
 }
 
+// The agents on this computer: those that report a status, then panes running an agent that hasn't reported one, with
+// no status. Herdr's `agents()` leaves the second kind out.
+export function localAgents(agents, panes, spaces) {
+  const home = new Map(spaces.filter((s) => !s.machine).flatMap((s) => s.tabs.map((t) => [t.id, s])));
+  const here = new Set(spaces.filter((s) => !s.machine).map((s) => s.id));
+  const reporting = agents.filter((a) => here.has(a.space)).map((a) => ({
+    id: a.address, pane: a.pane, space: a.space, name: `${a.space_name} · ${a.program.name}`, status: a.status,
+  }));
+  const known = new Set(agents.map((a) => a.pane));
+  const silent = panes.filter((p) => p.terminal && p.program?.agent && !known.has(p.pane) && home.has(p.tab)).map((p) => {
+    const space = home.get(p.tab);
+    return { id: p.pane, pane: p.pane, space: space.id, name: `${space.name} · ${p.program.name}`, status: null };
+  });
+  return [...reporting, ...silent];
+}
+
 // Red Pen's patch as files of rows, each row carrying its line number on either side.
 export function parse(patch) {
   const files = [];
