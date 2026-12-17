@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { listener, label, url, update, age, agentAt, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pulls, queueScript, supported, supportTab, SAME_WAIT_MS } from "./model.js";
+import { listener, label, url, update, age, agentAt, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pullReviewScript, pullReviewTab, pulls, queueScript, reviewingPull, supported, supportTab, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -118,6 +118,16 @@ test("the agent on a pull request is found again, and told where to work", () =>
 test("the queue's review says how it went, and takes the filter as one argument", () => {
   const ran = (redpen) => spawnSync("/bin/sh", ["-c", queueScript(redpen), "redpen", "org:a it's"], { input: "\n" }).stdout.toString();
   assert.match(ran("printf '<%s>'"), /state=working:app=redpen\x1b\\[^]*<review><--queue><org:a it's>[^]*state=done/);
+  assert.match(ran("false"), /state=error/);
+});
+
+test("a single pull request review runs redpen review on that pull and is found again", () => {
+  const spaces = [{ tabs: [{ id: "t1", name: pullReviewTab("a/b#1") }] }];
+  const panes = [{ pane: "p1", tab: "t1" }];
+  assert.equal(reviewingPull("a/b#1", spaces, panes).pane, "p1");
+  assert.equal(reviewingPull("a/b#2", spaces, panes), null);
+  const ran = (redpen) => spawnSync("/bin/sh", ["-c", pullReviewScript(redpen), "redpen", "a/b#1"], { input: "\n" }).stdout.toString();
+  assert.match(ran("printf '<%s>'"), /state=working:app=redpen\x1b\\[^]*<review><a\/b#1>[^]*state=done/);
   assert.match(ran("false"), /state=error/);
 });
 

@@ -131,6 +131,23 @@ printf '\\nThe notes are in Red Pen. Press Return to close this. '
 read -r _`;
 }
 
+// What the tab reviewing one pull request runs: `redpen review <name>`, telling Herdr how it's going.
+export const pullReviewTab = (name) => `Red Pen · Review ${name}`;
+export function pullReviewScript(redpen) {
+  return `say() { printf '\\033]7501;state=%s:app=redpen\\033\\\\' "$1"; }
+say working
+echo "Reviewing $1. Control-C stops it."
+if ${redpen} review "$1"; then say done; else say error; fi
+printf '\\nThe notes are in Red Pen. Press Return to close this. '
+read -r _`;
+}
+
+// The pane already running `redpen review` on `name`, if there is one.
+export function reviewingPull(name, spaces, panes) {
+  const tabs = new Set(spaces.flatMap((s) => s.tabs).filter((t) => t.name === pullReviewTab(name)).map((t) => t.id));
+  return panes.find((p) => tabs.has(p.tab)) ?? null;
+}
+
 export const pullLink = (address) => `redpen:pull/${encodeURIComponent(address)}`;
 
 export function age(since, now) {

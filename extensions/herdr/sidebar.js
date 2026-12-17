@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
 import { agents, exec, hc, home, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, agentAt, folderOf, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, planAsk, pullLink, pulls, queueScript, QUEUE_TAB, supported, supportTab, supportTask, task } from "./model.js";
+import { listener, label, url, update, age, agentAt, folderOf, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, planAsk, pullLink, pullReviewScript, pullReviewTab, pulls, queueScript, QUEUE_TAB, reviewingPull, supported, supportTab, supportTask, task } from "./model.js";
 import { redpen, remotes, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
@@ -161,6 +161,26 @@ export const sidebar = {
       name: QUEUE_TAB, folder: home(), focus: false,
       argv: ["/bin/sh", "-c", queueScript(await shellCommand()), "redpen", ...(view.filter ? [view.filter] : [])],
     });
+  },
+
+  // Red Pen's own review of one pull request in the Review Queue, in a tab behind. One already going is shown instead.
+  async reviewPull(view, pull) {
+    const at = reviewingPull(pull.name, spaces(), panes());
+    if (at) return void run("pane.focus", { pane: at.pane });
+    const now = Date.now();
+    const key = `review:${pull.url}`;
+    if (now - (view.started[key] ?? 0) < STARTING_MS) return;
+    view.started[key] = now;
+    try {
+      run("tab.new", {
+        name: pullReviewTab(pull.name), folder: home(), focus: false,
+        argv: ["/bin/sh", "-c", pullReviewScript(await shellCommand()), "redpen", pull.name],
+      });
+      notify({ title: `Reviewing ${pull.name}`, body: pull.title });
+    } catch (error) {
+      delete view.started[key];
+      throw error;
+    }
   },
 
   queueRun: () => agents().find((a) => a.app === "redpen" && a.status === "working"),
@@ -351,6 +371,11 @@ export const sidebar = {
             .child(v_flex().flex_1().min_w(0).gap(1)
               .child(div().truncate().font_medium().text_color(t.foreground).child(p.title))
               .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))
+            .when(section.title === "Review Queue", (e) => {
+              const running = Boolean(reviewingPull(p.name, spaces(), panes()));
+              return e.child(pillButton(`rp-rev-${p.url}`, running ? "Reviewing…" : "Review",
+                () => this.reviewPull(view, p), running));
+            })
             .when(section.title === "Your Move", (e) => e.child(pillButton(`rp-fix-${p.url}`,
               fixing(p.name, spaces(), panes(), view.known) ? "Agent" : "Fix", () => this.fix(view, p))))))
           .when(section.pulls.length > MOST_PULLS, (e) => e.child(quiet(`${section.pulls.length - MOST_PULLS} more in Red Pen`)))))
