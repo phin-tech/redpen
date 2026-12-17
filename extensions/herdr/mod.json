@@ -1,0 +1,13 @@
+{
+  "place": "right",
+  "size": 270,
+  "title": "Red Pen",
+  "palette": [
+    { "title": "Red Pen: Review Changes in a Tab", "command": "redpen.review", "group": "Red Pen", "words": "diff local notes" },
+    { "title": "Red Pen: Ask Claude to Review", "command": "redpen.ask", "group": "Red Pen", "words": "agent kick off" },
+    { "title": "Red Pen: Open Changes in the App", "command": "redpen.app", "group": "Red Pen", "words": "mac window" },
+    { "title": "Red Pen: Send a Plan for Review…", "command": "redpen.plan", "group": "Red Pen", "words": "markdown spec" },
+    { "title": "Red Pen: Open What an Agent Is Waiting On", "command": "redpen.waiting", "group": "Red Pen", "words": "round feedback blocked" },
+    { "title": "Red Pen: Toggle Sidebar", "command": "layout.toggle", "args": { "id": "redpen-panel" }, "words": "panel show hide" }
+  ]
+}
