@@ -105,14 +105,14 @@ extension Driver.Probe {
             let shown = settingsSheet == nil ? "none" : "shown"
             check(shown == rest, "Settings’ sheet \(shown), expected \(rest)")
         case "trigger-expect-seeded":
-            var stored = NativeState.Stored()
-            let first = NativeState.seeded(stored)
-            check(first.agentProfiles == NativeState.defaultProfiles, "a first launch has the starter profiles")
-            stored.agentProfiles = [NativeState.defaultProfiles[0]]
-            stored = NativeState.seeded(stored)
+            var stored = AppState.Stored()
+            let first = AppState.seeded(stored)
+            check(first.agentProfiles == AppState.defaultProfiles, "a first launch has the starter profiles")
+            stored.agentProfiles = [AppState.defaultProfiles[0]]
+            stored = AppState.seeded(stored)
             check(stored.agentProfiles.count == 1, "someone’s own profiles are left as they are")
             stored.agentProfiles = []
-            check(NativeState.seeded(stored).agentProfiles.isEmpty, "profiles all deleted stay deleted")
+            check(AppState.seeded(stored).agentProfiles.isEmpty, "profiles all deleted stay deleted")
         default:
             return fail("no step \(word)")
         }

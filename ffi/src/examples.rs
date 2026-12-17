@@ -1,5 +1,5 @@
 //! Made-up pull requests to try Red Pen on, kept in a database of their own in memory, so nothing done to them is
-//! kept: Welcome's tour and Help › How To run over them. Ported from the GPUI app's `queue::sample` (its `queue.rs`,
+//! kept: Welcome's tour and Help › How To run over them. Ported from the old app's `queue::sample` (its `queue.rs`,
 //! private to that crate) and its `sample.diff`.
 //!
 //! Their Account is on a host that doesn't exist (`examples.invalid`) with no token, and every call that would ask

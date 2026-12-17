@@ -1,6 +1,6 @@
 //! The engine's side of the log and of crash reports. The app keeps the log (`os.Logger` and a file in its Logs
 //! folder); what the engine has to say from a thread of its own, such as how a Hook went, reaches it through a
-//! [`LogSink`] it hands over at launch. A panic in the engine writes a report beside the log, as the GPUI app's do, and
+//! [`LogSink`] it hands over at launch. A panic in the engine writes a report beside the log, as the old app's do, and
 //! [`unseen_crash_report`] finds the newest one the person hasn't been told about, the app's own crash reports from
 //! macOS included.
 
@@ -141,7 +141,7 @@ mod tests {
         unseen_crash_report(
             logs.display().to_string(),
             diagnostics.display().to_string(),
-            "Red Pen Native".into(),
+            "Red Pen".into(),
         )
     }
 
@@ -149,18 +149,14 @@ mod tests {
     fn a_crash_after_the_first_launch_is_told_once_and_older_ones_never() {
         let logs = scratch("told-logs");
         let diagnostics = scratch("told-diagnostics");
-        fs::write(
-            diagnostics.join("Red Pen Native-2026-01-01-000000.ips"),
-            "old",
-        )
-        .unwrap();
+        fs::write(diagnostics.join("Red Pen-2026-01-01-000000.ips"), "old").unwrap();
         assert_eq!(
             told(&logs, &diagnostics),
             None,
             "the first launch only notes the time"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let report = diagnostics.join("Red Pen Native-2026-12-06-120000.ips");
+        let report = diagnostics.join("Red Pen-2026-12-06-120000.ips");
         fs::write(&report, "crashed").unwrap();
         fs::write(
             diagnostics.join("Another App-2026-12-06-120000.ips"),

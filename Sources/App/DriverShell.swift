@@ -25,7 +25,7 @@ import SwiftUI
 /// - `shell-cli <binary>`: Red Pen's binary to install. `shell-install <command|skill>`: into the copy's home.
 ///   `shell-expect-cli <no|current|other> <no|current|other>`: the command's state and the skill's.
 /// - `shell-expect-log <words>`: a line in the run's log file. `shell-expect-scheme`: the app's Info has
-///   `redpen-native:`.
+///   `redpen:`.
 extension Driver.Probe {
     private var around: Around { model.around }
     private var data: URL { URL(filePath: ProcessInfo.processInfo.environment["REDPEN_DATA"] ?? NSTemporaryDirectory()) }

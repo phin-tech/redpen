@@ -11,28 +11,28 @@ enum Shell {
     static let textSizes: [Double] = [0.85, 1, 1.15, 1.3, 1.5, 1.75, 2]
 
     static func stepTextSize(_ by: Int) {
-        let now = NativeState.shared.stored.textSize
+        let now = AppState.shared.stored.textSize
         let at = textSizes.firstIndex { $0 >= now - 0.001 } ?? 1
-        NativeState.shared.stored.textSize = textSizes[min(max(at + by, 0), textSizes.count - 1)]
+        AppState.shared.stored.textSize = textSizes[min(max(at + by, 0), textSizes.count - 1)]
     }
 
     static let viewCommands: [AppCommand] = [
         AppCommand(id: "view.bigger-text", name: "Bigger Text", place: MenuPlace(spot: .view, section: 2),
                    key: CommandKey("="), keywords: ["text size", "zoom", "larger", "font"],
-                   isEnabled: { _ in NativeState.shared.stored.textSize < textSizes.last! }) { _ in stepTextSize(1) },
+                   isEnabled: { _ in AppState.shared.stored.textSize < textSizes.last! }) { _ in stepTextSize(1) },
         AppCommand(id: "view.smaller-text", name: "Smaller Text", place: MenuPlace(spot: .view, section: 2),
                    key: CommandKey("-"), keywords: ["text size", "zoom", "font"],
-                   isEnabled: { _ in NativeState.shared.stored.textSize > textSizes.first! }) { _ in
+                   isEnabled: { _ in AppState.shared.stored.textSize > textSizes.first! }) { _ in
             stepTextSize(-1)
         },
         AppCommand(id: "view.actual-text", name: "Actual Size", place: MenuPlace(spot: .view, section: 2),
                    key: CommandKey("0"), keywords: ["text size", "reset", "font"],
-                   isEnabled: { _ in NativeState.shared.stored.textSize != 1 }) { _ in
-            NativeState.shared.stored.textSize = 1
+                   isEnabled: { _ in AppState.shared.stored.textSize != 1 }) { _ in
+            AppState.shared.stored.textSize = 1
         },
         AppCommand(id: "app.leader", name: "Leader Keys", place: MenuPlace(spot: .view, section: 2),
                    keywords: ["space", "which key", "single keys", "vim"], windowBound: true,
-                   isEnabled: { _ in NativeState.shared.stored.singleKeys }) { _ in SingleKeys.state.openLeader() },
+                   isEnabled: { _ in AppState.shared.stored.singleKeys }) { _ in SingleKeys.state.openLeader() },
     ]
 
     static let goCommands: [AppCommand] = [
@@ -88,7 +88,7 @@ private struct ShellModifier: ViewModifier {
                 model.selectedPull = keys.first
             }
             .onChange(of: model.selectedPull) { _, new in
-                NativeState.shared.stored.activeTab = Tabs.isKept(new) ? new : nil
+                AppState.shared.stored.activeTab = Tabs.isKept(new) ? new : nil
                 // The menus' dimming follows now, not at the next key: a key brings them up to date only as it's
                 // pressed, which is too late for the item it matches.
                 CommandMenus.refresh()
@@ -104,7 +104,7 @@ private struct ShellModifier: ViewModifier {
                 Shell.openWindow = openWindow
                 SingleKeys.install(model)
                 Guides.shared.wire(model)
-                NativeState.shared.applyAppearance()
+                AppState.shared.applyAppearance()
                 while !model.loaded && model.error == nil { try? await Task.sleep(for: .milliseconds(50)) }
                 Tabs.restore(model)
                 if let guide = Examples.guide { Guides.shared.start(guide) }
@@ -115,19 +115,19 @@ private struct ShellModifier: ViewModifier {
     /// Welcome, once, at a first launch with no Accounts, so someone who has Red Pen set up isn't shown it on
     /// updating. A drive or the made-up pull requests never open it by themselves.
     private func welcomeIfNew() async {
-        guard !NativeState.shared.stored.welcomed, !Driver.isDriving, !Examples.running else { return }
+        guard !AppState.shared.stored.welcomed, !Driver.isDriving, !Examples.running else { return }
         await model.preferences.load()
         if model.preferences.accounts.isEmpty {
             openWindow(id: "welcome")
         } else {
-            NativeState.shared.stored.welcomed = true
+            AppState.shared.stored.welcomed = true
         }
     }
 }
 
 /// Settings › General's part for the shell: appearance, text size and single keys.
 struct ShellSettingsSection: View {
-    private var state: NativeState { NativeState.shared }
+    private var state: AppState { AppState.shared }
 
     var body: some View {
         Section {
@@ -135,7 +135,7 @@ struct ShellSettingsSection: View {
                 get: { state.stored.appearance },
                 set: { state.stored.appearance = $0; state.applyAppearance() }
             )) {
-                ForEach(NativeState.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                ForEach(AppState.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             Picker("Text size", selection: Binding(
                 get: { state.stored.textSize }, set: { state.stored.textSize = $0 }

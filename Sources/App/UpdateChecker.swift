@@ -1,7 +1,7 @@
 import AppKit
 import Sparkle
 
-/// In-place updates with Sparkle: reads `SUFeedURL` (`https://apps.phin.tech/redpen-native/appcast.xml`),
+/// In-place updates with Sparkle: reads `SUFeedURL` (`https://apps.phin.tech/redpen/appcast.xml`),
 /// downloads the newer notarized zip, verifies its EdDSA signature (`SUPublicEDKey`), and replaces the app.
 @MainActor
 final class UpdateChecker {

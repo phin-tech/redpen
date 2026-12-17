@@ -104,7 +104,7 @@ final class Preferences {
         ghSignedIn = await engine.ghSignedIn()
     }
 
-    /// Where the Forge makes a token: GitHub's pre-filled classic token page, or a Forgejo/Gitea host's applications
+    /// Where the Forge makes a token: GitHub's pre-filled classic token page, or a Gitea host's applications
     /// page.
     static func tokenCreationURL(for forge: ForgeKind, host: String = "") -> URL? {
         let typed = host.trimmingCharacters(in: .whitespaces)
@@ -115,7 +115,7 @@ final class Preferences {
         case .gitHub:
             let domain = typed.isEmpty ? "github.com" : typed
             return URL(string: "https://\(domain)/settings/tokens/new?description=Red+Pen&scopes=repo,read:org")
-        case .forgejo, .gitea:
+        case .gitea:
             return typed.isEmpty ? nil : URL(string: "https://\(typed)/user/settings/applications")
         }
     }
@@ -388,7 +388,6 @@ struct AddAccountSheet: View {
             Section {
                 Picker("Forge", selection: $forge) {
                     Text("GitHub").tag(ForgeKind.gitHub)
-                    Text("Forgejo").tag(ForgeKind.forgejo)
                     Text("Gitea").tag(ForgeKind.gitea)
                 }
                 TextField("Host", text: $host, prompt: Text(forge == .gitHub ? "github.com" : "git.example.com"))
@@ -438,7 +437,7 @@ struct AddAccountSheet: View {
         }
     }
 
-    /// Where the Forge makes a token: GitHub's settings, or a Forgejo or Gitea host's applications page.
+    /// Where the Forge makes a token: GitHub's settings, or a Gitea host's applications page.
     private var tokenPage: URL? {
         Preferences.tokenCreationURL(for: forge, host: host)
     }

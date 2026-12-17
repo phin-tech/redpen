@@ -13,7 +13,7 @@ use redpen_core::{Settings, clones, diffs};
 
 use crate::{Core, FfiError};
 
-/// The largest file read whole, as the GPUI app has it: past this a file stays as the diff gave it.
+/// The largest file read whole, as the old app has it: past this a file stays as the diff gave it.
 const WHOLE_FILE_MOST: u64 = 2_000_000;
 
 /// How long a walk of the folders is trusted to have found every clone before a repository missing from it is looked

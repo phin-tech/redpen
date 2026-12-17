@@ -2,24 +2,15 @@
 # Drives the app against a real Forge, writing only to a sandbox repository: a new, empty data folder gets one Account
 # (`live-account`), and Forge calls open once `live-check` has seen it alone. Never Sam's data.
 #
-#   scripts/live github light "live-account; live-check; refresh; …"   # sam-phinizy/redpen-sandbox, through gh
-#   scripts/live forgejo light "…"                                     # bender/redpen-sandbox on git.phin.tech
+#   scripts/live light "live-account; live-check; refresh; …"   # sam-phinizy/redpen-sandbox on GitHub, through gh
 #
-# A token comes by the environment, never an argument. `REDPEN_NO_BUILD=1` as for drive.
+# `REDPEN_NO_BUILD=1` as for drive.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-forge="${1:?github or forgejo}"
-appearance="${2:?light or dark}"
-steps="${3:?steps}"
-case "$forge" in
-    github) account=github.com/sam-phinizy repo=sam-phinizy/redpen-sandbox token= ;;
-    forgejo)
-        # shellcheck disable=SC1090
-        source ~/.config/bender/env
-        account=git.phin.tech/bender repo=bender/redpen-sandbox token="$FORGEJO_TOKEN" ;;
-    *) echo "github or forgejo" >&2; exit 1 ;;
-esac
+appearance="${1:?light or dark}"
+steps="${2:?steps}"
+account=github.com/sam-phinizy repo=sam-phinizy/redpen-sandbox
 if [[ -n "${REDPEN_NO_BUILD:-}" ]]; then
     binary="$PWD/build/Build/Products/Release/Red Pen.app/Contents/MacOS/Red Pen"
 else
@@ -27,5 +18,5 @@ else
 fi
 folder="${REDPEN_LIVE_DATA:-$(mktemp -d)}"
 mkdir -p build/shots
-REDPEN_LIVE=1 REDPEN_LIVE_ACCOUNT="$account" REDPEN_LIVE_REPO="$repo" REDPEN_LIVE_TOKEN="$token" REDPEN_DATA="$folder" REDPEN_APPEARANCE="$appearance" \
+REDPEN_LIVE=1 REDPEN_LIVE_ACCOUNT="$account" REDPEN_LIVE_REPO="$repo" REDPEN_DATA="$folder" REDPEN_APPEARANCE="$appearance" \
     REDPEN_STEPS="$steps" "$binary" -ApplePersistenceIgnoreState YES

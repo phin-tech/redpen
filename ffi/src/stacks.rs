@@ -1,6 +1,6 @@
 //! Stacks: pull requests whose bases are one another's branches, or that GitHub keeps as a stack made with `gh stack`.
 //! Which are stacked is the core's (`stacks`), and each row carries its own (`PullStack`); this is the `gh stack`
-//! commands the GPUI app copies for one.
+//! commands the old app copies for one.
 
 use redpen_core::{Pull, Stack, stacks};
 

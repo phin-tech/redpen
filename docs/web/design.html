@@ -130,7 +130,7 @@ th { font-weight: 600; font-size: 0.8rem; letter-spacing: 0.06em; text-transform
   <h2><span class="n">1</span>What it is</h2>
   <p>Red Pen the Mac app already answers <em>what needs me</em>: the Review Queue, Your Pulls, Stacks, Snooze and Marks. The web version adds the part Graphite is known for and goes past it: a place to actually read and review a pull request, and the tools to turn one into a stack.</p>
   <p>It serves two kinds of work at once. People stacking their own changes want fast review of small, ordered pull requests. People supervising agents want to understand a change they didn’t write, told by the agent that did, and to send their answers straight back to it. The same page does both, because a stack of agent commits and a stack of human commits look the same once they’re split well.</p>
-  <p>It runs hosted, as a GitHub App anyone can install, and self-hosted, as one binary with a database, next to a Forgejo or Gitea or a company’s own GitHub App. Forges stay equals, as they are in the Mac app; GitHub ships first.</p>
+  <p>It runs hosted, as a GitHub App anyone can install, and self-hosted, as one binary with a database, next to a Gitea or a company’s own GitHub App. Forges stay equals, as they are in the Mac app; GitHub ships first.</p>
 </section>
 
 <section id="language">
@@ -271,7 +271,7 @@ Don't write snoozes to the database anywhere else.</pre>
   <ul>
     <li>Sorting pull requests into the Review Queue and Your Pulls, with Direct Requests, Returns and Team Requests.</li>
     <li>Finding Stacks, from each pull request’s base and head.</li>
-    <li>The Forge model, which already treats GitHub, Forgejo and Gitea alike.</li>
+    <li>The Forge model, which already treats GitHub and Gitea alike.</li>
     <li>The filter language (<code>repo:</code>, <code>is:stacked</code>, <code>mark:</code>), so a filter means the same in both apps.</li>
     <li>Hooks and what a hook is given, and <code>write_atomically</code> for anything kept in files.</li>
   </ul>
@@ -288,7 +288,7 @@ Don't write snoozes to the database anywhere else.</pre>
     <li><b>Split, tier 1.</b> Breaks between commits, Chapters opened by branch, the original pull request as the top Chapter, Split notes accepted with one click.</li>
     <li><b>Agentic review.</b> Repository-configured reviewers, the verification pass, triage, and Send closing the loop with the author’s agent.</li>
     <li><b>The worker.</b> Restacking after a squash merge, then split tiers 2 to 4.</li>
-    <li><b>Self-hosted and other Forges.</b> One binary, SQLite or Postgres, bring-your-own GitHub App through the manifest flow, then Forgejo.</li>
+    <li><b>Self-hosted and other Forges.</b> One binary, SQLite or Postgres, bring-your-own GitHub App through the manifest flow, then Gitea.</li>
   </ol>
 </section>
 

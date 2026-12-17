@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UpdateChecker.shared.start()
     }
 
-    /// `redpen-native:` links (`AppAround.swift`).
+    /// `redpen:` links (`AppAround.swift`).
     func application(_ application: NSApplication, open urls: [URL]) {
         Around.open(urls)
     }

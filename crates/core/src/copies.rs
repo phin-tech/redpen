@@ -153,7 +153,7 @@ pub fn at_head(
         None => {
             let remote = remote();
             let ref_name = format!("refs/pull/{number}/head");
-            // GitHub, Forgejo and Gitea all keep a pull request's head under this name, so it's fetched even from a
+            // GitHub and Gitea both keep a pull request's head under this name, so it's fetched even from a
             // fork, and one commit deep, as nothing but the head is read.
             let fetched = git(
                 &store,

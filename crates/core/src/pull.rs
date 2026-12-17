@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Forge {
     GitHub,
-    Forgejo,
     Gitea,
 }
 
@@ -16,7 +15,6 @@ impl Forge {
     pub fn name(self) -> &'static str {
         match self {
             Forge::GitHub => "GitHub",
-            Forge::Forgejo => "Forgejo",
             Forge::Gitea => "Gitea",
         }
     }
@@ -25,13 +23,12 @@ impl Forge {
     pub fn key(self) -> &'static str {
         match self {
             Forge::GitHub => "github",
-            Forge::Forgejo => "forgejo",
             Forge::Gitea => "gitea",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Forge> {
-        [Forge::GitHub, Forge::Forgejo, Forge::Gitea]
+        [Forge::GitHub, Forge::Gitea]
             .into_iter()
             .find(|forge| forge.key() == key)
     }
@@ -51,7 +48,7 @@ pub enum TokenSource {
 pub struct Account {
     pub id: i64,
     pub forge: Forge,
-    /// `github.com`, `git.phin.tech`…
+    /// `github.com`, `git.example.com`…
     pub host: String,
     /// Your user name there.
     pub login: String,
@@ -180,7 +177,7 @@ pub struct Pull {
 
 /// Whether the Forge would let a pull request be merged now, as GitHub's `mergeStateStatus` says: its branch
 /// protection, required checks and reviews, and repository rules, which Red Pen can't see for itself. Unknown where the
-/// Forge doesn't say (Forgejo, Gitea) or hasn't worked it out yet, and Red Pen's own reading of the reviews and checks
+/// Forge doesn't say (Gitea) or hasn't worked it out yet, and Red Pen's own reading of the reviews and checks
 /// stands alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -278,7 +275,7 @@ impl Label {
 }
 
 impl Pull {
-    /// Its repository's page on the Forge: its own address up to `/pull/` (GitHub) or `/pulls/` (Forgejo, Gitea).
+    /// Its repository's page on the Forge: its own address up to `/pull/` (GitHub) or `/pulls/` (Gitea).
     pub fn repo_url(&self) -> String {
         ["/pull/", "/pulls/"]
             .iter()
@@ -638,11 +635,11 @@ pub(crate) mod tests {
     #[test]
     fn a_pull_knows_its_repository_page_on_any_forge() {
         assert_eq!(pull(1).repo_url(), "https://github.com/phin-tech/redpen");
-        let forgejo = Pull {
-            url: "https://git.phin.tech/sam/redpen/pulls/4".to_string(),
+        let gitea = Pull {
+            url: "https://git.example.com/sam/redpen/pulls/4".to_string(),
             ..pull(4)
         };
-        assert_eq!(forgejo.repo_url(), "https://git.phin.tech/sam/redpen");
+        assert_eq!(gitea.repo_url(), "https://git.example.com/sam/redpen");
     }
 
     #[test]

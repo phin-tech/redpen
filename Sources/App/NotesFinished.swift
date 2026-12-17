@@ -129,7 +129,7 @@ extension AppModel {
     }
 
     /// Replies to `note`, in its thread. Undo deletes the reply. An agent's note, or one an agent has replied in, has
-    /// its agent told, as the GPUI app tells it, since it's the one to answer.
+    /// its agent told, as the old app tells it, since it's the one to answer.
     func reply(to note: DiffNote, body: String) async {
         guard let engine, let subject = changes?.subject else { return }
         do {

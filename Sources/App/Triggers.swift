@@ -319,10 +319,10 @@ final class TriggerRunner {
             // Resolve prompt command (e.g. "ask.review") to its full prompt text, or use custom text directly.
             let text = model.agent.prompts.first(where: { $0.command == prompt })?.text ?? prompt
             var profile = profileId.flatMap { id in
-                NativeState.shared.stored.agentProfiles.first { $0.id == id }
+                AppState.shared.stored.agentProfiles.first { $0.id == id }
             }
             if profile == nil, let agent {
-                profile = NativeState.AgentProfile(
+                profile = AppState.AgentProfile(
                     id: "trigger-\(match.triggerId)", name: match.triggerName, agentRaw: agent.profileRaw,
                     model: modelName, effort: effort)
             }
@@ -411,7 +411,7 @@ final class TriggerNotifications: NSObject, UNUserNotificationCenterDelegate, Se
     /// The link that opens the pull request at `address`, which waits for the window's model as any link does.
     static func link(to address: String) -> URL? {
         address.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
-            .flatMap { URL(string: "redpen-native:pull/\($0)") }
+            .flatMap { URL(string: "redpen:pull/\($0)") }
     }
 
     func userNotificationCenter(

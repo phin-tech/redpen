@@ -93,7 +93,7 @@ extension AppModel {
     }
 
     /// Turns each whole filter typed into the search field (`repo:x `, followed by a space or Return) into a token, as
-    /// the GPUI app's filter bar makes a pill. `all` takes the last word too, as Return does.
+    /// the old app's filter bar makes a pill. `all` takes the last word too, as Return does.
     func absorbTokens(all: Bool = false) {
         guard all || search.last?.isWhitespace == true else { return }
         let read = readFilter(text: search)

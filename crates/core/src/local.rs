@@ -217,7 +217,7 @@ fn new_file(root: &Path, file: &str) -> Result<String, LocalError> {
 }
 
 /// `owner/name` from where a remote points: `git@github.com:owner/name.git`, `https://host/owner/name`,
-/// `ssh://git@host:2222/owner/name.git`, or an SSH alias such as `forgejo:owner/name.git`.
+/// `ssh://git@host:2222/owner/name.git`, or an SSH alias such as `work:owner/name.git`.
 pub fn repo_of(url: &str) -> Option<String> {
     let url = url.trim().trim_end_matches('/');
     let url = url.strip_suffix(".git").unwrap_or(url);
@@ -410,8 +410,8 @@ mod tests {
             "git@github.com:phin-tech/redpen.git",
             "https://github.com/phin-tech/redpen",
             "https://github.com/phin-tech/redpen.git/",
-            "ssh://git@git.phin.tech:2222/phin-tech/redpen.git",
-            "forgejo-bender:phin-tech/redpen.git",
+            "ssh://git@git.example.com:2222/phin-tech/redpen.git",
+            "work:phin-tech/redpen.git",
         ] {
             assert_eq!(repo_of(url).as_deref(), Some("phin-tech/redpen"), "{url}");
         }

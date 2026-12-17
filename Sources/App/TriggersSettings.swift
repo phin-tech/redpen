@@ -276,7 +276,7 @@ private struct TriggerRowView: View {
         case .review(let prompt, let profileId, let agent, let model, _):
             let profileName: String
             if let profileId,
-               let profile = NativeState.shared.stored.agentProfiles.first(where: { $0.id == profileId }) {
+               let profile = AppState.shared.stored.agentProfiles.first(where: { $0.id == profileId }) {
                 profileName = profile.name
             } else if let agent {
                 profileName = model.map { "\(agent) (\($0))" } ?? "\(agent)"
@@ -478,7 +478,7 @@ private struct TriggerEditorSheet: View {
 
                         Picker("Profile", selection: $profileChoice) {
                             Text("Default Agent Settings").tag("")
-                            let profiles = NativeState.shared.stored.agentProfiles
+                            let profiles = AppState.shared.stored.agentProfiles
                             if !profiles.isEmpty {
                                 Divider()
                                 ForEach(profiles) { profile in

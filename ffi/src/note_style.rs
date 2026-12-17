@@ -1,6 +1,6 @@
-//! How a note's words are set on the diff, from the settings file the GPUI app shares: slanted or upright, in which
+//! How a note's words are set on the diff, from the settings file the old app shares: slanted or upright, in which
 //! font, how big beside the code, and whether in their ink's colour. Notes stay blocks under their lines here; the
-//! GPUI app's floating cards (`cards`) and wavy rule (`wavy_notes`) aren't read.
+//! old app's floating cards (`cards`) and wavy rule (`wavy_notes`) aren't read.
 
 use redpen_core::{NoteFont, NoteSize, Settings};
 

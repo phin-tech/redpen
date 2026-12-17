@@ -3,11 +3,11 @@ import Observation
 
 /// What this app keeps about itself between runs, which the engine's settings file doesn't hold: whether Welcome has
 /// been shown, the single keys, the text size and appearance, and the kept tabs. It's a file of its own beside the data
-/// (`native-state.json`), never the GPUI app's `state.toml`, so a drive's throwaway copy keeps its own and Sam's is
+/// (`native-state.json`), never the old app's `state.toml`, so a drive's throwaway copy keeps its own and Sam's is
 /// never touched by one.
 @MainActor @Observable
-final class NativeState {
-    static let shared = NativeState()
+final class AppState {
+    static let shared = AppState()
 
     /// The appearance chosen in Settings › General: the system's, or always light or dark.
     enum Appearance: String, Codable, CaseIterable {
@@ -273,7 +273,7 @@ final class NativeState {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(stored).write(to: file, options: .atomic)
         } catch {
-            AppLog.shared.info("native state not kept: \(error)")
+            AppLog.shared.info("state not kept: \(error)")
         }
     }
 

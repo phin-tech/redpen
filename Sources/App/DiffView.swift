@@ -24,7 +24,7 @@ struct DiffView: NSViewRepresentable {
     /// Replies, edits, suggestions and Answers (`NotesFinished.swift`).
     var notes = NotesWiring()
     /// Asks the Agent to explain the selected code, optionally with a specific profile.
-    var explain: (_ text: String, _ path: String?, _ lines: ClosedRange<UInt32>?, _ profile: NativeState.AgentProfile?) -> Void = { _, _, _, _ in }
+    var explain: (_ text: String, _ path: String?, _ lines: ClosedRange<UInt32>?, _ profile: AppState.AgentProfile?) -> Void = { _, _, _, _ in }
 
     func makeCoordinator() -> DiffController {
         let controller = DiffController()
@@ -178,7 +178,7 @@ enum NoteAction {
     var act: (NoteAction, DiffNote) -> Void = { _, _ in }
     var toggleViewed: (String) -> Void = { _ in }
     var toggleSince: () -> Void = {}
-    var explain: (String, String?, ClosedRange<UInt32>?, NativeState.AgentProfile?) -> Void = { _, _, _, _ in }
+    var explain: (String, String?, ClosedRange<UInt32>?, AppState.AgentProfile?) -> Void = { _, _, _, _ in }
 
     override init() {
         super.init()
@@ -203,7 +203,7 @@ enum NoteAction {
             guard let self, let note = note(at: table.selectedRow) else { return }
             act(.delete, note)
         }
-        // r and ⇧E, as in the GPUI app: a reply to the selected note, or an Answer to the selected comment; the note's
+        // r and ⇧E, as in the old app: a reply to the selected note, or an Answer to the selected comment; the note's
         // words again.
         table.reply = { [weak self] in
             guard let self else { return }
@@ -969,7 +969,7 @@ final class DiffTable: NSTableView {
     var copyLines: () -> Void = {}
     var selectAllLines: () -> Void = {}
     var move: (DiffMove) -> Void = { _ in }
-    /// ⇧S, as in the GPUI app: only what's new since the last look, or everything.
+    /// ⇧S, as in the old app: only what's new since the last look, or everything.
     var since: () -> Void = {}
     /// Takes the text selection away, saying whether there was one.
     var clearText: () -> Bool = { false }
@@ -1330,7 +1330,7 @@ final class NoteCell: NSView {
         var indent: CGFloat = 0
         /// The code a suggestion would replace, and what with.
         var change: (old: String, new: String)?
-        /// A tour's stop is upright whatever notes are, as the GPUI app's card is.
+        /// A tour's stop is upright whatever notes are, as the old app's card is.
         var upright = false
     }
 
@@ -1604,7 +1604,7 @@ struct Composer: View {
     var leading = Metrics.gutter
     @FocusState private var focused: Bool
 
-    /// A reply and an Answer are in pencil, as the GPUI app writes them.
+    /// A reply and an Answer are in pencil, as the old app writes them.
     private var choosesInk: Bool {
         switch draft.target {
         case .line, .edit: true

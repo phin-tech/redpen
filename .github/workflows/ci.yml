@@ -111,8 +111,8 @@ jobs:
             PATH="$PATH" \
             /bin/sh -c "$STARCI_RUN"
 
-  clippy-with-screenshots:
-    name: "clippy with screenshots"
+  ffi:
+    name: "ffi"
     runs-on: macos-latest
     needs: [fmt]
     steps:
@@ -135,10 +135,10 @@ jobs:
           path: ${{ runner.temp }}/starci-cache/rustup
           key: starci-cache-rustup-${{ github.run_id }}
           restore-keys: starci-cache-rustup-
-      - name: "clippy with screenshots"
+      - name: "ffi"
         env:
           STARCI_RUN: |-
-            cargo clippy -p redpen --all-targets --locked --features screenshot -- -D warnings
+            cd ffi && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
         run: |
           starci_root="$(mktemp -d)"
           mkdir "$starci_root/home" "$starci_root/tmp"

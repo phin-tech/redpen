@@ -218,7 +218,7 @@ final class Around {
     }
 
     /// Says Red Pen is here to the other apps on this Mac, with Red Pen's own binary as the server they give their
-    /// agents, as the GPUI app does at launch. Not while showing made-up pull requests, nor in a scripted run unless
+    /// agents, as the old app does at launch. Not while showing made-up pull requests, nor in a scripted run unless
     /// it's given a folder of its own (`REDPEN_APPS`), which leave nothing behind; and not without the binary.
     func announce(as program: String? = AgentModel.redpenBinary) {
         let ownFolder = ProcessInfo.processInfo.environment["REDPEN_APPS"] != nil
@@ -321,7 +321,7 @@ final class Around {
         case .pull(let repo, let number, let key):
             bringForward()
             guard let key else {
-                // As the GPUI app does: one not in the lists is picked, which at worst lists it until it's
+                // As the old app does: one not in the lists is picked, which at worst lists it until it's
                 // dismissed. It's picked by the link's own words, which keep the address's host; the sheet stays up
                 // to say why, if it can't be.
                 let named = url.absoluteString.components(separatedBy: "pull/").dropFirst().joined(separator: "pull/")

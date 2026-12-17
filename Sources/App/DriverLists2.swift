@@ -12,7 +12,7 @@ import AppKit
 /// - `lists2-follow <owner/name|address>`, `lists2-unfollow <owner/name>`: as Settings › Accounts › Following does,
 ///   through the first Account. `lists2-follow-selected`: Follow (or Unfollow) the Repository.
 /// - `lists2-orgs <words|none>`: the first Account's organizations, as its field keeps them.
-/// - `lists2-add-account <github|forgejo|gitea> <host|-> <token>`: Add Account, which a scripted run stops short of
+/// - `lists2-add-account <github|gitea> <host|-> <token>`: Add Account, which a scripted run stops short of
 ///   the Forge.
 /// - `lists2-stack <up|down>`: Go › Up or Down the Stack. `lists2-stack-copy <link|merge>`: the `gh stack` commands.
 /// - `lists2-state`: the selected pull request's marks and stack, the follows and what was said, on stderr.
@@ -59,9 +59,9 @@ extension Driver.Probe {
             await model.setOrgs(rest == "none" ? "" : rest, of: account.id)
         case "lists2-add-account":
             let words = rest.split(separator: " ").map(String.init)
-            let forges: [String: ForgeKind] = ["github": .gitHub, "forgejo": .forgejo, "gitea": .gitea]
+            let forges: [String: ForgeKind] = ["github": .gitHub, "gitea": .gitea]
             guard words.count == 3, let forge = forges[words[0]] else {
-                return fail("lists2-add-account <github|forgejo|gitea> <host|-> <token>")
+                return fail("lists2-add-account <github|gitea> <host|-> <token>")
             }
             let said = await model.preferences.add(
                 forge: forge, host: words[1] == "-" ? "" : words[1], token: words[2] == "-" ? "" : words[2])

@@ -33,7 +33,7 @@ impl Core {
             Some(Snooze::At { until }) => {
                 let until = Timestamp::from_second(until)
                     .map_err(|error| FfiError::Other(format!("{error}")))?;
-                // As the GPUI app's date prompt does: a time gone by would be a Snooze that's already over.
+                // As the old app's date prompt does: a time gone by would be a Snooze that's already over.
                 if until <= now.timestamp() {
                     return Err(FfiError::Other("That time’s already gone.".into()));
                 }

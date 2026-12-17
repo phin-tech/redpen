@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Resolving the merge, rebase, cherry-pick or revert the clone of the open Local Changes is stopped on, as the GPUI
+/// Resolving the merge, rebase, cherry-pick or revert the clone of the open Local Changes is stopped on, as the old
 /// app's Resolve Conflicts mode does: each conflict shown with its two sides, a side, both, lines of your own or the
 /// agent's proposal chosen for it, and the files written and staged and the operation gone on with once each has one.
 /// What's chosen is kept here, by each conflict's fingerprint, until it's written (`ffi/src/conflicts.rs`).

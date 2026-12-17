@@ -134,7 +134,7 @@ struct ChangesPane: View {
                 model.agent.shown = true
                 model.agent.send(
                     prompt, topic: model.agentTopic,
-                    profile: pickedProfile ?? NativeState.shared.profile(for: "explain")
+                    profile: pickedProfile ?? AppState.shared.profile(for: "explain")
                 )
             })
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -162,7 +162,7 @@ extension AppModel {
     func perform(_ action: NoteAction, on note: DiffNote) async {
         switch action {
         case .resolve: await toggleResolved(note)
-        // An Answer isn't part of a review: it's posted to its comment's thread, now, as the GPUI app's p does.
+        // An Answer isn't part of a review: it's posted to its comment's thread, now, as the old app's p does.
         case .promote where note.answers != nil: await postAnswer(note)
         case .promote: await togglePromoted(note)
         case .reply: noting.open(.reply(note))

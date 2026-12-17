@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Made-up pull requests to try Red Pen on, as the GPUI app's examples: a second Red Pen, run with `REDPEN_EXAMPLES`,
+/// Made-up pull requests to try Red Pen on, as the old app's examples: a second Red Pen, run with `REDPEN_EXAMPLES`,
 /// over a database of its own in memory (`Core.examples`, `ffi/src/examples.rs`), so nothing done there is kept and
 /// nothing reaches a Forge. The tours of Help run in it.
 ///

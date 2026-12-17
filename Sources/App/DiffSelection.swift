@@ -291,7 +291,7 @@ extension DiffController {
                 self.compose(.line, suggesting: true)
             })
         }
-        let profiles = NativeState.shared.stored.agentProfiles
+        let profiles = AppState.shared.stored.agentProfiles
         let explainItems: [SelectionMenuItem] = profiles.isEmpty ? [] : (
             [SelectionMenuItem(id: "default", title: "Explain (Default)") { [weak self] in
                 self?.explainSelection(profile: nil)
@@ -314,7 +314,7 @@ extension DiffController {
     }
 
     /// Sends the currently selected code to the Agent to explain, then clears the selection.
-    func explainSelection(profile: NativeState.AgentProfile? = nil) {
+    func explainSelection(profile: AppState.AgentProfile? = nil) {
         guard let selection = textSelection, let text = selectedText, !text.isEmpty else { return }
         let path = rows[safe: selection.start.row]?.path
         let nums = (selection.start.row...selection.end.row).compactMap { row -> UInt32? in

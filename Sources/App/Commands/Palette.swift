@@ -68,7 +68,7 @@ final class PaletteModel {
         return scored.sorted { a, b in a.1 != b.1 ? a.1 > b.1 : a.2 < b.2 }.map(\.0)
     }
 
-    /// The pull requests in the lists, each once, as the GPUI app's palette lists them after `#`.
+    /// The pull requests in the lists, each once, as the old app's palette lists them after `#`.
     private func pulls(_ model: AppModel, _ typed: String) -> [PaletteItem] {
         var seen = Set<String>()
         let words = typed.trimmingCharacters(in: .whitespaces)

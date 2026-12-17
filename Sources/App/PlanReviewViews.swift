@@ -428,9 +428,9 @@ struct PlanDetailView: View {
                             SelectionAction(
                                 id: "explain", symbol: "sparkles", help: "Explain with Agent", tint: .purple,
                                 menuItems: {
-                                    let profiles = NativeState.shared.stored.agentProfiles
+                                    let profiles = AppState.shared.stored.agentProfiles
                                     guard !profiles.isEmpty else { return [] }
-                                    let runExplain: (NativeState.AgentProfile?) -> Void = { picked in
+                                    let runExplain: (AppState.AgentProfile?) -> Void = { picked in
                                         let quote = selectedText
                                         selectedText = ""
                                         let quoted = quote.replacingOccurrences(of: "\n", with: "\n> ")
@@ -439,7 +439,7 @@ struct PlanDetailView: View {
                                         model.agent.send(
                                             "Explain this part of the plan:\n\n> \(quoted)",
                                             topic: model.agentTopic,
-                                            profile: picked ?? NativeState.shared.profile(for: "explain")
+                                            profile: picked ?? AppState.shared.profile(for: "explain")
                                         )
                                     }
                                     return [SelectionMenuItem(id: "default", title: "Explain (Default)") { runExplain(nil) }]
@@ -458,7 +458,7 @@ struct PlanDetailView: View {
                                 model.agent.send(
                                     "Explain this part of the plan:\n\n> \(quoted)",
                                     topic: model.agentTopic,
-                                    profile: NativeState.shared.profile(for: "explain")
+                                    profile: AppState.shared.profile(for: "explain")
                                 )
                             },
                             SelectionAction(

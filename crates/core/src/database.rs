@@ -1523,8 +1523,8 @@ mod tests {
         let database = Database::in_memory().unwrap();
         let id = database
             .add_account(
-                Forge::Forgejo,
-                "git.phin.tech",
+                Forge::Gitea,
+                "git.example.com",
                 "sam",
                 TokenSource::Keychain,
             )
@@ -1612,12 +1612,7 @@ mod tests {
             .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
             .unwrap();
         let home = database
-            .add_account(
-                Forge::Forgejo,
-                "git.example.com",
-                "me",
-                TokenSource::Keychain,
-            )
+            .add_account(Forge::Gitea, "git.example.com", "me", TokenSource::Keychain)
             .unwrap();
         let before = Timestamp::now();
         database.cache_pulls(work, &[]).unwrap();

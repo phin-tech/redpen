@@ -19,7 +19,7 @@ struct MarkdownView: View {
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
         // The Mac's text styles don't follow a size, so the text size chosen (`Shell.swift`) sets the body's.
-        .font(.system(size: 13 * NativeState.shared.stored.textSize))
+        .font(.system(size: 13 * AppState.shared.stored.textSize))
     }
 }
 
@@ -93,7 +93,7 @@ private func inline(_ markup: Markup) -> AttributedString {
 
 private struct BlockView: View {
     let block: Block
-    private var scale: CGFloat { NativeState.shared.stored.textSize }
+    private var scale: CGFloat { AppState.shared.stored.textSize }
 
     var body: some View {
         switch block {

@@ -65,7 +65,7 @@ pub enum ExcludeSpan {
     },
 }
 
-/// What `text` says, as the GPUI app's filter bar reads it: each filter a token, and the words left over.
+/// What `text` says, as the old app's filter bar reads it: each filter a token, and the words left over.
 #[uniffi::export]
 pub fn read_filter(text: String) -> ReadFilter {
     let filters = Filters::from_query(&text, &filter_kinds());
@@ -94,7 +94,7 @@ pub fn read_when(text: String) -> Option<i64> {
 /// The hour a day chosen without a time starts at, as Tomorrow and Monday's Snoozes do.
 const MORNING: i64 = 9;
 
-/// `text` read at `now`, as the GPUI app's `when.rs` turns the prompt's `Moment` into a time.
+/// `text` read at `now`, as the old app's `when.rs` turns the prompt's `Moment` into a time.
 fn when(text: &str, now: &Zoned) -> Option<Timestamp> {
     let from = Moment {
         year: i64::from(now.year()),
@@ -169,7 +169,7 @@ fn excluded_repo(excluded: &redpen_core::Excluded) -> ExcludedRepo {
 
 impl Core {
     /// The lists as they're shown, from what Red Pen last fetched: a removed Account's pull requests and those of
-    /// repositories excluded, or outside the ones the lists are limited to, left out as the GPUI app leaves them.
+    /// repositories excluded, or outside the ones the lists are limited to, left out as the old app leaves them.
     fn shown(&self, settings: &Settings) -> Result<(Lists, HashMap<String, usize>), FfiError> {
         let now = Timestamp::now();
         let database = self.database();

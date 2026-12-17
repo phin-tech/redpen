@@ -85,7 +85,7 @@ pub fn repos_to_match(text: &str) -> Option<String> {
 }
 
 /// The pull request `text` names, to pick to review: `owner/name#12`, or its address on a Forge, which says the host
-/// too: `https://github.com/owner/name/pull/12`, or Forgejo's and Gitea's `…/owner/name/pulls/12`. Anything after the
+/// too: `https://github.com/owner/name/pull/12`, or Gitea's `…/owner/name/pulls/12`. Anything after the
 /// number, such as `/files` or `#discussion…`, is left out.
 pub fn pull_to_pick(text: &str) -> Option<(Option<String>, String, u64)> {
     let text = text.trim();
@@ -145,8 +145,8 @@ mod tests {
             Some((Some("github.com".into()), "phin-tech/redpen".into(), 12))
         );
         assert_eq!(
-            pull_to_pick("https://git.phin.tech/sam/typecase/pulls/3"),
-            Some((Some("git.phin.tech".into()), "sam/typecase".into(), 3))
+            pull_to_pick("https://git.example.com/sam/typecase/pulls/3"),
+            Some((Some("git.example.com".into()), "sam/typecase".into(), 3))
         );
         assert_eq!(pull_to_pick("phin-tech/redpen"), None, "no number");
         assert_eq!(pull_to_pick("phin-tech/redpen#0"), None);
@@ -189,9 +189,9 @@ mod tests {
             Some((None, "zed-industries/zed".to_string()))
         );
         assert_eq!(
-            repo_to_follow("https://git.phin.tech/sam/gpu-template/pulls/3"),
+            repo_to_follow("https://git.example.com/sam/gpu-template/pulls/3"),
             Some((
-                Some("git.phin.tech".to_string()),
+                Some("git.example.com".to_string()),
                 "sam/gpu-template".to_string()
             ))
         );

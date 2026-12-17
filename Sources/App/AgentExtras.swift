@@ -41,7 +41,7 @@ extension AgentModel {
     }
 
     /// The `/` commands for a review by specialists, beside the prompts: `/specialists` and `/stop-specialists`, as
-    /// the GPUI panel has them.
+    /// the old panel has them.
     static let specialistSlashes: [(slash: String, name: String, command: String)] = [
         ("specialists", "Review It with Specialists", "ask.specialists"),
         ("stop-specialists", "Stop the Specialists", "ask.stop-specialists"),

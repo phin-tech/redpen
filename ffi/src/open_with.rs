@@ -1,5 +1,5 @@
 //! Open With: your own commands from `[[open_with]]` in the settings file (`redpen_core::open_with`), run on a pull
-//! request's folder or Local Changes' clone with `REDPEN_*` telling them what it is, as the GPUI app's `open_with.rs`
+//! request's folder or Local Changes' clone with `REDPEN_*` telling them what it is, as the old app's `open_with.rs`
 //! runs them. A pull request's folder is a clone of yours with its head commit, found under the clone folders in
 //! Settings, or else its Repository Copy, which is fetched from its Forge if it isn't there yet.
 

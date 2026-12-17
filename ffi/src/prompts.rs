@@ -18,7 +18,7 @@ pub enum PromptScope {
 /// A prompt, ready to send.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AgentPrompt {
-    /// The Command that sends it in the GPUI app (`ask.review`), which names it here too.
+    /// The Command that sends it in the old app (`ask.review`), which names it here too.
     pub command: String,
     /// What the menus call it.
     pub name: String,

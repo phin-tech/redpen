@@ -3,9 +3,9 @@
 //! draft again, asking for reviewers and changing its labels. Each is asked of the Forge as the Account's user, whose
 //! token has to be able to write.
 //!
-//! GitHub does most through its REST API, and drafts and auto-merge through GraphQL, which alone has them. Forgejo
-//! and Gitea have no drafts of their own: a pull request is one while its title starts `WIP:`, so that's what's
-//! changed. They merge when checks pass with `merge_when_checks_succeed`.
+//! GitHub does most through its REST API, and drafts and auto-merge through GraphQL, which alone has them. Gitea
+//! has no drafts of its own: a pull request is one while its title starts `WIP:`, so that's what's
+//! changed. It merges when checks pass with `merge_when_checks_succeed`.
 
 use anyhow::Context as _;
 use redpen_core::{Account, Forge, Pull};
@@ -91,7 +91,7 @@ pub fn act(account: &Account, pull: &Pull, action: &Action) -> anyhow::Result<()
     let token = token::get(account)?;
     match account.forge {
         Forge::GitHub => on_github(account, &token, pull, action),
-        Forge::Forgejo | Forge::Gitea => on_gitea(account, &token, pull, action),
+        Forge::Gitea => on_gitea(account, &token, pull, action),
     }
     .with_context(|| format!("{}#{} wasn't {}", pull.repo, pull.number, action.done()))
 }
@@ -215,10 +215,10 @@ fn upper_first(word: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The prefix that makes a Forgejo or Gitea pull request a draft.
+/// The prefix that makes a Gitea pull request a draft.
 const WIP: &str = "WIP: ";
 
-/// `title` without the prefixes Forgejo and Gitea read as a draft's.
+/// `title` without the prefixes Gitea reads as a draft's.
 fn without_wip(title: &str) -> &str {
     let mut title = title.trim_start();
     // As many as there are, in any order: `[WIP] WIP: Faster`.
@@ -309,7 +309,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_forgejo_draft_is_its_title_with_wip_before_it() {
+    fn a_gitea_draft_is_its_title_with_wip_before_it() {
         assert_eq!(without_wip("WIP: Faster"), "Faster");
         assert_eq!(without_wip("[WIP] WIP: Faster"), "Faster");
         assert_eq!(without_wip("Faster"), "Faster");

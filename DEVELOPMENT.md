@@ -1,76 +1,27 @@
 # Developing Red Pen
 
-You need rustup (`rust-toolchain.toml` names the toolchain), `just`, `uv`, and Xcode's command line tools.
+You need Xcode, rustup (`rust-toolchain.toml` names the toolchain), `just`, `uv`, XcodeGen, and checkouts of
+[dottie](https://github.com/phin-tech/dottie) and [typecase](https://github.com/phin-tech/typecase) beside this one.
 
-| Recipe | Use |
+| Run | For |
 | --- | --- |
-| `just run` | Build a debug `Red Pen.app` and run it |
-| `just run-as dark` | The same in a forced appearance |
-| `just test` | Every test, with cargo-nextest if it's installed |
-| `just inspect` | The app with the element inspector (⌥⌘I) |
+| `scripts/run` | Build and run on a copy of your data, in `.data/`; `--fresh` copies it again |
+| `just build` | Build the app, and print where its binary is |
+| `just check` | Every lint and test, a build, and every scripted run, hidden, in light and dark |
 | `just lint` | Licences and advisories of every dependency (cargo-deny), and spelling (typos) |
-| `just review` | Accept or reject changed snapshots (cargo-insta) |
-| `just check` | Formatting, clippy and every test |
-| `just shot` | Save a frame without showing a window |
+| `just extension` | Test the browser extension and zip it |
 | `just ci` | The CI in `.ci.star`, on this machine |
-| `just ci-compile` | Write `.ci.star` out as `.github/workflows/ci.yml`; run it after editing `.ci.star` |
-| `just install-local` | A release build in `/Applications`, signed only for this Mac, swapped in only once it's copied |
-| `just profile` | Record a Time Profiler trace of a release build with symbols, and open it in Instruments |
-| `just icon` | Rebuild `packaging/AppIcon.icns` from `packaging/logo.png`, which is also the About box's logo |
+| `just icon` | Rebuild `Resources/AppIcon.icns` from `packaging/logo.png` |
 
-## Settings
-
-The Settings window (⌘,) keeps its choices in `~/.config/redpen/settings.toml` (`$XDG_CONFIG_HOME/redpen` if that's
-set), through `Settings` in `crates/core`, which is where a new setting goes: a field with a default, so an old file
-still reads. The database, `data.sqlite`, is in the same folder. Versions up to 0.3.1 kept these in
-`~/Library/Application Support/tech.phin.redpen/`, and the first launch since moves them over.
-A file this version doesn't understand gives the defaults, and saving keeps keys it doesn't know. Captures use none.
-The main window's place is kept beside them, in `state.toml`, and put back unless its display has gone.
-
-## Languages
-
-Text the app shows is written in English, through `t!("…")`, and that English is the key in
-`crates/app/locales/app.toml`. To add a language, give each entry a translation (`fr = "Réglages"`); tests fail if an
-entry is missing one the others have, or translates text the app no longer shows. The app picks the closest
-language it has to the system's, and the kit's own buttons and dialogs follow it.
-
-## The database
-
-`crates/core/src/database.rs` keeps the app's data in SQLite, in `data.sqlite` beside the settings, and in memory for
-captures. A change to the tables is a new step at the end of `MIGRATIONS`, never an edit to a released one: each
-step runs once, recorded in SQLite's `user_version`, and an older app refuses a file a newer one has upgraded.
-
-## Login and the menu bar
-
-Open at login, in Settings, registers the app with SMAppService, which only works for a signed copy in Applications:
-`just install-local` or a release, not `just run`. macOS may ask for approval in System Settings > Login Items.
-
-The menu bar extra (`menu_bar.rs`) shows `packaging/menubar.png`, black on clear at 36 px, which macOS tints. Its
-shortcut, `ctrl+alt+super+Space` unless `hotkey` in the settings file says otherwise, brings the app forward from
-any app.
-
-## Logs and crashes
-
-The app logs with `tracing` to stderr and to `~/Library/Logs/tech.phin.redpen/`, a file a day for a week; Help > Show
-Logs in Finder opens the folder. `REDPEN_LOG` says how much (`debug`, `redpen=trace`), as
-`RUST_LOG` does. A panic writes `crash-<time>.log` there with the backtrace, and the next launch offers to show it.
-`REDPEN_LOGS` puts both somewhere else.
-
-`packaging/app.entitlements` holds what the app may do under the hardened runtime, for `just run` and a release alike;
-it starts empty. Add a key there, and its usage string to `packaging/Info.plist`, when the app needs one.
-## Links
-
-`redpen://new` opens a window and `redpen://settings` the Settings, from a browser or
-`open redpen://new`. `opened.rs` decides what each does. A web page can send these, so a link should only
-ask for something harmless.
+How the code is laid out, and what Done means, are in [AGENTS.md](AGENTS.md).
 
 ## CI
 
 CI is [starci](https://github.com/phin-tech/starci): the steps are in `.ci.star`, and `just ci-compile` writes them
 out as `.github/workflows/ci.yml`, a job per step on a GitHub-hosted Mac (`macos-latest`). Edit `.ci.star`, never the
-workflow, and compile again. Steps run bare, because GPUI needs macOS and Metal; Cargo's caches are kept in the Actions
-cache. CI doesn't run `just release-check`, since app-release is private. starci installs with
-`go install ./cmd/starci` in a clone of it.
+workflow, and compile again. It covers the engine, `ffi/` and the browser extension; the app's build and its scripted
+runs are `just check`'s, on a Mac with the checkouts and data they need. starci installs with `go install ./cmd/starci`
+in a clone of it.
 
 ## The browser extension
 
@@ -113,24 +64,12 @@ just ship patch --dry-run
 just ship patch          # bump, commit, push, notarize, publish
 ```
 
-The version is the first `version` in `Cargo.toml`, with the build number under `[workspace.metadata.release]`. Both
-change only through `just bump` or `just ship`, and `crates/core` reads both (`version()`, for About). `cargo-app` has
-no TestFlight or development builds, and builds only for the Mac it runs on. Releases build with `--locked`, so
-`Cargo.lock` is committed.
-
-### Updates
-
-The release puts Sparkle.framework in the app and points `SUFeedURL` at the appcast beside the zips
-(`https://apps.phin.tech/<key>/appcast.xml`);
-`crates/app/src/update.rs` loads it at launch, so `just run` and `just install-local` have no updates. Each entry is
-signed with `sparkle_private_key` from the 1Password item, and the app trusts only `SUPublicEDKey` in
-`packaging/Info.plist`. A beta (`just ship beta`) goes in the appcast's `beta` channel, which only copies with Get
-beta versions on in Settings take; a beta starts with it on. Sparkle can't sign in, so the app can't have an `allow` list on the download
-page.
+The app's version and build number are in `project.yml`, and change only through `just bump` or `just ship`. Sparkle
+offers a build only over a lower-numbered one. The tags up to `v0.11.9` (build 51) are the old app's.
 
 app-release is pinned to a tag in `scripts/release/pyproject.toml`. Keep it on the newest one, as the other projects
-are (`uv lock --upgrade-package app-release --project scripts/release` after changing it): a release
-redraws the whole download page with the app-release it runs, so an old one puts an old page back for every app.
+are (`uv lock --upgrade-package app-release --project scripts/release` after changing it): a release redraws the whole
+download page with the app-release it runs, so an old one puts an old page back for every app.
 
 ## The download page
 

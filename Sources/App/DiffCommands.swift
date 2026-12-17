@@ -19,7 +19,7 @@ final class DiffState {
         didSet { DiffOptions.hidesWhitespace = hidesWhitespace }
     }
 
-    /// Side by side: removed lines on the left, added on the right. Kept for next time, as the GPUI app keeps it.
+    /// Side by side: removed lines on the left, added on the right. Kept for next time, as the old app keeps it.
     var split = DiffOptions.split {
         didSet { DiffOptions.split = split }
     }

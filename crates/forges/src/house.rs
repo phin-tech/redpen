@@ -12,7 +12,7 @@ use crate::{call, call_json, github, token};
 fn api(account: &Account, token: &str) -> (String, String) {
     match account.forge {
         Forge::GitHub => (github::rest(&account.host), format!("bearer {token}")),
-        Forge::Forgejo | Forge::Gitea => (
+        Forge::Gitea => (
             format!("https://{}/api/v1", account.host),
             format!("token {token}"),
         ),
@@ -54,7 +54,7 @@ pub fn house_notes(account: &Account, pull: &Pull) -> anyhow::Result<Vec<HouseNo
                 "{base}/repos/{}/contents/{path}?ref={}",
                 pull.repo, pull.head
             ),
-            Forge::Forgejo | Forge::Gitea => {
+            Forge::Gitea => {
                 format!("{base}/repos/{}/raw/{path}?ref={}", pull.repo, pull.head)
             }
         };
@@ -123,8 +123,8 @@ pub fn propose_house_note(
             )
             .context("the note's file couldn't be added")?;
         }
-        // Forgejo and Gitea make the branch and add the file in one.
-        Forge::Forgejo | Forge::Gitea => {
+        // Gitea makes the branch and adds the file in one.
+        Forge::Gitea => {
             call_json(
                 "POST",
                 &format!("{base}/repos/{repo}/contents/{}", note.file),

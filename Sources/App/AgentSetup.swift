@@ -406,11 +406,11 @@ private struct AgentProfilesSection: View {
     let preferences: Preferences
     let setup: AgentSetupModel
     let prompts: [AgentPrompt]
-    @State private var editing: NativeState.AgentProfile?
+    @State private var editing: AppState.AgentProfile?
     @State private var adding = false
     @State private var assignmentsOpen = false
 
-    private var state: NativeState { NativeState.shared }
+    private var state: AppState { AppState.shared }
 
     var body: some View {
         let profiles = state.stored.agentProfiles
@@ -494,7 +494,7 @@ private struct AgentProfilesSection: View {
     }
 
     private func profilePicker(
-        title: String, taskKey: String, profiles: [NativeState.AgentProfile]
+        title: String, taskKey: String, profiles: [AppState.AgentProfile]
     ) -> some View {
         Picker(title, selection: Binding(
             get: { state.stored.profileAssignments[taskKey] ?? "" },
@@ -511,8 +511,8 @@ private struct AgentProfilesSection: View {
 private struct EditProfileSheet: View {
     let preferences: Preferences
     let setup: AgentSetupModel
-    let initial: NativeState.AgentProfile?
-    let onSave: (NativeState.AgentProfile) -> Void
+    let initial: AppState.AgentProfile?
+    let onSave: (AppState.AgentProfile) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -577,7 +577,7 @@ private struct EditProfileSheet: View {
                     let trimmed = name.trimmingCharacters(in: .whitespaces)
                     guard !trimmed.isEmpty else { return }
                     let trimmedInstructions = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let saved = NativeState.AgentProfile(
+                    let saved = AppState.AgentProfile(
                         id: initial?.id ?? UUID().uuidString,
                         name: trimmed,
                         agentRaw: agent.profileRaw,

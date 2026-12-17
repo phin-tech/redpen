@@ -1,4 +1,4 @@
-//! Live review bridge and Plan Review store, shared by the native app (`Core`) and the bundled `redpen` CLI / MCP
+//! Live review bridge and Plan Review store, shared by the app (`Core`) and the bundled `redpen` CLI / MCP
 //! server. Kept as atomic JSON files under `<data>/live/` and `<data>/plans/` so it never conflicts with `data.sqlite`
 //! migrations, survives app restarts, and works across processes.
 

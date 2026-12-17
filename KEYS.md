@@ -49,7 +49,7 @@ is a command's `key` there; add a key by adding it to its command.
 | ⇧⌘W | Close Tab (Pull Request menu) | `commands` holds it to its item; `run-command tab.close`. The driver's ⇧⌘W is taken by the menus yet closes nothing (cause not found), so the key wants the foreground |
 | ⇧⌘] / ⇧⌘[ | Next / previous tab (Go menu) | yes |
 | ⌘= / ⌘- / ⌘0 | Bigger, smaller, actual-size text (View menu) | yes (`expect-ui-text`) |
-| j k, G, g g, o, y, s l/t/m, d, u, r, /, a, c, i, ⇧C, q, v, w, n, ] [, g 1…9, x… m… | Single keys in the lists, as the GPUI app's (`SingleKeys.swift`); never in a text field, sheet, palette or tour; off in Settings › General | through the router (`key` steps, `ui-focus`); the real NSEvent monitor needs the foreground |
+| j k, G, g g, o, y, s l/t/m, d, u, r, /, a, c, i, ⇧C, q, v, w, n, ] [, g 1…9, x… m… | Single keys in the lists (`SingleKeys.swift`); never in a text field, sheet, palette or tour; off in Settings › General | through the router (`key` steps, `ui-focus`); the real NSEvent monitor needs the foreground |
 | x, e, p, ⇧D, ⇧V, t, a in the diff | Viewed, resolve, promote, delete, validate, tour, ask (j k ⇧J ⇧K n ⇧S r ⇧E stay the diff's own) | `x` yes; the rest map to commands (`ui-keys-check`) |
 | Space | The leader menu: a panel of groups (p, c, q, x, s, v, t, g, /, f, m, r, :, h), Delete back, Escape closes | yes (`expect-ui-leader`) |
 | Return / ← → / Escape on a guide's card | Next, back, end | foreground (`ui-guide-next`/`-back`/`-end` hidden) |
@@ -64,7 +64,7 @@ is a command's `key` there; add a key by adding it to its command.
 | ⌃⌘R, or r in the diff | Reply… to the selected note, or Answer the Comment… selected | `commands` holds it to its item; `r` yes, as a key sent to the diff |
 | ⌃⌘E, or ⇧E in the diff | Edit Note… | `commands` holds it to its item; `E` yes, as a key sent to the diff |
 | ⌥⌘P on an Answer | Post Reply (the item Add to Review becomes) | `commands`; refused as driven |
-| ⌃⌥⌘V | Validate the Comment… (Changes; the GPUI app's ⇧V, a single key the native diff doesn't take) | `commands` holds it to its item; `ai-validate…` steps |
+| ⌃⌥⌘V | Validate the Comment… (Changes) | `commands` holds it to its item; `ai-validate…` steps |
 | Return in a tour stop's box | Ask the agent about that stop | `ai-tour-ask` sends as it does |
 | ⌃⌘] / ⌃⌘[ | Next / Previous Conflict (Changes › Conflicts) | `commands` holds it to its item |
 | ⌃⌥⌘← / ⌃⌥⌘→ | Keep Current / Keep Incoming, for the conflict shown | yes (`key ctrl-opt-cmd-left` in the `conflicts-` drive) |
@@ -74,6 +74,6 @@ is a command's `key` there; add a key by adding it to its command.
 | ⌥⌘Return | Finish the Merge / Apply and Continue (conflicts). ⇧⌘Return would read better, but the menus give it to ⌘Return's Send a Round | yes (`key opt-cmd-return`) |
 | ⌘Return | Review… in a pull request's changes, Send a Round… in Local Changes (Add the note while one's being written) | `commands` holds it to its item; `run-command changes.review` in the `round-` drive |
 | ⌃⇧1 … ⌃⇧9 | Open With your first nine commands (Pull Request › Open With) | `commands` holds it to its item; `shell-open-with` runs one |
-| ⌃⌥⌘Space | From any app: bring Red Pen Native forward (`hotkey` in the settings file, Settings › General; not a menu key) | registering a stand-in key and its handler are (`shell-hotkey-register`, `shell-hotkey-press`); a real press needs the foreground |
+| ⌃⌥⌘Space | From any app: bring Red Pen forward (`hotkey` in the settings file, Settings › General; not a menu key) | registering a stand-in key and its handler are (`shell-hotkey-register`, `shell-hotkey-press`); a real press needs the foreground |
 
 "Foreground" rows are SwiftUI key handling, which needs the app active; they wait for a run Sam allows.

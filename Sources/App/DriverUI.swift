@@ -86,7 +86,7 @@ extension Driver.Probe {
         case "ui-tabs-clear":
             Tabs.kept = []
         case "ui-restore":
-            NativeState.shared.reread()
+            AppState.shared.reread()
             model.selectedPull = nil
             model.reviewing.showing = .description
             Tabs.restore(model)
@@ -101,10 +101,10 @@ extension Driver.Probe {
             check(tab.showing == words[1], "tab \(tab.key) shows \(tab.showing), expected \(words[1])")
         case "ui-text":
             guard let size = Double(rest) else { return fail("ui-text wants a size") }
-            NativeState.shared.stored.textSize = size
+            AppState.shared.stored.textSize = size
             try? await Task.sleep(for: .seconds(0.5))
         case "expect-ui-text":
-            let size = NativeState.shared.stored.textSize
+            let size = AppState.shared.stored.textSize
             check(abs(size - (Double(rest) ?? -1)) < 0.001, "text size \(size), expected \(rest)")
         case "expect-ui-diff-line":
             let table = tables(in: window).first { $0 is DiffTable }
@@ -233,7 +233,7 @@ extension Driver.Probe {
     }
 
     /// Writes the String Catalog with `catalogKeys`, keeping any translations already in it. English is the key
-    /// and the source language, as the GPUI app's `locales/app.toml` is.
+    /// and the source language, as the old app's `locales/app.toml` is.
     private func writeStrings(to path: String) -> Bool {
         let url = URL(filePath: path)
         var strings: [String: Any] = [:]

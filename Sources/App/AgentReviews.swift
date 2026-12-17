@@ -180,7 +180,7 @@ final class ValidateModel {
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in stopValidators() }
-        // The last choice is kept, as the GPUI app keeps it in its state file; a driven run, the same app as Sam's,
+        // The last choice is kept, as the old app keeps it in its state file; a driven run, the same app as Sam's,
         // neither reads nor keeps it.
         let defaults = UserDefaults.standard
         if !Driver.isDriving, let kept = defaults.string(forKey: "validator.agent"), let agent = AgentChoice(key: kept) {

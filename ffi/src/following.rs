@@ -173,16 +173,16 @@ mod tests {
             .database()
             .add_account(Forge::GitHub, "github.com", "me", TokenSource::Gh)
             .unwrap();
-        let forgejo = core
+        let gitea = core
             .database()
             .add_account(
-                Forge::Forgejo,
+                Forge::Gitea,
                 "git.example.com",
-                "bender",
+                "sam",
                 TokenSource::Keychain,
             )
             .unwrap();
-        (core, github, forgejo)
+        (core, github, gitea)
     }
 
     fn rows(core: &Core) -> Vec<crate::PullRow> {
@@ -211,11 +211,11 @@ mod tests {
 
     #[test]
     fn a_repository_is_followed_through_the_account_on_its_host_or_the_one_chosen() {
-        let (core, github, forgejo) = core_with_accounts();
+        let (core, github, gitea) = core_with_accounts();
         let by_address = core
             .follow_repository("https://git.example.com/sam/tool".into(), Some(github))
             .unwrap();
-        assert_eq!(by_address.account, forgejo);
+        assert_eq!(by_address.account, gitea);
         assert_eq!(by_address.repo, "sam/tool");
         let chosen = core
             .follow_repository("zed-industries/zed".into(), Some(github))

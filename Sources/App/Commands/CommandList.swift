@@ -29,7 +29,7 @@ enum AppCommands {
             UpdateChecker.shared.checkForUpdates()
         },
         AppCommand(id: "app.add-account", name: "Add Account…", place: MenuPlace(spot: .app),
-                   keywords: ["github", "forgejo", "gitea", "token", "settings"]) { context in
+                   keywords: ["github", "gitea", "token", "settings"]) { context in
             context.model.preferences.pane = .accounts
             context.model.preferences.addingAccount = true
             CommandActions.openSettings?()
@@ -438,7 +438,7 @@ enum AppCommands {
         noteCommand("changes.resolve", "Resolve Note", MenuPlace(spot: .changes, section: 1),
                     key: CommandKey("e", [.command, .option]), keywords: ["reopen", "done"],
                     title: { $0.resolved ? "Reopen Note" : nil }, .resolve),
-        // On an Answer it posts it, as the GPUI app's p does; a reply goes with its note, not in the review.
+        // On an Answer it posts it, as the old app's p does; a reply goes with its note, not in the review.
         noteCommand("changes.promote", "Add to Review", MenuPlace(spot: .changes, section: 1),
                     key: CommandKey("p", [.command, .option]), keywords: ["promote", "post", "answer", "round"],
                     title: { $0.answers != nil ? "Post Reply" : $0.promoted ? "Leave Out of Review" : nil },

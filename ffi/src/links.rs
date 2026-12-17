@@ -1,9 +1,8 @@
 //! Red Pen's links, read into what they open.
 //!
-//! From outside, a web page or another app may open one, so each is something harmless to ask for, as in the GPUI
-//! app's `opened.rs`: a window, Settings, or a pull request by its address. This app's scheme is `redpen-native:`,
-//! since `redpen:` is the GPUI app's, which the browser extension and Open in Red Pen hand pull requests to; with both
-//! installed, macOS gives a scheme to only one app.
+//! From outside, a web page or another app may open one, so each is something harmless to ask for: a
+//! window, Settings, or a pull request by its address. The scheme is `redpen:`, which the browser extension hands pull
+//! requests to; `redpen-native:`, the app's first, still works.
 //!
 //! Inside, the agent writes `redpen:note/12` and `redpen:diff/owner/repo/123/src/pool.rs:11-14` in what it says, as
 //! Red Pen's prompt tells it to; those only move around the app, and come from the Agent panel alone.
@@ -173,7 +172,7 @@ impl Core {
 
 #[uniffi::export]
 impl Core {
-    /// What `url` opens: with `outside`, a `redpen-native:` link macOS handed the app; else one the agent wrote in
+    /// What `url` opens: with `outside`, a `redpen:` link macOS handed the app; else one the agent wrote in
     /// the Agent panel.
     pub fn read_link(&self, url: String, outside: bool) -> Result<RedPenLink, FfiError> {
         if outside {
@@ -229,10 +228,12 @@ mod tests {
     fn a_page_may_ask_only_for_a_window_settings_or_a_pull_request() {
         let core = core();
         let read = |url: &str| core.read_link(url.into(), true).unwrap();
+        assert_eq!(read("redpen:new"), RedPenLink::Window);
+        // The scheme it had at first, which links already written keep.
         assert_eq!(read("redpen-native:new"), RedPenLink::Window);
-        assert_eq!(read("redpen-native://settings/"), RedPenLink::Settings);
+        assert_eq!(read("redpen://settings/"), RedPenLink::Settings);
         assert_eq!(
-            read("redpen-native:pull/https%3A%2F%2Fgithub.com%2Facme%2Fapi%2Fpull%2F12%2Ffiles"),
+            read("redpen:pull/https%3A%2F%2Fgithub.com%2Facme%2Fapi%2Fpull%2F12%2Ffiles"),
             RedPenLink::Pull {
                 repo: "acme/api".into(),
                 number: 12,
@@ -240,7 +241,7 @@ mod tests {
             }
         );
         assert_eq!(
-            read("redpen-native:pull/acme/api%2399"),
+            read("redpen:pull/acme/api%2399"),
             RedPenLink::Pull {
                 repo: "acme/api".into(),
                 number: 99,
@@ -248,24 +249,26 @@ mod tests {
             }
         );
         assert_eq!(
-            read("redpen-native:local/%2Ftmp%2Fmy%20repo"),
+            read("redpen:local/%2Ftmp%2Fmy%20repo"),
             RedPenLink::Local {
                 folder: "/tmp/my repo".into(),
             }
         );
         assert_eq!(
-            read("redpen-native:plan/auth-redesign"),
+            read("redpen:plan/auth-redesign"),
             RedPenLink::Plan {
                 id: "auth-redesign".into(),
             }
         );
         assert_eq!(read("redpen:new"), RedPenLink::Window);
+        // The scheme it had at first, which links already written keep.
+        assert_eq!(read("redpen-native:new"), RedPenLink::Window);
         assert_eq!(read("redpen://settings/"), RedPenLink::Settings);
         for refused in [
-            "redpen-native:note/1",
-            "redpen-native:diff/acme/api/12/a.rs:1",
+            "redpen:note/1",
+            "redpen:diff/acme/api/12/a.rs:1",
             "https://example.com",
-            "redpen-native:pull/nonsense",
+            "redpen:pull/nonsense",
         ] {
             assert!(
                 matches!(read(refused), RedPenLink::Nothing { .. }),

@@ -5,7 +5,7 @@ use redpen_core::tours::NodeKind;
 
 use crate::{Core, FfiError};
 
-/// A tour an agent made of the changes, as the native app shows it.
+/// A tour an agent made of the changes, as the app shows it.
 #[derive(uniffi::Record)]
 pub struct TourView {
     /// Changes with each tour made, and names its thread.

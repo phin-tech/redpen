@@ -11,7 +11,7 @@ use redpen_core::rounds;
 use crate::review::{ReviewVerdict, promoted};
 use crate::{Core, FfiError};
 
-/// What a note sent in a round keeps for where it went, with the round's id after it, as the GPUI app writes it.
+/// What a note sent in a round keeps for where it went, with the round's id after it, as the old app writes it.
 const ROUND_LINK: &str = "redpen:round/";
 
 /// A round as it would be sent: what the agent reads, and the notes in it.

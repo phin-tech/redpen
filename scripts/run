@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the native app on a copy of Red Pen's data, never the data itself: notes, holds and conversations made here stay
+# Runs the app on a copy of Red Pen's data, never the data itself: notes, holds and conversations made here stay
 # in the copy, `.data/`, laid out as `~/.config/redpen` is. `scripts/run --fresh` takes the copy again.
 #
 # The agent's tools are the `redpen` command the build makes (`redpen mcp`), pointed at the copy.

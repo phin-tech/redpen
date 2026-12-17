@@ -1,7 +1,7 @@
 //! Review a Pull Request…: a pull request that asks nothing of you, picked by `owner/name#12` or its address, kept per
-//! Account and listed under Picked, as the GPUI app's `picks.rs` and `Queue::pick` do.
+//! Account and listed under Picked, as the old app's `picks.rs` and `Queue::pick` do.
 //!
-//! Unlike the GPUI app, a picked pull request that's closed or merged stays listed, with its state, so it can be
+//! Unlike the old app, a picked pull request that's closed or merged stays listed, with its state, so it can be
 //! reopened from here or looked back on; Stop Reviewing lets it go. The core's `Pull` has no state, so a picked one's
 //! is kept beside the database, in `picked.toml` in the data folder, by key, for those that aren't open. While it's
 //! closed it asks nothing of anyone, so it's listed only as picked, even if it's yours or still asks for a review.
@@ -54,7 +54,7 @@ pub fn names_pull(text: String) -> bool {
     redpen_core::pull_to_pick(&text).is_some()
 }
 
-/// The state a Forge's REST answer for one pull request says: GitHub's, Forgejo's and Gitea's all have `state` and
+/// The state a Forge's REST answer for one pull request says: GitHub's and Gitea's both have `state` and
 /// `merged`.
 fn state_in(json: &serde_json::Value) -> PullState {
     let merged = json.get("merged").and_then(serde_json::Value::as_bool) == Some(true)
@@ -76,7 +76,7 @@ fn ask_state(account: &Account, repo: &str, number: u64) -> anyhow::Result<PullS
     let base = match account.forge {
         Forge::GitHub if account.host == "github.com" => "https://api.github.com".to_string(),
         Forge::GitHub => format!("https://{}/api/v3", account.host),
-        Forge::Forgejo | Forge::Gitea => format!("https://{}/api/v1", account.host),
+        Forge::Gitea => format!("https://{}/api/v1", account.host),
     };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
@@ -454,7 +454,7 @@ mod tests {
     fn text_naming_a_pull_request_is_told_from_text_that_doesnt() {
         assert!(names_pull("o/r#4".into()));
         assert!(names_pull(" https://github.com/o/r/pull/4/files ".into()));
-        assert!(names_pull("https://git.phin.tech/o/r/pulls/4".into()));
+        assert!(names_pull("https://git.example.com/o/r/pulls/4".into()));
         assert!(!names_pull("o/r".into()));
         assert!(!names_pull("hello".into()));
         assert!(!names_pull("o/r#0".into()));
@@ -490,12 +490,12 @@ mod tests {
     fn picking_on_a_host_with_no_account_says_to_add_one() {
         let error = with_github()
             .pick_made_up(
-                "https://git.phin.tech/o/r/pulls/4".into(),
+                "https://git.example.com/o/r/pulls/4".into(),
                 "x".into(),
                 PullState::Open,
             )
             .unwrap_err();
-        assert!(error.to_string().contains("no Account on git.phin.tech"));
+        assert!(error.to_string().contains("no Account on git.example.com"));
         let error = core()
             .pick_made_up("o/r#4".into(), "x".into(), PullState::Open)
             .unwrap_err();

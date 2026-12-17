@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-/// Welcome to Red Pen, as the GPUI app's `welcome.rs`: a few steps shown once, at a first launch with no Accounts, and
+/// Welcome to Red Pen, as the old app's `welcome.rs`: a few steps shown once, at a first launch with no Accounts, and
 /// again from the Help menu. What the lists hold, signing in, the keys worth knowing first (with made-up pull requests
 /// to try them on), and the menu bar and Open at Login.
 struct WelcomeView: View {
@@ -46,7 +46,7 @@ struct WelcomeView: View {
                     case 0: WelcomeLists()
                     case 1: WelcomeSignIn(model: model)
                     case 2: WelcomeKeys(onStartTour: {
-                        NativeState.shared.stored.welcomed = true
+                        AppState.shared.stored.welcomed = true
                         dismiss()
                         Guides.shared.take(.overview)
                     })
@@ -83,7 +83,7 @@ struct WelcomeView: View {
                         .keyboardShortcut(.defaultAction)
                 } else {
                     Button("Done") {
-                        NativeState.shared.stored.welcomed = true
+                        AppState.shared.stored.welcomed = true
                         dismiss()
                     }
                     .buttonStyle(.borderedProminent)
@@ -162,8 +162,8 @@ private struct Term: View {
 private struct WelcomeLists: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Red Pen keeps you on top of pull requests in two lists, from every account you add, on GitHub, "
-                 + "Forgejo or Gitea.")
+            Text("Red Pen keeps you on top of pull requests in two lists, from every account you add, on GitHub "
+                 + "or Gitea.")
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 4)
             Term(name: "Review Queue",
@@ -192,7 +192,7 @@ private struct WelcomeSignIn: View {
     var body: some View {
         let accounts = model.preferences.accounts
         VStack(alignment: .leading, spacing: 14) {
-            Text("Connect GitHub, Forgejo, or Gitea to fetch your pull requests. Tokens are stored in your Mac’s Keychain.")
+            Text("Connect GitHub or Gitea to fetch your pull requests. Tokens are stored in your Mac’s Keychain.")
                 .foregroundStyle(.secondary)
 
             if !accounts.isEmpty {
@@ -243,7 +243,6 @@ private struct WelcomeSignIn: View {
                     Spacer()
                     Picker("Forge", selection: $forge) {
                         Text("GitHub").tag(ForgeKind.gitHub)
-                        Text("Forgejo").tag(ForgeKind.forgejo)
                         Text("Gitea").tag(ForgeKind.gitea)
                     }
                     .labelsHidden()
@@ -298,7 +297,7 @@ private struct WelcomeSignIn: View {
             if err == nil {
                 token = ""
                 host = ""
-                NativeState.shared.stored.welcomed = true
+                AppState.shared.stored.welcomed = true
             }
             return err
         }
@@ -311,7 +310,7 @@ private struct WelcomeSignIn: View {
             problem = await action()
             working = false
             if problem == nil {
-                NativeState.shared.stored.welcomed = true
+                AppState.shared.stored.welcomed = true
                 await model.refresh()
             }
         }

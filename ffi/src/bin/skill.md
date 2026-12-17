@@ -1,13 +1,13 @@
 ---
 name: redpen
-description: Run live code reviews (Local Changes) and interactive Plan Reviews with the user in Red Pen Native over MCP or the `redpen` CLI. Use when you've finished a change or written a plan/spec for the user to review, when the user mentions Red Pen, review notes, plan review, or a round of feedback, or asks you to wait for their review.
+description: Run live code reviews (Local Changes) and interactive Plan Reviews with the user in Red Pen over MCP or the `redpen` CLI. Use when you've finished a change or written a plan/spec for the user to review, when the user mentions Red Pen, review notes, plan review, or a round of feedback, or asks you to wait for their review.
 ---
 
-<!-- From Red Pen Native {version}. `redpen skill install` updates it. -->
+<!-- From Red Pen {version}. `redpen skill install` updates it. -->
 
-# Live Code & Plan Review with Red Pen Native
+# Live Code & Plan Review with Red Pen
 
-Red Pen Native lets the user review your local git branch (**Local Changes**) and your written Markdown plans (**Plan Review**) live, side-by-side with you. Prefer the **Red Pen MCP server** (`redpen mcp`) when its tools are available; fall back to the `redpen` CLI otherwise.
+Red Pen lets the user review your local git branch (**Local Changes**) and your written Markdown plans (**Plan Review**) live, side-by-side with you. Prefer the **Red Pen MCP server** (`redpen mcp`) when its tools are available; fall back to the `redpen` CLI otherwise.
 
 ## Connecting the MCP server
 
@@ -23,9 +23,9 @@ Or run `redpen doctor` to verify your CLI link, skills, database, and MCP handsh
 
 ### Over MCP (preferred)
 
-1. **Open the branch live:** Call `open_local` with the clone's absolute path (or `.`) so Red Pen Native focuses it.
+1. **Open the branch live:** Call `open_local` with the clone's absolute path (or `.`) so Red Pen focuses it.
 2. **Optional guided tour:** For non-trivial changes, call `start_tour` so the user gets a narrative walkthrough + optional flow diagram.
-3. **Wait for a round:** Call `wait_for_round` (`folder: "."`, `timeout: 90`, max `110`). Red Pen Native displays an **`Agent listening`** pill while you wait. If it times out, call `wait_for_round` again.
+3. **Wait for a round:** Call `wait_for_round` (`folder: "."`, `timeout: 90`, max `110`). Red Pen displays an **`Agent listening`** pill while you wait. If it times out, call `wait_for_round` again.
 4. **Address every note in the round:**
    - Fix the code, then call `add_note` with `reply_to: <id>` explaining what changed, and `resolve_note` (`id: <id>`).
    - If you disagree or need a decision, reply with `add_note(reply_to: <id>)` and leave it open.
@@ -33,7 +33,7 @@ Or run `redpen doctor` to verify your CLI link, skills, database, and MCP handsh
 
 ### Over CLI (fallback)
 
-1. `redpen open .` — focus the clone in Red Pen Native.
+1. `redpen open .` — focus the clone in Red Pen.
 2. Start `redpen poll .` in the background (it also shows **`Agent listening`** in the app). Exit codes: `0` feedback, `3` looks good (stop), `2` timed out, `1` error.
 3. For each note `#<id>`: fix it, then `redpen reply . <id> "What you changed"` and `redpen resolve <id>`. Leave open anything you disagree with.
 4. Run `redpen poll .` again.
@@ -44,9 +44,9 @@ Use Plan Review to get structured, inline feedback and explicit approval on a pl
 
 ### Over MCP (preferred)
 
-1. **Open the plan live:** Call `open_plan` with `title` and either `file` (e.g. `PLAN.md`) or `markdown` (inline text). Red Pen Native opens it immediately in the **Plans** section.
+1. **Open the plan live:** Call `open_plan` with `title` and either `file` (e.g. `PLAN.md`) or `markdown` (inline text). Red Pen opens it immediately in the **Plans** section.
 2. **Pin open questions (optional):** Call `add_plan_note` with `quote` (or `line`), `body`, and optional `options` (plus `multi_select: true`) for clickable multiple-choice questions right on the plan.
-3. **Wait for review:** Call `wait_for_plan_review` (`id`, `timeout: 90`, max `110`). Red Pen Native shows **`Agent listening`** on the plan. The user can highlight text to comment, suggest replacements (`Replace with:`), or mark deletions, answer multiple-choice pills, and submit a round.
+3. **Wait for review:** Call `wait_for_plan_review` (`id`, `timeout: 90`, max `110`). Red Pen shows **`Agent listening`** on the plan. The user can highlight text to comment, suggest replacements (`Replace with:`), or mark deletions, answer multiple-choice pills, and submit a round.
 4. **Iterate:**
    - Update the plan with `update_plan` (preserving notes and bumping the revision), or edit the file on disk and call `update_plan`.
    - Reply to each note with `reply_plan_note` (and `resolve: true` when addressed).
@@ -54,7 +54,7 @@ Use Plan Review to get structured, inline feedback and explicit approval on a pl
 
 ### Over CLI (fallback)
 
-- `redpen plan PLAN.md --wait --json` opens `PLAN.md` in Red Pen Native and blocks until the user submits a round or approves, printing structured JSON on stdout.
+- `redpen plan PLAN.md --wait --json` opens `PLAN.md` in Red Pen and blocks until the user submits a round or approves, printing structured JSON on stdout.
 
 ## Rules
 

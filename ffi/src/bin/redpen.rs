@@ -1,8 +1,8 @@
-//! Bundled `redpen` CLI and MCP server for Red Pen Native (`Contents/Helpers/redpen`).
+//! Bundled `redpen` CLI and MCP server for Red Pen (`Contents/Helpers/redpen`).
 //!
 //! Wraps `redpen_mcp` so every standard Red Pen command and MCP tool works standalone, and extends it with:
-//! - Live review heartbeats (`Agent listening` in Red Pen Native) on `wait_for_round`, `wait_for_plan_review`, and `poll`
-//! - `open_local` / `redpen open [folder]` to focus Local Changes in Red Pen Native
+//! - Live review heartbeats (`Agent listening` in Red Pen) on `wait_for_round`, `wait_for_plan_review`, and `poll`
+//! - `open_local` / `redpen open [folder]` to focus Local Changes in Red Pen
 //! - `local_diff` so MCP agents can inspect Local Changes diffs directly
 //! - Full Plan Review tools (`open_plan`, `update_plan`, `list_plan_notes`, `add_plan_note`, `reply_plan_note`,
 //!   `resolve_plan_note`, `wait_for_plan_review`) and `redpen plan <file> [--wait] [--json]`
@@ -78,13 +78,13 @@ fn run(words: &[String]) -> i32 {
     match first {
         None | Some("help") | Some("--help") | Some("-h") => {
             println!(
-                "{}\n\nRed Pen Native extras:\n  open [folder]            focuses Local Changes in Red Pen Native\n  plan <file|-> [--title T] [--id ID] [--wait] [--timeout S] [--json]\n                           opens a Markdown plan in Red Pen Native (and waits for review with --wait)\n  hook exit-plan           Claude Code ExitPlanMode hook entry point (reads hook JSON on stdin)\n  hook install             installs the ExitPlanMode hook into ~/.claude/settings.json\n  pane state <folder>      prints Local Changes and their notes as JSON, for a review drawn outside the app\n  pane note <folder> <path> <line> old|new <text>\n                           writes a note on a line of them\n  pane include <id> on|off puts a note in the next round, or leaves it out\n  pane resolve <id>        resolves a note\n  pane send <folder> approve|changes [summary]\n                           sends the round to the agent waiting for it\n  doctor                   checks CLI link, PATH, skills, database, and MCP handshake",
+                "{}\n\nExtras:\n  open [folder]            focuses Local Changes in Red Pen\n  plan <file|-> [--title T] [--id ID] [--wait] [--timeout S] [--json]\n                           opens a Markdown plan in Red Pen (and waits for review with --wait)\n  hook exit-plan           Claude Code ExitPlanMode hook entry point (reads hook JSON on stdin)\n  hook install             installs the ExitPlanMode hook into ~/.claude/settings.json\n  pane state <folder>      prints Local Changes and their notes as JSON, for a review drawn outside the app\n  pane note <folder> <path> <line> old|new <text>\n                           writes a note on a line of them\n  pane include <id> on|off puts a note in the next round, or leaves it out\n  pane resolve <id>        resolves a note\n  pane send <folder> approve|changes [summary]\n                           sends the round to the agent waiting for it\n  doctor                   checks CLI link, PATH, skills, database, and MCP handshake",
                 redpen_mcp::USAGE
             );
             0
         }
         Some("--version") | Some("-V") => {
-            println!("redpen {} (Red Pen Native)", redpen_core::VERSION);
+            println!("redpen {}", redpen_core::VERSION);
             0
         }
         Some("skill") => answered(skill_command(words).map(|text| (text, 0))),
@@ -207,7 +207,7 @@ fn answered(answer: Result<(String, i32), String>) -> i32 {
     }
 }
 
-// MARK: URL opening (`redpen-native:...`)
+// MARK: URL opening (`redpen:...`)
 
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -240,12 +240,9 @@ fn open_command(words: &[String]) -> Result<String, String> {
     let target = words.get(1).map(String::as_str).unwrap_or(".");
     let checkout = Checkout::open(Path::new(target)).map_err(|e| e.to_string())?;
     let path = checkout.root.display().to_string();
-    let url = format!("redpen-native:local/{}", percent_encode(&path));
+    let url = format!("redpen:local/{}", percent_encode(&path));
     open_url(&url)?;
-    Ok(format!(
-        "Opened {} ({}) in Red Pen Native.",
-        path, checkout.branch
-    ))
+    Ok(format!("Opened {} ({}) in Red Pen.", path, checkout.branch))
 }
 
 // MARK: `redpen poll` with live heartbeat
@@ -369,7 +366,7 @@ fn plan_command(data_folder: &Path, words: &[String]) -> Result<(String, i32), S
     )
     .map_err(|e| e.to_string())?;
 
-    let url = format!("redpen-native:plan/{}", percent_encode(&plan.id));
+    let url = format!("redpen:plan/{}", percent_encode(&plan.id));
     let _ = open_url(&url);
 
     if !wait {
@@ -379,7 +376,7 @@ fn plan_command(data_folder: &Path, words: &[String]) -> Result<(String, i32), S
         }
         return Ok((
             format!(
-                "Opened plan \"{}\" (id: {}, rev {}) in Red Pen Native.",
+                "Opened plan \"{}\" (id: {}, rev {}) in Red Pen.",
                 plan.title, plan.id, plan.revision
             ),
             0,
@@ -509,7 +506,7 @@ fn hook_exit_plan(data_folder: &Path) -> Result<(String, i32), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    let url = format!("redpen-native:plan/{}", percent_encode(&plan.id));
+    let url = format!("redpen:plan/{}", percent_encode(&plan.id));
     let _ = open_url(&url);
 
     let Some(round) = wait_plan_round(data_folder, &plan.id, None)? else {
@@ -762,7 +759,7 @@ fn extra_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "open_local",
-            "description": "Opens or focuses a local git clone's Local Changes in Red Pen Native so the user can review the branch live.",
+            "description": "Opens or focuses a local git clone's Local Changes in Red Pen so the user can review the branch live.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -783,7 +780,7 @@ fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "wait_for_round",
-            "description": "Waits for the user to send a round of feedback on Local Changes in Red Pen Native. Shows an 'Agent listening' indicator in the app while waiting. Default timeout 90s (max 110s); call again on timeout. Survives app restarts.",
+            "description": "Waits for the user to send a round of feedback on Local Changes in Red Pen. Shows an 'Agent listening' indicator in the app while waiting. Default timeout 90s (max 110s); call again on timeout. Survives app restarts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -794,7 +791,7 @@ fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "open_plan",
-            "description": "Creates or updates a Plan Review session in Red Pen Native from a Markdown file or inline text, and opens it live in the app for the user to annotate and approve.",
+            "description": "Creates or updates a Plan Review session in Red Pen from a Markdown file or inline text, and opens it live in the app for the user to annotate and approve.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -877,7 +874,7 @@ fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "wait_for_plan_review",
-            "description": "Waits for the user to submit a review round or Approve a Plan Review in Red Pen Native. Shows an 'Agent listening' indicator on the plan while waiting. Default timeout 90s (max 110s); call again on timeout.",
+            "description": "Waits for the user to submit a review round or Approve a Plan Review in Red Pen. Shows an 'Agent listening' indicator on the plan while waiting. Default timeout 90s (max 110s); call again on timeout.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1006,10 +1003,10 @@ fn mcp_open_local(args: &Value) -> Result<String, String> {
     let folder = args.get("folder").and_then(Value::as_str).unwrap_or(".");
     let checkout = Checkout::open(Path::new(folder)).map_err(|e| e.to_string())?;
     let path = checkout.root.display().to_string();
-    let url = format!("redpen-native:local/{}", percent_encode(&path));
+    let url = format!("redpen:local/{}", percent_encode(&path));
     open_url(&url)?;
     Ok(format!(
-        "Opened Local Changes for {} ({}) in Red Pen Native.",
+        "Opened Local Changes for {} ({}) in Red Pen.",
         path, checkout.branch
     ))
 }
@@ -1131,10 +1128,10 @@ fn mcp_open_plan(data_folder: &Path, args: &Value) -> Result<String, String> {
         folder.as_deref(),
     )
     .map_err(|e| e.to_string())?;
-    let url = format!("redpen-native:plan/{}", percent_encode(&plan.id));
+    let url = format!("redpen:plan/{}", percent_encode(&plan.id));
     let _ = open_url(&url);
     Ok(format!(
-        "Plan \"{}\" is open in Red Pen Native (id: `{}`, rev {}). Call `wait_for_plan_review(id: \"{}\")` to listen for feedback.",
+        "Plan \"{}\" is open in Red Pen (id: `{}`, rev {}). Call `wait_for_plan_review(id: \"{}\")` to listen for feedback.",
         plan.title, plan.id, plan.revision, plan.id
     ))
 }
@@ -1169,7 +1166,7 @@ fn mcp_update_plan(data_folder: &Path, args: &Value) -> Result<String, String> {
     )
     .map_err(|e| e.to_string())?;
     Ok(format!(
-        "Updated plan \"{}\" (id: `{}`, rev {}). The user sees the new revision live in Red Pen Native.",
+        "Updated plan \"{}\" (id: `{}`, rev {}). The user sees the new revision live in Red Pen.",
         updated.title, updated.id, updated.revision
     ))
 }
@@ -1234,7 +1231,7 @@ fn mcp_add_plan_note(data_folder: &Path, args: &Value) -> Result<String, String>
     )
     .map_err(|e| e.to_string())?;
     Ok(format!(
-        "Added note #{note_id} to plan `{id}`. The user sees it live in Red Pen Native."
+        "Added note #{note_id} to plan `{id}`. The user sees it live in Red Pen."
     ))
 }
 

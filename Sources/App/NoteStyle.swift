@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// How a note's words are set on the diff, from the settings file the GPUI app shares (`note_italic`, `note_font`,
+/// How a note's words are set on the diff, from the settings file the old app shares (`note_italic`, `note_font`,
 /// `note_size`, `note_in_ink`). Notes stay blocks under their lines: a table row can't float beside its code without
-/// covering what's under it, so the GPUI app's floating cards aren't offered.
+/// covering what's under it, so the old app's floating cards aren't offered.
 @MainActor enum NoteWords {
     static let defaultStyle = NoteStyle(italic: true, font: "serif", size: .same, inInk: false)
     /// Read by the diff's cards as they're measured and drawn; `Noting.style` keeps it.
@@ -90,8 +90,7 @@ struct NoteStyleSection: View {
         } header: {
             Text("Notes")
         } footer: {
-            Text(verbatim: "Notes sit under their lines, \(style.italic ? "slanted" : "upright"). The GPUI app reads "
-                + "these too.")
+            Text(verbatim: "Notes sit under their lines, \(style.italic ? "slanted" : "upright").")
                 .foregroundStyle(.secondary)
         }
         .task { await model.loadNoteStyle() }

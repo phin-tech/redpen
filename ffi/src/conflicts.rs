@@ -228,7 +228,7 @@ fn kind(operation: &ConflictOperation) -> ConflictKind {
     }
 }
 
-/// The heading, as the GPUI app's badge says it.
+/// The heading, as the old app's badge says it.
 fn heading(operation: &ConflictOperation) -> String {
     match operation {
         ConflictOperation::Rebase {
@@ -239,7 +239,7 @@ fn heading(operation: &ConflictOperation) -> String {
     }
 }
 
-/// What Continue does, as the GPUI app names it.
+/// What Continue does, as the old app names it.
 fn continue_title(state: &ConflictState) -> String {
     let more = state
         .commits
@@ -261,7 +261,7 @@ fn continue_title(state: &ConflictState) -> String {
     }
 }
 
-/// Asks an agent to propose a resolution for each conflict, as the GPUI app's Ask the Agent about This Commit does,
+/// Asks an agent to propose a resolution for each conflict, as the old app's Ask the Agent about This Commit does,
 /// naming the clone so its `conflicts` and `propose_resolution` tools find it.
 fn prompt(state: &ConflictState) -> String {
     let files: Vec<&str> = state.files.iter().map(|file| file.path.as_str()).collect();

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Rounds: feedback on Local Changes for the agent writing them, kept for `redpen poll` in the clone to hand over, as
-/// the GPUI app sends it (`docs/adr/0002-…`). ⌘Return in Local Changes opens it, as it opens a review of a
+/// the old app sends it (`docs/adr/0002-…`). ⌘Return in Local Changes opens it, as it opens a review of a
 /// pull request.
 @MainActor @Observable
 final class RoundState {

@@ -141,7 +141,7 @@ final class AppModel {
         triggers = TriggerRunner(engine: engine)
         error = failure
         if !Driver.isDriving {
-            folders = NativeState.shared.stored.localFolders.filter {
+            folders = AppState.shared.stored.localFolders.filter {
                 FileManager.default.fileExists(atPath: $0)
             }
         }
@@ -253,7 +253,7 @@ final class AppModel {
         if !folders.contains(folder) {
             folders.append(folder)
             if !Driver.isDriving {
-                NativeState.shared.stored.localFolders = folders
+                AppState.shared.stored.localFolders = folders
             }
         }
         destination = .local(folder)
@@ -297,7 +297,7 @@ struct Engine: Sendable {
     let core: Core
 
     /// The engine over the folder of data `REDPEN_DATA` names (`scripts/run` and the drives give a copy), or else
-    /// Red Pen's own, `~/.config/redpen`, shared with the GPUI app. A scripted run never falls back to it.
+    /// Red Pen's own, `~/.config/redpen`, shared with the old app. A scripted run never falls back to it.
     static func open() throws -> Engine? {
         // The made-up pull requests, in memory (`Examples.swift`).
         if Examples.running { return Engine(core: try Core.examples(folder: Examples.folder.path)) }

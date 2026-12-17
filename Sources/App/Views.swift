@@ -267,7 +267,7 @@ struct QueueList: View {
         .searchable(text: $model.search, tokens: Bindable(model.lists).tokens, isPresented: $model.searchFocused,
                     placement: .sidebar, prompt: "Filter pull requests") { TokenLabel(token: $0) }
         .searchSuggestions { FilterSuggestions(model: model) }
-        // A filter typed whole becomes a token, as the GPUI app's filter bar makes a pill.
+        // A filter typed whole becomes a token, as the old app's filter bar makes a pill.
         .onChange(of: model.search) { model.absorbTokens() }
         .onChange(of: model.lists.tokens) { old, _ in model.tokensChanged(from: old) }
         .onSubmit(of: .search) { model.absorbTokens(all: true) }

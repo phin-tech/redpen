@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Help's tours, as the GPUI app's `guides.rs`: Take a Tour and How To, each a few cards over the window, pointing at
+/// Help's tours, as the old app's `guides.rs`: Take a Tour and How To, each a few cards over the window, pointing at
 /// where things are. Those that show the window run over the made-up pull requests (`Examples.swift`); Local Changes
 /// and the Agent can't run on those, so theirs are told in cards alone, wherever they're asked for.
 enum Guide: String, CaseIterable {

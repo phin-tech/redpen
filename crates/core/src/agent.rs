@@ -19,7 +19,7 @@ the tests a change wants, look for it: the ask comes first.";
 pub fn prompt(command: &str) -> String {
     format!(
         "You're talking with the user inside Red Pen, a Mac app that keeps track of the pull requests waiting on \
-         their review and the ones they've opened, across GitHub, Forgejo and Gitea. Answer about those pull \
+         their review and the ones they've opened, across GitHub and Gitea. Answer about those pull \
          requests: what they change, what's been said on them, and what the user might do next. Keep answers short \
          and in Markdown.\n\n\
          Use only Red Pen's tools, and change no file. If you have Red Pen's MCP tools (review_queue, your_pulls, \

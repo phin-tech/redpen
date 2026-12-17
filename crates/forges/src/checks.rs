@@ -2,7 +2,7 @@
 //! pull request's `Checks` is only their combined state; this asks the Forge for them one by one, now.
 //!
 //! GitHub has check runs (GitHub Actions' jobs and other apps') and the older commit statuses, which external CI posts.
-//! An Actions job's log is a download; another app's check has only what it wrote. Forgejo and Gitea have commit
+//! An Actions job's log is a download; another app's check has only what it wrote. Gitea has commit
 //! statuses, whose logs their API doesn't reach by a status, so there the check's address is given instead.
 
 use anyhow::Context as _;
@@ -51,7 +51,7 @@ pub fn checks(account: &Account, pull: &Pull) -> anyhow::Result<Vec<Check>> {
             checks.extend(statuses_of(&statuses)?);
             checks
         }
-        Forge::Forgejo | Forge::Gitea => {
+        Forge::Gitea => {
             let statuses = get(
                 &format!(
                     "https://{}/api/v1/repos/{}/commits/{}/status",
@@ -77,7 +77,7 @@ pub fn log(account: &Account, pull: &Pull, check: &Check) -> anyhow::Result<Stri
     let Some(job) = check.job else {
         anyhow::bail!(match account.forge {
             Forge::GitHub => "only GitHub Actions' checks have a log on GitHub".to_string(),
-            Forge::Forgejo | Forge::Gitea => format!(
+            Forge::Gitea => format!(
                 "{} doesn't give a check's log by its status; it's at the check's address",
                 account.host
             ),
@@ -223,7 +223,7 @@ struct Status {
     description: Option<String>,
 }
 
-/// Commit statuses from a combined status, GitHub's or Forgejo's and Gitea's, which share its shape, the latest of each
+/// Commit statuses from a combined status, GitHub's or Gitea's, which share its shape, the latest of each
 /// context only.
 pub(crate) fn statuses_of(json: &serde_json::Value) -> anyhow::Result<Vec<Check>> {
     let combined = match json.get("statuses") {

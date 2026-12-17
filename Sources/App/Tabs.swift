@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// Pull requests kept in tabs over the pull request's column, as the GPUI app's strip of Tabs: one opened on purpose
+/// Pull requests kept in tabs over the pull request's column, as the old app's strip of Tabs: one opened on purpose
 /// (Keep in a Tab, ⌘T) stays there, with what it was showing, until it's closed, and the tabs are there again at the
-/// next launch (`NativeState`). Selecting a row that isn't kept shows it as before, in no tab.
+/// next launch (`AppState`). Selecting a row that isn't kept shows it as before, in no tab.
 ///
 /// They're tabs in the window rather than the Mac's window tabs: each of those is a window of its own, and this
 /// window's lists, selection, changes and Agent panel are one model that every command acts on, so a pull request per
 /// window would need the whole window again for each.
 @MainActor
 enum Tabs {
-    static var kept: [NativeState.KeptTab] {
-        get { NativeState.shared.stored.tabs }
-        set { NativeState.shared.stored.tabs = newValue }
+    static var kept: [AppState.KeptTab] {
+        get { AppState.shared.stored.tabs }
+        set { AppState.shared.stored.tabs = newValue }
     }
 
     static func isKept(_ key: String?) -> Bool { key.map { key in kept.contains { $0.key == key } } ?? false }
@@ -19,8 +19,8 @@ enum Tabs {
     /// Keeps the selected pull request in a tab.
     static func keep(_ pull: PullRow, _ model: AppModel) {
         guard !isKept(pull.key) else { return }
-        kept.append(NativeState.KeptTab(key: pull.key, title: pull.title, showing: model.reviewing.showing.rawValue))
-        NativeState.shared.stored.activeTab = pull.key
+        kept.append(AppState.KeptTab(key: pull.key, title: pull.title, showing: model.reviewing.showing.rawValue))
+        AppState.shared.stored.activeTab = pull.key
     }
 
     /// Closes the tab of `key`, going to the tab beside it if it was the one shown.
@@ -31,12 +31,12 @@ enum Tabs {
         if let beside = kept[safe: at] ?? kept[safe: at - 1] {
             go(to: beside, model)
         } else {
-            NativeState.shared.stored.activeTab = nil
+            AppState.shared.stored.activeTab = nil
         }
     }
 
     /// Shows a kept tab: its pull request, as it was showing, in a Place that lists it.
-    static func go(to tab: NativeState.KeptTab, _ model: AppModel) {
+    static func go(to tab: AppState.KeptTab, _ model: AppModel) {
         // A tab gone back to is shown in the lists too, so a filter hiding it is cleared rather than left to take
         // the selection to its first row.
         if !model.visibleSections.contains(where: { $0.pulls.contains { $0.key == tab.key } }) {
@@ -46,7 +46,7 @@ enum Tabs {
         }
         model.selectedPull = tab.key
         if let showing = PullShowing(rawValue: tab.showing) { model.reviewing.showing = showing }
-        NativeState.shared.stored.activeTab = tab.key
+        AppState.shared.stored.activeTab = tab.key
     }
 
     /// The tab `offset` along from the one shown, round the ends.
@@ -59,7 +59,7 @@ enum Tabs {
 
     /// At launch: the tab shown last, once the lists are read.
     static func restore(_ model: AppModel) {
-        guard let key = NativeState.shared.stored.activeTab, let tab = kept.first(where: { $0.key == key }) else {
+        guard let key = AppState.shared.stored.activeTab, let tab = kept.first(where: { $0.key == key }) else {
             return
         }
         go(to: tab, model)
@@ -118,7 +118,7 @@ struct TabStrip: View {
 }
 
 private struct TabButton: View {
-    let tab: NativeState.KeptTab
+    let tab: AppState.KeptTab
     let shown: Bool
     let model: AppModel
     @State private var hovering = false

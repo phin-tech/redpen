@@ -45,7 +45,7 @@ fn failed(error: &anyhow::Error) -> FfiError {
     FfiError::Other(format!("{error:#}"))
 }
 
-/// A step of a fetch, in words. The GPUI app says these through its translations; these are its English.
+/// A step of a fetch, in words. These are in English.
 pub(crate) fn step_said(host: &str, step: Step) -> String {
     let what = |search: Search| match search {
         Search::AskedOfYou => "pull requests asked of you",
@@ -83,7 +83,7 @@ impl Core {
         Ok((pull, account))
     }
 
-    /// Keeps what each Account fetched, as the GPUI app's `Queue::take` does, running the Hooks on what's new
+    /// Keeps what each Account fetched, as the old app's `Queue::take` does, running the Hooks on what's new
     /// (`hooks.rs`), less the repositories Settings leaves out, which come with Settings.
     pub(crate) fn take(
         &self,

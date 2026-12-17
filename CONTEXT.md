@@ -6,7 +6,7 @@ they've opened.
 ## Language
 
 **Forge**:
-A place pull requests live and are reviewed: GitHub, a Forgejo or a Gitea. Everything below means the same on each.
+A place pull requests live and are reviewed: GitHub or a Gitea. Everything below means the same on each.
 _Avoid_: host, provider, GitHub (when any forge is meant)
 
 **Account**:
@@ -129,7 +129,7 @@ _Avoid_: allowlist, whitelist, filter (which is the queue's search)
 
 **Command**:
 Something the app does, by name (`queue.open`), which a menu item, a key or the palette runs.
-_Avoid_: action, which is GPUI's word for the message that carries one
+_Avoid_: action
 
 **Hook**:
 A program of your own that Red Pen runs when something happens on a pull request, such as your reviewing it. Listed

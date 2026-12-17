@@ -1,6 +1,6 @@
-//! Forgejo and Gitea, which share an API. Their search finds the pull requests across every repository, but says
+//! Gitea, whose search finds the pull requests across every repository, but says
 //! little about each, so each one then takes a few calls of its own: the pull request, its reviews and its checks.
-//! Neither sends ETags, so every refresh asks again in full.
+//! It sends no ETags, so every refresh asks again in full.
 
 use std::collections::BTreeMap;
 
@@ -43,7 +43,7 @@ fn api<'a>(account: &Account, token: &'a str) -> Api<'a> {
     }
 }
 
-/// A review as Forgejo's and Gitea's reviews API takes it, which puts each comment on one line: the last of its lines.
+/// A review as Gitea's reviews API takes it, which puts each comment on one line: the last of its lines.
 pub(crate) fn review_json(pull: &Pull, review: &redpen_core::notes::Review) -> serde_json::Value {
     let event = match review.verdict {
         Verdict::Approved => "APPROVED",
@@ -73,7 +73,7 @@ pub(crate) fn review_json(pull: &Pull, review: &redpen_core::notes::Review) -> s
     })
 }
 
-/// What `pull` changes, which Forgejo and Gitea give as a file beside the pull request.
+/// What `pull` changes, which Gitea gives as a file beside the pull request.
 pub fn diff(account: &Account, token: &str, pull: &Pull) -> anyhow::Result<String> {
     let api = api(account, token);
     let url = format!(
@@ -613,8 +613,8 @@ mod tests {
     fn a_pull_request_and_its_reviews_become_a_pull() {
         let detail: Detail = serde_json::from_str(
             r#"{
-                "number": 4, "title": "Add Forgejo", "html_url": "https://git.phin.tech/sam/redpen/pulls/4",
-                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def", "ref": "forgejo"}, "body": "Adds Forgejo.", "labels": [{"name": "feature", "color": "00AABB"}],
+                "number": 4, "title": "Add Gitea", "html_url": "https://git.example.com/sam/redpen/pulls/4",
+                "user": {"login": "ana"}, "draft": false, "mergeable": false, "head": {"sha": "def", "ref": "gitea"}, "body": "Adds Gitea.", "labels": [{"name": "feature", "color": "00AABB"}],
                 "created_at": "2026-11-03T09:00:00Z", "updated_at": "2026-11-04T12:00:00Z",
                 "requested_reviewers": [{"login": "me"}],
                 "requested_reviewers_teams": [{"name": "platform", "organization": {"name": "phin-tech"}}]
@@ -654,7 +654,7 @@ mod tests {
         assert!(pull.conflicts);
         assert_eq!(
             (pull.body.as_str(), pull.branch.as_str()),
-            ("Adds Forgejo.", "forgejo")
+            ("Adds Gitea.", "gitea")
         );
         assert_eq!(pull.labels, [redpen_core::Label::new("feature", "00aabb")]);
         assert_eq!(pull.activity.to_string(), "2026-11-04T12:00:00Z");

@@ -1,4 +1,4 @@
-//! Installing the `redpen` command and the agent skill that runs it, as the GPUI app's `cli.rs` does from Settings. The
+//! Installing the `redpen` command and the agent skill that runs it, as the old app's `cli.rs` does from Settings. The
 //! command is a link in `~/.local/bin` (`redpen_core::cli`) to Red Pen's own binary, the one `REDPEN_BINARY` names, since
 //! this app has no command line of its own. The skill is that binary's: `redpen skill` prints it and
 //! `redpen skill install <folder>` writes it, so it always matches the command it tells an agent to run.

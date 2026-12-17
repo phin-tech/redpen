@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the app: the engine's lints and tests, one build, then every slice's drive (`scripts/drives/<name>.sh`) hidden,
+# Checks the app: the lints and tests of the engine and `ffi/`, one build, then every slice's drive (`scripts/drives/<name>.sh`) hidden,
 # one at a time, in light and dark. Each drive's output goes to `build/drives/<name>-<appearance>.log`, its shots to
 # `build/shots/`. Fails if anything did, and names what.
 #
@@ -22,7 +22,10 @@ else
 fi
 
 if [[ -z "${REDPEN_NO_BUILD:-}" ]]; then
-    (cd ffi && cargo clippy --all-targets -q -- -D warnings && cargo test -q)
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -q -- -D warnings
+    cargo test --workspace -q
+    (cd ffi && cargo fmt --check && cargo clippy --all-targets -q -- -D warnings && cargo test -q)
     scripts/build >/dev/null
 fi
 export REDPEN_NO_BUILD=1

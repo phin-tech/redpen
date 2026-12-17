@@ -49,7 +49,7 @@ impl Core {
     }
 
     /// The message that asks the agent `question` about stop `stop` (from zero) of the tour of `subject` made at
-    /// `head`, as the GPUI app words it, with the stop's lines quoted, and how to answer. Its lines are where its code
+    /// `head`, as the old app words it, with the stop's lines quoted, and how to answer. Its lines are where its code
     /// is now in `patch`, as the tour panel shows them, so the agent is asked about the lines you see.
     pub fn tour_question(
         &self,

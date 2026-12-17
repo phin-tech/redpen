@@ -1,5 +1,5 @@
 //! Hooks: programs of your own run when something happens on a pull request, listed in `hooks.toml` beside the
-//! settings (`docs/hooks.md` in Red Pen). As the GPUI app does: what a refresh brings is compared with what was noted
+//! settings (`docs/hooks.md` in Red Pen). As the old app does: what a refresh brings is compared with what was noted
 //! before (`redpen_core::Watch`), a Snooze or Dismiss is news at once, and each hook runs by your login shell on a
 //! thread of its own, one at a time, given the pull request as JSON and in `REDPEN_*` variables. How each went is said
 //! in the app's log.

@@ -1,9 +1,9 @@
 //! What's done to a pull request on its Forge beyond reviewing its lines: commenting, approving or asking for changes,
 //! merging now or when it's ready, bringing it up to date, closing and reopening it, drafts, reviewers and labels, as
-//! the GPUI app's `pull_actions.rs` offers them. Each is a write as you on the Forge, so none is made in a test: what's
+//! the old app's `pull_actions.rs` offers them. Each is a write as you on the Forge, so none is made in a test: what's
 //! tested is how a [`ForgeAction`] becomes what's asked of the Forge, and the calls that stop before asking.
 //!
-//! The words typed in a dialog (reviewers, labels) are read here rather than in Swift, so they're read as the GPUI app
+//! The words typed in a dialog (reviewers, labels) are read here rather than in Swift, so they're read as the old app
 //! reads them and tested with the rest.
 
 use redpen_core::notes::Review;

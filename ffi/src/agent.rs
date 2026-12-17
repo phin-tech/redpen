@@ -1,4 +1,4 @@
-//! The Agent panel's conversation: the agent chosen in Settings, started as the GPUI app's panel starts it (over
+//! The Agent panel's conversation: the agent chosen in Settings, started as the old app's panel starts it (over
 //! `typecase_agent`), given Red Pen's MCP server on the data this app was opened on, and kept running between
 //! messages. What it says reaches Swift as it says it, through [`AgentListener`], and is kept in the conversation's
 //! file as the panel keeps it.
@@ -257,7 +257,7 @@ impl Core {
             .args(["mcp"])
             .agent_variable("REDPEN_AGENT")
             .env("REDPEN_SETTINGS", settings_file.to_string_lossy());
-        // Your MCP servers, then the other apps you've allowed in Settings › Apps, as the GPUI panel gives them.
+        // Your MCP servers, then the other apps you've allowed in Settings › Apps, as the old panel gives them.
         let mut servers: Vec<Server> = settings
             .mcp
             .iter()
@@ -462,7 +462,7 @@ mod tests {
             }
         }
         let (send, hear) = std::sync::mpsc::channel();
-        let topic = Some("native-trial".to_string());
+        let topic = Some("trial".to_string());
         let session = core
             .start_agent(topic.clone(), binary, Arc::new(Heard(send)))
             .unwrap();

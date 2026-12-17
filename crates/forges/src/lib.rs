@@ -23,7 +23,7 @@ pub use house::{house_notes, propose_house_note};
 pub fn viewer(forge: Forge, host: &str, token: &str) -> anyhow::Result<String> {
     match forge {
         Forge::GitHub => github::viewer(host, token),
-        Forge::Forgejo | Forge::Gitea => gitea::viewer(host, token),
+        Forge::Gitea => gitea::viewer(host, token),
     }
 }
 
@@ -44,7 +44,7 @@ pub enum Step {
     Searching { search: Search, found: usize },
     /// The Forge was too slow with a page, so it's asked again for this many.
     Fewer(u32),
-    /// Asking about each pull request in turn, as Forgejo and Gitea take a call apiece.
+    /// Asking about each pull request in turn, as Gitea takes a call apiece.
     Checking { done: usize, of: usize },
     /// Asking which pull requests are in stacks GitHub keeps.
     Stacks,
@@ -58,7 +58,7 @@ pub fn fetch(account: &Account, known: &[Pull], say: &dyn Fn(Step)) -> anyhow::R
     let token = token::get(account)?;
     let mut pulls = match account.forge {
         Forge::GitHub => github::fetch(account, &token, say)?,
-        Forge::Forgejo | Forge::Gitea => gitea::fetch(account, &token, known, say)?,
+        Forge::Gitea => gitea::fetch(account, &token, known, say)?,
     };
     // Picked pull requests the searches didn't find, one at a time: they ask nothing of you, so only their number
     // finds them. One that's closed, gone or can't be seen is left out, and the app puts it back.
@@ -131,7 +131,7 @@ fn fetch_one(
 ) -> anyhow::Result<Option<Pull>> {
     match account.forge {
         Forge::GitHub => github::fetch_one(account, token, repo, number, closed),
-        Forge::Forgejo | Forge::Gitea => gitea::fetch_one(account, token, repo, number, closed),
+        Forge::Gitea => gitea::fetch_one(account, token, repo, number, closed),
     }
 }
 
@@ -140,7 +140,7 @@ pub fn conversation(account: &Account, pull: &Pull) -> anyhow::Result<Vec<Commen
     let token = token::get(account)?;
     let comments = match account.forge {
         Forge::GitHub => github::conversation(account, &token, pull)?,
-        Forge::Forgejo | Forge::Gitea => gitea::conversation(account, &token, pull)?,
+        Forge::Gitea => gitea::conversation(account, &token, pull)?,
     };
     Ok(redpen_core::conversation(comments))
 }
@@ -150,7 +150,7 @@ pub fn diff(account: &Account, pull: &Pull) -> anyhow::Result<String> {
     let token = token::get(account)?;
     match account.forge {
         Forge::GitHub => github::diff(&account.host, &token, pull),
-        Forge::Forgejo | Forge::Gitea => gitea::diff(account, &token, pull),
+        Forge::Gitea => gitea::diff(account, &token, pull),
     }
 }
 
@@ -159,11 +159,11 @@ pub fn diff(account: &Account, pull: &Pull) -> anyhow::Result<String> {
 pub fn remote(account: &Account, repo: &str) -> redpen_core::copies::Remote {
     let authorization = match token::get(account) {
         Ok(token) => {
-            // GitHub takes any user name beside a token, and this one works for every kind; Forgejo and Gitea want
+            // GitHub takes any user name beside a token, and this one works for every kind; Gitea wants
             // the token's own user.
             let user = match account.forge {
                 Forge::GitHub => "x-access-token",
-                Forge::Forgejo | Forge::Gitea => account.login.as_str(),
+                Forge::Gitea => account.login.as_str(),
             };
             Some(format!(
                 "Basic {}",
@@ -215,8 +215,8 @@ pub fn compare(account: &Account, pull: &Pull, base: &str, head: &str) -> anyhow
             format!("bearer {token}"),
             "application/vnd.github.diff",
         ),
-        // Forgejo's and Gitea's API compares only as JSON, without the patch; the web page gives it as a file.
-        Forge::Forgejo | Forge::Gitea => (
+        // Gitea's API compares only as JSON, without the patch; the web page gives it as a file.
+        Forge::Gitea => (
             format!(
                 "https://{}/{}/compare/{base}...{head}.diff",
                 account.host, pull.repo
@@ -269,7 +269,7 @@ pub fn post_review(
             format!("bearer {token}"),
             github::review_json(pull, review),
         ),
-        Forge::Forgejo | Forge::Gitea => (
+        Forge::Gitea => (
             format!(
                 "https://{}/api/v1/repos/{}/pulls/{}/reviews",
                 account.host, pull.repo, pull.number
@@ -288,7 +288,7 @@ pub fn post_review(
 }
 
 /// Posts `answer` to a review comment on `pull` as the Account's user, and says where it is. GitHub answers in the
-/// comment's thread. Forgejo and Gitea have no such call, so it goes as a comment of its own on the same line, which
+/// comment's thread. Gitea has no such call, so it goes as a comment of its own on the same line, which
 /// they show in that line's conversation.
 pub fn post_answer(
     account: &Account,
@@ -318,7 +318,7 @@ pub fn post_answer(
                 .unwrap_or(&pull.url)
                 .to_string())
         }
-        Forge::Forgejo | Forge::Gitea => {
+        Forge::Gitea => {
             let lines = answer
                 .lines
                 .context("this forge answers on a line, and Red Pen doesn't know the comment's")?;

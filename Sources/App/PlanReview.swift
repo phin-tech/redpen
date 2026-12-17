@@ -250,7 +250,7 @@ extension AppModel {
     func removeFolder(_ folder: String) {
         folders.removeAll { $0 == folder }
         if !Driver.isDriving {
-            NativeState.shared.stored.localFolders = folders
+            AppState.shared.stored.localFolders = folders
         }
         if case .local(let current) = destination, current == folder {
             destination = .place(.everything)

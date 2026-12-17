@@ -1,4 +1,4 @@
-//! The Settings window's settings: those the native app acts on, read from and written to `settings.toml` in the
+//! The Settings window's settings: those the app acts on, read from and written to `settings.toml` in the
 //! data folder. Each save reads the file again and changes only these, so whatever else it holds (the agent's MCP
 //! servers, your apps, prompts) stays as it was, and so does anything a newer Red Pen wrote.
 
@@ -36,7 +36,7 @@ pub struct ExcludedRepo {
     pub until: Option<i64>,
 }
 
-/// The settings the native window shows, flat.
+/// The settings the window shows, flat.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SettingsRecord {
     /// How often every Account is asked again, in minutes.
@@ -52,7 +52,7 @@ pub struct SettingsRecord {
     pub limited_to: Vec<String>,
 }
 
-/// How often a refresh may be asked for, in minutes, as the GPUI app offers.
+/// How often a refresh may be asked for, in minutes, as the old app offers.
 pub const REFRESH_MINUTES: [u32; 5] = [1, 3, 5, 10, 15];
 
 pub(crate) fn choice(kind: AgentKind) -> AgentChoice {

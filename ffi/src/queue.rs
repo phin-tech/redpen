@@ -98,7 +98,7 @@ pub struct PullMark {
 /// Pull requests stacked on one another, as one of them sees it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PullStack {
-    /// As the GPUI app says it: `2 of 3 in a stack, on #20`.
+    /// As the old app says it: `2 of 3 in a stack, on #20`.
     pub said: String,
     /// From the bottom, nearest the default branch, up.
     pub numbers: Vec<u64>,
@@ -113,7 +113,7 @@ pub struct PullStack {
     pub github_url: Option<String>,
 }
 
-/// Why a row is listed. The GPUI app says this in `view.rs`; porting it for good means moving it to the core.
+/// Why a row is listed.
 fn reason(item: &Item) -> String {
     if !item.changes.is_empty() {
         return item
@@ -198,7 +198,7 @@ impl Core {
     /// Every list with something in it, from what Red Pen last fetched.
     pub fn load_queue(&self) -> Result<Vec<QueueSection>, FfiError> {
         let database = self.database();
-        // A removed Account's pull requests stay kept, as the GPUI app keeps them, but aren't listed.
+        // A removed Account's pull requests stay kept, as the old app keeps them, but aren't listed.
         let accounts: Vec<i64> = database
             .accounts()?
             .iter()

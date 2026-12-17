@@ -34,7 +34,7 @@ impl Core {
         Ok(offered)
     }
 
-    /// Puts `mark` on the pull request `key` names, or takes it off if it's on already, as the GPUI app's mark keys
+    /// Puts `mark` on the pull request `key` names, or takes it off if it's on already, as the old app's mark keys
     /// do, and runs the `marked` or `unmarked` hooks. Says whether it's on now.
     pub fn toggle_mark(&self, key: String, mark: String) -> Result<bool, FfiError> {
         let mark =

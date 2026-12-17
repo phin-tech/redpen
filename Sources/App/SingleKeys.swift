@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Single keys and the leader menu (Space), as the GPUI app's `shortcuts.rs` and `leader.rs` have them, beside the
+/// Single keys and the leader menu (Space), as the old app's `shortcuts.rs` and `leader.rs` have them, beside the
 /// Mac's keys in the menus rather than in place of them. They're plain keys, so they act only in the main window, only
 /// while a list, the diff or the window itself has the keys, never a text field, a sheet or the palette; Settings ›
 /// General turns them off.
@@ -119,7 +119,7 @@ enum SingleKeys {
     /// Acts on a key pressed in `window`, saying whether it was taken. The app's key monitor and the driver's `key`
     /// both come here, so a drive checks what a keystroke does.
     static func route(_ event: NSEvent, in window: NSWindow?) -> Bool {
-        guard NativeState.shared.stored.singleKeys, event.type == .keyDown,
+        guard AppState.shared.stored.singleKeys, event.type == .keyDown,
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               let place = place(in: window), let model
         else {

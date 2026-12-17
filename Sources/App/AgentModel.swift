@@ -96,13 +96,13 @@ final class AgentModel {
     /// Red Pen's binary, which serves the agent its tools; without it nothing is started.
     let binary = AgentModel.redpenBinary
     /// `REDPEN_BINARY` names one (`scripts/run` does); otherwise the bundled helper in this app,
-    /// the installed `redpen` command, or the GPUI app's own binary.
+    /// or the installed `redpen` command.
     static let redpenBinary: String? = {
         if let named = ProcessInfo.processInfo.environment["REDPEN_BINARY"] { return named.isEmpty ? nil : named }
         guard !Driver.isDriving else { return nil }
         let bundled = Bundle.main.bundleURL.appending(path: "Contents/Helpers/redpen").path(percentEncoded: false)
         let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
-        return [bundled, "\(home).local/bin/redpen", "/Applications/Red Pen.app/Contents/MacOS/Red Pen"]
+        return [bundled, "\(home).local/bin/redpen"]
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }()
     /// Settings › Agent and Apps, the specialists, the validators and the tour's threads (`AgentSetup.swift`,
@@ -191,7 +191,7 @@ final class AgentModel {
 
     /// Sends `text` in the conversation about `topic`, starting its agent if it hasn't been. While it's answering, the
     /// message waits its turn.
-    func send(_ text: String, topic: String?, profile: NativeState.AgentProfile? = nil) {
+    func send(_ text: String, topic: String?, profile: AppState.AgentProfile? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canStart else { return }
         let thread = thread(topic)
@@ -218,7 +218,7 @@ final class AgentModel {
     /// through the panel's own conversation, so one agent at a time talks in it and the panel shows and stops it. One
     /// that says nothing for `silence` is given up on and ended.
     func answer(
-        _ text: String, topic: String, profile: NativeState.AgentProfile?, silence: Duration
+        _ text: String, topic: String, profile: AppState.AgentProfile?, silence: Duration
     ) async -> (worked: Bool, said: String) {
         guard canStart else { return (false, "Red Pen’s command-line helper isn’t available.") }
         let thread = thread(topic)
@@ -365,7 +365,7 @@ final class AgentModel {
         }
     }
 
-    /// Stops the agent answering about `topic`, as the GPUI panel does: one that can't stop short (Claude Code) is
+    /// Stops the agent answering about `topic`, as the old panel does: one that can't stop short (Claude Code) is
     /// ended, and its conversation resumed at the next message. Either way the conversation is free at once, and what
     /// was waiting goes back to the composer rather than off to the agent.
     func stop(_ topic: String?) async {
@@ -436,7 +436,7 @@ final class AgentModel {
             aboutAll = false
         }
         shown = true
-        let profile = NativeState.shared.profile(for: prompt.command)
+        let profile = AppState.shared.profile(for: prompt.command)
         send(prompt.text, topic: topic, profile: profile)
     }
 

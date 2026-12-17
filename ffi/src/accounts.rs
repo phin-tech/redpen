@@ -10,7 +10,6 @@ use crate::{Core, FfiError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ForgeKind {
     GitHub,
-    Forgejo,
     Gitea,
 }
 
@@ -18,7 +17,6 @@ impl From<ForgeKind> for Forge {
     fn from(kind: ForgeKind) -> Forge {
         match kind {
             ForgeKind::GitHub => Forge::GitHub,
-            ForgeKind::Forgejo => Forge::Forgejo,
             ForgeKind::Gitea => Forge::Gitea,
         }
     }
@@ -28,7 +26,6 @@ impl From<Forge> for ForgeKind {
     fn from(forge: Forge) -> ForgeKind {
         match forge {
             Forge::GitHub => ForgeKind::GitHub,
-            Forge::Forgejo => ForgeKind::Forgejo,
             Forge::Gitea => ForgeKind::Gitea,
         }
     }
@@ -39,7 +36,7 @@ impl From<Forge> for ForgeKind {
 pub struct AccountRow {
     pub id: i64,
     pub forge: ForgeKind,
-    /// `GitHub`, `Forgejo` or `Gitea`.
+    /// `GitHub` or `Gitea`.
     pub forge_name: String,
     pub host: String,
     pub login: String,
@@ -124,7 +121,7 @@ impl Core {
             .collect())
     }
 
-    /// Removes an Account. Its token stays in the Keychain, as the GPUI app leaves it, in case it's added again.
+    /// Removes an Account. Its token stays in the Keychain, as the old app leaves it, in case it's added again.
     pub fn remove_account(&self, id: i64) -> Result<(), FfiError> {
         self.database().remove_account(id)?;
         self.forget_triggers_account(id);
@@ -171,16 +168,16 @@ mod tests {
         let core = Core::in_memory();
         let kept = core
             .keep_account(
-                Forge::Forgejo,
+                Forge::Gitea,
                 "git.example.com",
-                "bender",
+                "sam",
                 TokenSource::Keychain,
             )
             .unwrap();
         assert_eq!(core.accounts().unwrap(), vec![kept.clone()]);
-        assert_eq!(kept.forge, ForgeKind::Forgejo);
-        assert_eq!(kept.forge_name, "Forgejo");
-        assert_eq!(kept.login, "bender");
+        assert_eq!(kept.forge, ForgeKind::Gitea);
+        assert_eq!(kept.forge_name, "Gitea");
+        assert_eq!(kept.login, "sam");
         assert!(!kept.through_gh);
     }
 
@@ -262,17 +259,17 @@ mod tests {
     fn a_host_is_typed_as_an_address_or_left_out_for_github() {
         assert_eq!(host_for(ForgeKind::GitHub, " ").unwrap(), "github.com");
         assert_eq!(
-            host_for(ForgeKind::Forgejo, "https://Git.Example.com/").unwrap(),
+            host_for(ForgeKind::Gitea, "https://Git.Example.com/").unwrap(),
             "git.example.com"
         );
         assert!(host_for(ForgeKind::Gitea, "").is_err());
     }
 
     #[test]
-    fn a_forgejo_or_gitea_account_is_checked_for_its_host_and_token_before_its_forge_is_asked() {
+    fn a_gitea_account_is_checked_for_its_host_and_token_before_its_forge_is_asked() {
         let core = Core::in_memory();
         let no_host = core
-            .check_account(ForgeKind::Forgejo, String::new(), "t".into())
+            .check_account(ForgeKind::Gitea, String::new(), "t".into())
             .unwrap_err();
         assert!(no_host.to_string().contains("which host"));
         assert_eq!(

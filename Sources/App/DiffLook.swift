@@ -81,7 +81,7 @@ extension AppModel {
     var rowsLook: RowsLook {
         RowsLook(split: diff.split, folds: changes?.look.wide != nil, wholeFiles: diff.wholeFiles,
                  hidden: diff.hidden, pinned: diff.pinned, oldSideMarks: changes?.look.sincePatch == nil,
-                 textScale: NativeState.shared.stored.textSize, noteStyle: noting.style)
+                 textScale: AppState.shared.stored.textSize, noteStyle: noting.style)
     }
 
     /// Parses what's shown again, composing every way it's shown: what's new or everything, whole files or not, and

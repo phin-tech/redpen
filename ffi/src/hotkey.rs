@@ -1,4 +1,4 @@
-//! The shortcut that brings the app forward from any app: `hotkey` in the settings file, written as the GPUI app's
+//! The shortcut that brings the app forward from any app: `hotkey` in the settings file, written as the old app's
 //! `global-hotkey` reads it (`ctrl+alt+super+Space`), so both apps read one setting. The app registers it with
 //! Carbon's `RegisterEventHotKey`, which wants a Mac key code and modifiers; this reads the one into the other, and
 //! back when a new shortcut is typed in Settings.

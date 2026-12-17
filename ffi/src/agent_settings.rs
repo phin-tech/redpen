@@ -1,7 +1,7 @@
 //! Settings › Agent and Settings › Apps: the agent's model and effort as it offers them, an ACP agent of your own by
 //! its command line, your MCP servers pasted in as JSON, the specialists a review by several asks, and your other apps
-//! on this Mac whose tools the agent may use. Each change is kept in the settings file, as the GPUI app's Typecase
-//! settings keep it, so the GPUI app and `redpen review` read the same.
+//! on this Mac whose tools the agent may use. Each change is kept in the settings file, as the old app's Typecase
+//! settings keep it, so the old app and `redpen review` read the same.
 
 use std::path::PathBuf;
 
@@ -124,9 +124,9 @@ fn offered(setting: Setting) -> OfferedSetting {
     }
 }
 
-/// Says Red Pen is here, for the other apps on this Mac (Corkboard, Microfiche) to find, as the GPUI app's `apps.rs`
+/// Says Red Pen is here, for the other apps on this Mac (Corkboard, Microfiche) to find, as the old app's `apps.rs`
 /// does as it starts: its server is `program mcp`, Red Pen's own binary, and its command line `redpen`. It's
-/// announced as `redpen`, the GPUI app's own name, since it's the same server over the same data either way; whichever
+/// announced as `redpen`, the old app's own name, since it's the same server over the same data either way; whichever
 /// started last is the one written. A driven run announces into `REDPEN_APPS`, never the shared folder.
 #[uniffi::export]
 pub fn announce_app(program: String) -> Result<(), FfiError> {

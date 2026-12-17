@@ -6,7 +6,7 @@ import AppKit
 /// - `live-mcp <tool> <json-args>`: invokes a tool on the bundled `Contents/Helpers/redpen mcp` over stdio against
 ///   the drive's `REDPEN_DATA` copy, keeping its text response.
 /// - `live-expect-mcp <words>`: asserts the last `live-mcp` call returned text containing `<words>`.
-/// - `live-plan-open <id>`: opens `redpen-native:plan/<id>` through the URL handler.
+/// - `live-plan-open <id>`: opens `redpen:plan/<id>` through the URL handler.
 /// - `live-plan-note <wrong|consider|note> <body…>`: adds a user note on line 3 of the active plan.
 /// - `live-plan-answer <noteId> <option>`: selects `<option>` on an agent multiple-choice question.
 /// - `live-plan-round <approve|changes|comment> [summary…]`: opens the Plan Round sheet, writes verdict/summary.
@@ -40,7 +40,7 @@ extension Driver.Probe {
         case "live-expect-mcp":
             check(lastMcpOutput.contains(rest), "mcp output “\(lastMcpOutput)”, expected “\(rest)”")
         case "live-plan-open":
-            if let url = URL(string: "redpen-native:plan/\(rest)") {
+            if let url = URL(string: "redpen:plan/\(rest)") {
                 await model.around.follow(url, outside: true, in: model)
                 try? await Task.sleep(for: .milliseconds(400))
             }

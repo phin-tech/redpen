@@ -76,7 +76,7 @@ pub fn answer(database: &Database, request: &Value) -> Option<Value> {
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "redpen", "version": redpen_core::VERSION },
                 "instructions": "Red Pen tracks the pull requests waiting on the user's review and the ones they've \
-                    opened, across GitHub, Forgejo and Gitea. Its answers come from Red Pen's last refresh.",
+                    opened, across GitHub and Gitea. Its answers come from Red Pen's last refresh.",
             })
         }
         "ping" => json!({}),

@@ -98,15 +98,7 @@ extension Driver.Probe {
                 return fail("live-account wants a data folder with no Accounts")
             }
             do {
-                let added: AccountRow
-                if Driver.liveAccount?.hasPrefix("github.com/") == true {
-                    added = try await engine.addGhAccount()
-                } else {
-                    guard let token = ProcessInfo.processInfo.environment["REDPEN_LIVE_TOKEN"], !token.isEmpty,
-                          let host = Driver.liveAccount?.split(separator: "/").first
-                    else { return fail("no REDPEN_LIVE_TOKEN or REDPEN_LIVE_ACCOUNT") }
-                    added = try await engine.addAccount(.forgejo, String(host), token)
-                }
+                let added = try await engine.addGhAccount()
                 say("added \(added.login)@\(added.host)")
             } catch {
                 return fail("couldn't add the sandbox Account: \(error)")
