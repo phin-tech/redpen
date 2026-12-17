@@ -5,6 +5,8 @@ extend-exclude = [
     "Cargo.lock",
     "scripts/release/uv.lock",
     "LICENSE",
+    # A patch as git wrote it: its hashes aren't words.
+    "ffi/fixtures/pull.patch",
     "docs/agentrun-code-review/",
     "docs/pr-agent-prompts/",
     "docs/roborev-prompts/",
