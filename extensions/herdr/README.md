@@ -1,7 +1,8 @@
 # Red Pen for Herdr
 
-A Herdr app mod: a sidebar with what's waiting on your review and the agents at work, and a tab or pane that shows a
-folder's changes with their notes. It runs the app's own helper (`redpen pane …`, `ffi/src/pane.rs`), so the two change
+A Herdr app mod: a sidebar with what's waiting on your review and the agents at work. Review changes opens the
+folder's changes in Red Pen and starts Claude in a tab behind, which waits for what you send back and works through it.
+A tab or pane can show the changes and their notes in Herdr too. It runs the app's own helper (`redpen pane …`, `ffi/src/pane.rs`), so the two change
 together.
 
 To use it from this checkout, link it into Herdr's mods:

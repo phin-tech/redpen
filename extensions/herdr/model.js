@@ -109,6 +109,27 @@ export function parse(patch) {
 export const notesAt = (notes, path, row) =>
   notes.filter((n) => n.path === path && (n.oldSide ? row.old : row.now) === n.line);
 
+// The tab of an agent that works through a folder's review.
+export const supportTab = (folder) => `Red Pen · ${folder.split("/").filter(Boolean).pop() ?? folder}`;
+
+// Whether an agent is already there for a review of `folder`: waiting on it through Red Pen, or at work on the last
+// round in the tab made for it.
+export function supported(folder, waiting, spaces, panes) {
+  if (waiting.some((w) => folderOf(w.subject) === folder)) return true;
+  const tabs = new Set(spaces.flatMap((s) => s.tabs).filter((t) => t.name === supportTab(folder)).map((t) => t.id));
+  return panes.some((p) => tabs.has(p.tab) && p.cwd === folder && p.program?.agent);
+}
+
+// The first message of an agent that supports a review you do in the app.
+export function supportTask(redpen) {
+  return `I'm reviewing this branch's changes in Red Pen, and you're here to work through what I send back. Don't ` +
+    `change anything until I've sent something. Run \`${redpen} poll .\` in the background and wait for it: it ends ` +
+    `when I send a round of notes, and prints them. Exit code 0 is feedback, 3 means it looks good and you're done, ` +
+    `2 means the time ran out, so run it again. For each note #id: fix it, then \`${redpen} reply . <id> "what you ` +
+    `changed"\` and \`${redpen} resolve <id>\`. If it's a question, or you disagree, reply and leave it open. ` +
+    `When every note has an answer, poll again. Don't commit or push unless I ask.`;
+}
+
 // The first message of an agent asked to review. `redpen` is how to run the helper from a shell.
 export function task(redpen, base) {
   const against = base ? `its base, ${base}` : "the branch it came from";

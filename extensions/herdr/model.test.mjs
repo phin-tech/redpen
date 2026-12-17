@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listener, label, url, update, age, localAgents, SAME_WAIT_MS } from "./model.js";
+import { listener, label, url, update, age, localAgents, supported, supportTab, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -58,4 +58,15 @@ test("an agent that reports no status is listed, once, and only on this computer
   ];
   assert.deepEqual(localAgents(agents, panes, spaces).map((a) => [a.name, a.status]), [
     ["app · Codex", "idle"], ["app · Claude Code", null]]);
+});
+
+test("a review is supported by an agent waiting on it, or at work in its tab", () => {
+  const spaces = [{ tabs: [{ id: "t1", name: supportTab("/src/app") }, { id: "t2", name: "2" }] }];
+  const pane = (tab, cwd, agent) => ({ tab, cwd, program: { agent } });
+  const has = (waiting, panes) => supported("/src/app", waiting, spaces, panes);
+  assert.equal(has([{ subject: "local:/src/app#main" }], []), true);
+  assert.equal(has([{ subject: "local:/src/other#main" }, { subject: "plan:app" }], []), false);
+  assert.equal(has([], [pane("t1", "/src/app", true)]), true);
+  assert.equal(has([], [pane("t1", "/src/app", false)]), false, "its agent has ended");
+  assert.equal(has([], [pane("t2", "/src/app", true)]), false, "an agent doing something else there");
 });

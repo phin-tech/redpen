@@ -3,11 +3,12 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, exec, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, folderOf, localAgents, task } from "./model.js";
+import { listener, label, url, update, age, folderOf, localAgents, supported, supportTab, supportTask, task } from "./model.js";
 import { redpen, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
 const AGENT = "claude";
+const STARTING_MS = 20 * 1000;
 
 // The focused terminal's folder, else the shown space's. Red Pen reads this computer's files only.
 function here() {
@@ -18,6 +19,13 @@ function here() {
   return path;
 }
 
+// The root of the clone `folder` is in, which is what Red Pen names a review by.
+async function clone(folder) {
+  const result = await exec("/usr/bin/git", ["-C", folder, "rev-parse", "--show-toplevel"]);
+  if (result.code !== 0) throw new Error(`${folder} isn't in a git repository.`);
+  return result.stdout.trim();
+}
+
 function reviewTab(folder) {
   run("tab.new", { name: "Review", folder, mod: "redpen", props: { view: "review", folder } });
 }
@@ -26,6 +34,7 @@ export const sidebar = {
   init(view, cx) {
     view.waiting = [];
     view.drawn = "";
+    view.started = {};
     try { view.seen = JSON.parse(localStorage.getItem(SEEN)) ?? {}; } catch { view.seen = {}; }
     if (checking()) return;
     cx.spawn(async () => {
@@ -40,7 +49,8 @@ export const sidebar = {
   },
 
   async act(view, command) {
-    if (command === "review") return reviewTab(here());
+    if (command === "review") return this.review(view, here());
+    if (command === "tab") return reviewTab(await clone(here()));
     if (command === "ask") return this.ask(view, here());
     if (command === "app") return redpen(["open", here()]);
     if (command === "plan") {
@@ -54,11 +64,26 @@ export const sidebar = {
     }
   },
 
-  // A wait on a folder opens its review in a tab; a plan is reviewed in the app.
+  // Opens what an agent is waiting on in the app.
   async open(subject) {
-    const folder = folderOf(subject);
-    if (folder) reviewTab(folder);
-    else await exec("/usr/bin/open", [url(subject)]);
+    await exec("/usr/bin/open", [url(subject)]);
+  },
+
+  // Opens a folder's changes in the app, with an agent in a tab behind to work through what's sent back. One that's
+  // there already is kept: two would edit the same files.
+  async review(view, at) {
+    const folder = await clone(at);
+    await redpen(["open", folder]);
+    const now = Date.now();
+    // A tab just made takes a moment to say what it runs.
+    if (now - (view.started[folder] ?? 0) < STARTING_MS || supported(folder, view.waiting, spaces(), panes())) return;
+    view.started[folder] = now;
+    try {
+      run("tab.new", { name: supportTab(folder), folder, argv: [AGENT], task: supportTask(await shellCommand()), focus: false });
+    } catch (error) {
+      delete view.started[folder];
+      throw error;
+    }
   },
 
   // A tab with an agent reviewing `folder`. The review pane joins it once the tab is there (`settle`).
@@ -129,7 +154,7 @@ export const sidebar = {
     const local = localAgents(agents(), panes(), spaces());
 
     return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
-      .child(action("rp-review", "Review changes in a tab", "review"))
+      .child(action("rp-review", "Review changes in Red Pen", "review"))
       .child(action("rp-ask", "Ask Claude to review", "ask"))
       .child(action("rp-plan", "Send a plan…", "plan"))
       .child(heading("WAITING ON YOU"))
@@ -145,7 +170,7 @@ export const sidebar = {
         ? v_flex().gap(2).children(local.map((a) => row(`rp-agent-${a.id}`).text_color(t.foreground)
           .on_click(() => {
             const cwd = panes().find((p) => p.pane === a.pane)?.cwd ?? spaces().find((s) => s.id === a.space)?.folder;
-            if (cwd) reviewTab(cwd);
+            if (cwd) this.review(view, cwd).catch(failed);
           })
           .child(dot(t[a.status] ?? t.unknown))
           .child(div().flex_1().truncate().child(a.name))
