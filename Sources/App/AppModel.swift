@@ -124,6 +124,8 @@ final class AppModel {
     let conflicts = ConflictsModel()
     /// Live review sync and Plan Review (`PlanReview.swift`).
     let live = LiveState()
+    /// Automated PR triggers (`Triggers.swift`).
+    let triggers: TriggerRunner
 
     init() {
         var failure: String?
@@ -136,6 +138,7 @@ final class AppModel {
         preferences = Preferences(engine: engine)
         agent = AgentModel(engine: engine)
         around = Around(engine: engine)
+        triggers = TriggerRunner(engine: engine)
         error = failure
         if !Driver.isDriving {
             folders = NativeState.shared.stored.localFolders.filter {

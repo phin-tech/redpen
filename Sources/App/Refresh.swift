@@ -64,6 +64,7 @@ extension AppModel {
             fetch.problems = ["\(error)"]
         }
         await reload()
+        await triggers.processPending(model: self)
     }
 
     /// Refreshes now and then every `minutes`, in place of any timer already running.
@@ -81,6 +82,9 @@ extension AppModel {
     /// Starts refreshing on the interval in the settings, and again whenever it's changed there.
     func startRefreshing() async {
         await preferences.load()
+        if FetchState.allowed {
+            await triggers.enable()
+        }
         preferences.onIntervalChange = { [weak self] minutes in self?.refreshEvery(minutes) }
         preferences.onAccountAdded = { [weak self] in Task { await self?.refresh() } }
         preferences.onAccountRemoved = { [weak self] in Task { await self?.reload() } }

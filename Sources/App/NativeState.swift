@@ -104,6 +104,8 @@ final class NativeState {
         var localFolders: [String] = []
         /// Named agent profiles (`Settings › Agent`).
         var agentProfiles: [AgentProfile] = []
+        /// Whether initial starter profiles have been seeded once.
+        var seededDefaultProfiles: Bool = false
         /// Task/command key (e.g. `"explain"`, `"ask.review"`) → `AgentProfile.id`.
         var profileAssignments: [String: String] = [:]
 
@@ -120,6 +122,7 @@ final class NativeState {
             activeTab = try container.decodeIfPresent(String.self, forKey: .activeTab)
             localFolders = try container.decodeIfPresent([String].self, forKey: .localFolders) ?? []
             agentProfiles = try container.decodeIfPresent([AgentProfile].self, forKey: .agentProfiles) ?? []
+            seededDefaultProfiles = try container.decodeIfPresent(Bool.self, forKey: .seededDefaultProfiles) ?? false
             profileAssignments = try container.decodeIfPresent([String: String].self, forKey: .profileAssignments) ?? [:]
         }
     }
@@ -131,9 +134,92 @@ final class NativeState {
     /// The file, in the folder the engine reads: the drive's copy, `.data/`, or Red Pen's own.
     let file: URL
 
+    static let defaultProfiles: [AgentProfile] = [
+        AgentProfile(
+            id: "default-fast-explain",
+            name: "Fast Explain",
+            agentRaw: "claude",
+            model: "haiku",
+            effort: "low",
+            instructions: "Give a concise, plain-English explanation of what this code does and why. Skip preamble.",
+            inSpecialistReview: false
+        ),
+        AgentProfile(
+            id: "default-deep-review",
+            name: "Deep Review",
+            agentRaw: "claude",
+            model: "opus",
+            effort: "high",
+            instructions: "Focus on correctness, subtle edge cases, concurrency hazards, and architectural fit. Ignore minor style nits.",
+            inSpecialistReview: false
+        ),
+        AgentProfile(
+            id: "default-security",
+            name: "Security Auditor",
+            agentRaw: "claude",
+            model: "sonnet",
+            effort: "high",
+            instructions: "Audit this diff for authentication/authorization flaws, injection risks, secret exposure, and trust-boundary issues.",
+            inSpecialistReview: true
+        ),
+        AgentProfile(
+            id: "default-tests",
+            name: "Test & Edge-Case Checker",
+            agentRaw: "claude",
+            model: "sonnet",
+            effort: "medium",
+            instructions: "Identify missing tests, unhandled error paths, boundary conditions, and potential regressions.",
+            inSpecialistReview: true
+        ),
+        AgentProfile(
+            id: "default-omp-fast-explain",
+            name: "Omp Fast Explain",
+            agentRaw: "omp",
+            model: nil,
+            effort: "low",
+            instructions: "Give a concise, plain-English explanation of what this code does and why. Skip preamble.",
+            inSpecialistReview: false
+        ),
+        AgentProfile(
+            id: "default-omp-deep-review",
+            name: "Omp Deep Review",
+            agentRaw: "omp",
+            model: nil,
+            effort: "high",
+            instructions: "Focus on correctness, subtle edge cases, concurrency hazards, and architectural fit. Ignore minor style nits.",
+            inSpecialistReview: false
+        ),
+        AgentProfile(
+            id: "default-omp-security",
+            name: "Omp Security Auditor",
+            agentRaw: "omp",
+            model: nil,
+            effort: "high",
+            instructions: "Audit this diff for authentication/authorization flaws, injection risks, secret exposure, and trust-boundary issues.",
+            inSpecialistReview: true
+        ),
+        AgentProfile(
+            id: "default-omp-tests",
+            name: "Omp Test & Edge-Case Checker",
+            agentRaw: "omp",
+            model: nil,
+            effort: "medium",
+            instructions: "Identify missing tests, unhandled error paths, boundary conditions, and potential regressions.",
+            inSpecialistReview: true
+        ),
+    ]
+
     private init() {
         file = Self.folder.appending(path: "native-state.json")
-        stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
+        var loaded = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
+        if !Driver.isDriving && !loaded.seededDefaultProfiles && loaded.agentProfiles.isEmpty {
+            loaded.agentProfiles = Self.defaultProfiles
+            loaded.seededDefaultProfiles = true
+            stored = loaded
+            save()
+        } else {
+            stored = loaded
+        }
     }
 
     /// Reads the file again, as a launch does.

@@ -34,6 +34,7 @@ mod marks;
 mod note_style;
 mod notes;
 mod open_with;
+pub mod pane;
 mod picks;
 mod prompts;
 mod queue;
@@ -45,6 +46,7 @@ mod stacks;
 mod threads;
 mod tour;
 mod tour_thread;
+mod triggers;
 mod validate;
 mod whole;
 
@@ -88,6 +90,7 @@ pub use specialists::{SpecialistsListener, SpecialistsRun};
 pub use threads::AnswerDraft;
 pub use tour::{NodeChange, TourDiagram, TourEdge, TourNode, TourStop, TourView};
 pub use tour_thread::TourSaid;
+pub use triggers::{TriggerAction, TriggerMatch, TriggerRule};
 pub use validate::{CommentSaid, ValidateWhat, Validated, stop_validators};
 pub use whole::widen_local;
 
@@ -112,6 +115,7 @@ pub struct Core {
     database: Mutex<Database>,
     folder: PathBuf,
     hooks: hooks::Hooks,
+    triggers: triggers::Triggers,
     /// Whether it's over the made-up pull requests (`examples.rs`), which never reach a Forge.
     made_up: bool,
 }
@@ -133,6 +137,7 @@ impl Core {
             database: Mutex::new(database),
             folder,
             hooks: hooks::Hooks::default(),
+            triggers: triggers::Triggers::default(),
             made_up: false,
         }
     }

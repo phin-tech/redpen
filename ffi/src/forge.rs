@@ -108,9 +108,11 @@ impl Core {
                             database.unpick(account.id, repo, *number)?;
                         }
                     }
+                    let previous = self.trigger_snapshot(&database, account.id);
                     self.hooks_for_refresh(&database, account.id, &pulls);
                     database.cache_pulls(account.id, &pulls)?;
                     database.note_unseen(&pulls, first)?;
+                    self.evaluate_triggers_for_refresh(&database, &previous, &pulls, first);
                     refreshed.fetched += u32::try_from(pulls.len()).unwrap_or(u32::MAX);
                 }
                 Err(error) => refreshed

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The Settings window's panes, in the order its toolbar shows them.
 enum SettingsPane: String, CaseIterable {
-    case general, accounts, agent, profiles, apps, reviewing
+    case general, accounts, agent, profiles, triggers, apps, reviewing
 }
 
 /// What the Settings window shows and changes: the settings file's settings, the Accounts, and Open at Login, which
@@ -182,33 +182,59 @@ extension Engine {
     }
 }
 
-/// The Settings window (⌘,): a pane for each part, each a grouped form, as System Settings' are.
+/// The Settings window (⌘,): a scrollable sidebar of grouped sections on the left, and a grouped form on the right.
 struct SettingsWindow: View {
     @Bindable var preferences: Preferences
     let model: AppModel
 
     var body: some View {
-        TabView(selection: $preferences.pane) {
-            GeneralPane(preferences: preferences, model: model)
-                .tabItem { Label("General", systemImage: "gearshape") }
-                .tag(SettingsPane.general)
-            AccountsPane(preferences: preferences, model: model)
-                .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
-                .tag(SettingsPane.accounts)
-            AgentSettingsPane(preferences: preferences, setup: model.agent.setup)
-                .tabItem { Label("Agent", systemImage: "sparkles") }
-                .tag(SettingsPane.agent)
-            ProfilesSettingsPane(preferences: preferences, setup: model.agent.setup, prompts: model.agent.prompts)
-                .tabItem { Label("Profiles", systemImage: "slider.horizontal.3") }
-                .tag(SettingsPane.profiles)
-            AppsSettingsPane(setup: model.agent.setup)
-                .tabItem { Label("Apps", systemImage: "puzzlepiece.extension") }
-                .tag(SettingsPane.apps)
-            ReviewingPane(preferences: preferences, around: model.around, model: model)
-                .tabItem { Label("Reviewing", systemImage: "text.magnifyingglass") }
-                .tag(SettingsPane.reviewing)
+        HStack(spacing: 0) {
+            List(selection: $preferences.pane) {
+                Section("App") {
+                    Label("General", systemImage: "gearshape")
+                        .tag(SettingsPane.general)
+                    Label("Accounts", systemImage: "person.crop.circle")
+                        .tag(SettingsPane.accounts)
+                    Label("Reviewing", systemImage: "text.magnifyingglass")
+                        .tag(SettingsPane.reviewing)
+                }
+                Section("Agents & Automation") {
+                    Label("Agent", systemImage: "sparkles")
+                        .tag(SettingsPane.agent)
+                    Label("Profiles", systemImage: "slider.horizontal.3")
+                        .tag(SettingsPane.profiles)
+                    Label("Triggers", systemImage: "bolt")
+                        .tag(SettingsPane.triggers)
+                    Label("Apps", systemImage: "puzzlepiece.extension")
+                        .tag(SettingsPane.apps)
+                }
+            }
+            .listStyle(.sidebar)
+            .frame(width: 190)
+
+            Divider()
+
+            Group {
+                switch preferences.pane {
+                case .general:
+                    GeneralPane(preferences: preferences, model: model)
+                case .accounts:
+                    AccountsPane(preferences: preferences, model: model)
+                case .agent:
+                    AgentSettingsPane(preferences: preferences, setup: model.agent.setup)
+                case .profiles:
+                    ProfilesSettingsPane(preferences: preferences, setup: model.agent.setup, prompts: model.agent.prompts)
+                case .triggers:
+                    TriggersSettingsPane(model: model)
+                case .apps:
+                    AppsSettingsPane(setup: model.agent.setup)
+                case .reviewing:
+                    ReviewingPane(preferences: preferences, around: model.around, model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 520)
+        .frame(width: 740, height: 540)
         .task { await preferences.load() }
         .background(HiddenWhenDriving())
     }

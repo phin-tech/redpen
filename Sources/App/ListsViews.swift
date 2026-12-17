@@ -12,6 +12,9 @@ struct SavedSearchesSection: View {
                     .help(search.query)
                     .tag(Destination.search(search.name))
                     .contextMenu {
+                        if let trigger = AppCommands.command("lists.create-trigger") {
+                            CommandItem(command: trigger, context: CommandContext(model: model, search: search.name), symbol: true)
+                        }
                         if let delete = AppCommands.command("lists.delete-search") {
                             CommandItem(command: delete, context: CommandContext(model: model, search: search.name), symbol: true)
                         }

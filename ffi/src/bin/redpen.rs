@@ -90,6 +90,11 @@ fn run(words: &[String]) -> i32 {
         Some("skill") => answered(skill_command(words).map(|text| (text, 0))),
         Some("doctor") => run_doctor(),
         Some("open") => answered(open_command(words).map(|text| (text, 0))),
+        Some("pane") => answered(data_folder().and_then(|folder| {
+            let core =
+                redpen_ffi::Core::open(folder.display().to_string()).map_err(|e| e.to_string())?;
+            redpen_ffi::pane::run(&core, &words[1..]).map(|text| (text, 0))
+        })),
         Some("hook") => match data_folder() {
             Ok(folder) => answered(hook_command(&folder, words)),
             Err(why) => {
@@ -882,6 +887,46 @@ fn extra_tools() -> Vec<Value> {
                 "required": ["id"]
             }
         }),
+        json!({
+            "name": "list_triggers",
+            "description": "Lists all automated PR triggers configured in Red Pen's triggers.toml.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "save_trigger",
+            "description": "Creates or updates an automated PR trigger that fires when incoming PRs match a Red Pen search query (or Saved Search). Actions: 'review' (agent review with prompt + optional profile), 'specialists', 'flag' (adds a mark chip in the main window), or 'script' (shell command).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Existing trigger id to update; omit to create a new trigger." },
+                    "name": { "type": "string", "description": "Human-readable trigger name." },
+                    "query": { "type": "string", "description": "Red Pen search query (e.g. 'repo:acme/api -is:draft')." },
+                    "action": { "type": "string", "enum": ["review", "specialists", "flag", "script"], "description": "What to do when a PR matches." },
+                    "prompt": { "type": "string", "description": "For 'review': prompt command (default 'ask.review') or custom prompt text." },
+                    "profile_id": { "type": "string", "description": "For 'review': optional named AgentProfile id." },
+                    "mark": { "type": "string", "description": "For 'flag': mark label to add (default 'review')." },
+                    "command": { "type": "string", "description": "For 'script': shell command to run." },
+                    "on_new_commits": { "type": "boolean", "description": "Also fire on new commits or when ready for review (default false)." },
+                    "notify": { "type": "boolean", "description": "Post a macOS notification when finished (default true)." },
+                    "enabled": { "type": "boolean", "description": "Whether the trigger is enabled (default true)." }
+                },
+                "required": ["name", "query", "action"]
+            }
+        }),
+        json!({
+            "name": "delete_trigger",
+            "description": "Deletes an automated PR trigger by id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The trigger id to delete." }
+                },
+                "required": ["id"]
+            }
+        }),
     ]
 }
 
@@ -894,7 +939,7 @@ fn answer_mcp(data_folder: &Path, database: &Database, request: &Value) -> Optio
         "initialize" => {
             let mut base = redpen_mcp::answer(database, request)?;
             if let Some(instructions) = base["result"]["instructions"].as_str() {
-                let extra = " For live local code review, use open_local, start_tour, wait_for_round, notes, add_note, and resolve_note. For interactive Plan Review, use open_plan, add_plan_note, wait_for_plan_review, update_plan, reply_plan_note, and resolve_plan_note.";
+                let extra = " For live local code review, use open_local, start_tour, wait_for_round, notes, add_note, and resolve_note. For interactive Plan Review, use open_plan, add_plan_note, wait_for_plan_review, update_plan, reply_plan_note, and resolve_plan_note. For automated PR triggers (auto-review, flag for review, or run a script on incoming PRs matching a search), use list_triggers, save_trigger, and delete_trigger.";
                 base["result"]["instructions"] = json!(format!("{instructions}{extra}"));
             }
             Some(base)
@@ -944,6 +989,9 @@ fn call_extra_tool(
         "reply_plan_note" => Some(mcp_reply_plan_note(data_folder, args)),
         "resolve_plan_note" => Some(mcp_resolve_plan_note(data_folder, args)),
         "wait_for_plan_review" => Some(mcp_wait_for_plan_review(data_folder, args)),
+        "list_triggers" => Some(mcp_list_triggers(data_folder)),
+        "save_trigger" => Some(mcp_save_trigger(data_folder, args)),
+        "delete_trigger" => Some(mcp_delete_trigger(data_folder, args)),
         _ => None,
     }
 }
@@ -1281,6 +1329,114 @@ fn mcp_wait_for_plan_review(data_folder: &Path, args: &Value) -> Result<String, 
             timeout.as_secs()
         )),
     }
+}
+
+fn mcp_list_triggers(data_folder: &Path) -> Result<String, String> {
+    let core =
+        redpen_ffi::Core::open(data_folder.display().to_string()).map_err(|e| e.to_string())?;
+    let rules = core.triggers().map_err(|e| e.to_string())?;
+    if rules.is_empty() {
+        return Ok("No triggers configured.".into());
+    }
+    let lines: Vec<String> = rules
+        .into_iter()
+        .map(|r| {
+            let state = if r.enabled { "enabled" } else { "disabled" };
+            let action = match r.action {
+                redpen_ffi::TriggerAction::Review { prompt, .. } => format!("review ({prompt})"),
+                redpen_ffi::TriggerAction::Specialists => "specialists".into(),
+                redpen_ffi::TriggerAction::Flag { mark } => format!("flag (mark:{mark})"),
+                redpen_ffi::TriggerAction::Script { command } => format!("script ({command})"),
+            };
+            format!(
+                "- [{}] {} ({state}) — query: `{}` — action: {action}",
+                r.id, r.name, r.query
+            )
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+fn mcp_save_trigger(data_folder: &Path, args: &Value) -> Result<String, String> {
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("Give a trigger `name`.")?
+        .to_string();
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or("Give a search `query`.")?
+        .to_string();
+    let action_kind = args
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or("Give an `action` ('review', 'specialists', 'flag', or 'script').")?;
+    let action = match action_kind {
+        "review" => redpen_ffi::TriggerAction::Review {
+            prompt: args
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("ask.review")
+                .to_string(),
+            profile_id: args
+                .get("profile_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            agent: None,
+            model: None,
+            effort: None,
+        },
+        "specialists" => redpen_ffi::TriggerAction::Specialists,
+        "flag" => redpen_ffi::TriggerAction::Flag {
+            mark: args
+                .get("mark")
+                .and_then(Value::as_str)
+                .unwrap_or("review")
+                .to_string(),
+        },
+        "script" => redpen_ffi::TriggerAction::Script {
+            command: args
+                .get("command")
+                .and_then(Value::as_str)
+                .ok_or("Script triggers need a `command`.")?
+                .to_string(),
+        },
+        other => return Err(format!("Unknown action `{other}`.")),
+    };
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("mcp-{}", jiff::Timestamp::now().as_millisecond()));
+    let rule = redpen_ffi::TriggerRule {
+        id: id.clone(),
+        name: name.clone(),
+        enabled: args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+        query,
+        on_new_commits: args
+            .get("on_new_commits")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        action,
+        notify: args.get("notify").and_then(Value::as_bool).unwrap_or(true),
+    };
+    let core =
+        redpen_ffi::Core::open(data_folder.display().to_string()).map_err(|e| e.to_string())?;
+    core.save_trigger(rule).map_err(|e| e.to_string())?;
+    Ok(format!("Saved trigger `{name}` (id: {id})."))
+}
+
+fn mcp_delete_trigger(data_folder: &Path, args: &Value) -> Result<String, String> {
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("Give the trigger `id`.")?;
+    let core =
+        redpen_ffi::Core::open(data_folder.display().to_string()).map_err(|e| e.to_string())?;
+    core.delete_trigger(id.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(format!("Deleted trigger `{id}`."))
 }
 
 #[cfg(test)]

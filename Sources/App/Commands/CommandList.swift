@@ -316,6 +316,21 @@ enum AppCommands {
         AppCommand(id: "lists.save-search", name: "Save Search…", place: MenuPlace(spot: .go, section: 2),
                    key: CommandKey("s", [.command, .option]), keywords: ["filter", "keep"], windowBound: true,
                    isEnabled: { !$0.model.filterText.isEmpty }) { $0.model.lists.savingSearch = true },
+        AppCommand(id: "lists.create-trigger", name: "Create Trigger from Search…", place: MenuPlace(spot: .go, section: 2),
+                   keywords: ["trigger", "automation", "filter", "rule"], symbol: "bolt", windowBound: true,
+                   title: { $0.savedSearch.map { "Create Trigger for “\($0)”…" } },
+                   isEnabled: { !$0.model.filterText.isEmpty || $0.savedSearch != nil }) { context in
+            if let name = context.savedSearch,
+               let saved = context.model.lists.searches.first(where: { $0.name == name }) {
+                context.model.triggers.draftName = saved.name
+                context.model.triggers.draftQuery = saved.query
+            } else {
+                context.model.triggers.draftName = nil
+                context.model.triggers.draftQuery = context.model.filterText
+            }
+            context.model.preferences.pane = .triggers
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        },
         AppCommand(id: "lists.delete-search", name: "Delete Saved Search", place: MenuPlace(spot: .go, section: 2),
                    keywords: ["remove", "filter"], symbol: "trash", windowBound: true,
                    title: { $0.savedSearch.map { "Delete “\($0)”" } },

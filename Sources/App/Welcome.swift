@@ -372,6 +372,12 @@ private struct WelcomeAtHand: View {
                     .foregroundStyle(.secondary)
             }
             WelcomeCard {
+                Text("Triggers can watch incoming pull requests for you.")
+                Text("Match any search—or right-click a Saved Search—to automatically run an agent review, flag a PR for review, or run a script, and notify you when it’s ready. Set them up in Settings › Triggers.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            WelcomeCard {
                 Toggle("Open Red Pen at login", isOn: Binding(
                     get: { model.preferences.opensAtLogin },
                     set: { model.preferences.setOpensAtLogin($0) }
