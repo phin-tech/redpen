@@ -121,10 +121,11 @@ test("the queue's review says how it went, and takes the filter as one argument"
   assert.match(ran("false"), /state=error/);
 });
 
-test("a single pull request review runs redpen review on that pull and is found again", () => {
-  const spaces = [{ tabs: [{ id: "t1", name: pullReviewTab("a/b#1") }] }];
+test("a single pull request review runs redpen review on that pull and reports its status", () => {
+  const spaces = [{ tabs: [{ id: "t1", name: pullReviewTab("a/b#1"), status: "done" }] }];
   const panes = [{ pane: "p1", tab: "t1" }];
-  assert.equal(reviewingPull("a/b#1", spaces, panes).pane, "p1");
+  assert.deepEqual(reviewingPull("a/b#1", spaces, panes), { pane: "p1", status: "done" });
+  assert.deepEqual(reviewingPull("a/b#1", spaces, panes, [{ pane: "p1", status: "working" }]), { pane: "p1", status: "working" });
   assert.equal(reviewingPull("a/b#2", spaces, panes), null);
   const ran = (redpen) => spawnSync("/bin/sh", ["-c", pullReviewScript(redpen), "redpen", "a/b#1"], { input: "\n" }).stdout.toString();
   assert.match(ran("printf '<%s>'"), /state=working:app=redpen\x1b\\[^]*<review><a\/b#1>[^]*state=done/);

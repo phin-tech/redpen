@@ -284,12 +284,12 @@ export const sidebar = {
     const row = (id) => h_flex().id(id).gap(8).px(8).py(6).rounded(7).items_center().cursor_pointer()
       .hover((s) => s.bg(t.raised));
     // Inside a row that does something else when clicked.
-    const pillButton = (id, text, act, accent = false) => div().id(id).flex_none().px(7).py(2).rounded(5)
-      .border_1().border_color(accent ? t.accent : t.border).bg(t.surface)
-      .text_size(11).font_medium().text_color(accent ? t.accent : t.muted).cursor_pointer()
+    const pillButton = (id, text, act, tint = null) => div().id(id).flex_none().px(7).py(2).rounded(5)
+      .border_1().border_color(tint ?? t.border).bg(t.surface)
+      .text_size(11).font_medium().text_color(tint ?? t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).child(text)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); act().catch(failed); });
+      .on_click((_e, cx) => { cx.stop_propagation(); Promise.resolve(act()).catch(failed); });
     const secondaryAction = (id, text, command) => h_flex().id(id).flex_1().h(28).px(8).rounded(7)
       .bg(t.raised).border_1().border_color(t.border).items_center().justify_center().cursor_pointer()
       .text_size(11.5).font_medium().text_color(t.foreground)
@@ -364,7 +364,7 @@ export const sidebar = {
             .child(badge(section.pulls.length))
             .child(div().flex_1())
             .when(section.title === "Review Queue", (e) => e.child(pillButton("rp-queue",
-              this.queueRun() ? "Reviewing…" : "Review All", () => this.reviewQueue(view), Boolean(this.queueRun())))))
+              this.queueRun() ? "Reviewing…" : "Review All", () => this.reviewQueue(view), this.queueRun() ? t.accent : null))))
           .children(section.pulls.slice(0, MOST_PULLS).map((p) => row(`rp-pull-${p.url}`).items_start()
             .on_click(() => exec("/usr/bin/open", [pullLink(p.url)]).catch(failed))
             .child(div().mt(5).child(dot(p.changed ? t.accent : t.idle)))
@@ -372,9 +372,18 @@ export const sidebar = {
               .child(div().truncate().font_medium().text_color(t.foreground).child(p.title))
               .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))
             .when(section.title === "Review Queue", (e) => {
-              const running = Boolean(reviewingPull(p.name, spaces(), panes()));
-              return e.child(pillButton(`rp-rev-${p.url}`, running ? "Reviewing…" : "Review",
-                () => this.reviewPull(view, p), running));
+              const rev = reviewingPull(p.name, spaces(), panes(), agents());
+              if (!rev) return e.child(pillButton(`rp-rev-${p.url}`, "Review", () => this.reviewPull(view, p)));
+              if (rev.status === "done" || rev.status === "idle") {
+                return e.child(pillButton(`rp-rev-${p.url}`, "Ready",
+                  () => exec("/usr/bin/open", [pullLink(p.url)]), t.done ?? t.ansi2));
+              }
+              if (rev.status === "blocked") {
+                return e.child(pillButton(`rp-rev-${p.url}`, "Failed",
+                  () => run("pane.focus", { pane: rev.pane }), t.blocked));
+              }
+              return e.child(pillButton(`rp-rev-${p.url}`, "Reviewing…",
+                () => run("pane.focus", { pane: rev.pane }), t.accent));
             })
             .when(section.title === "Your Move", (e) => e.child(pillButton(`rp-fix-${p.url}`,
               fixing(p.name, spaces(), panes(), view.known) ? "Agent" : "Fix", () => this.fix(view, p))))))

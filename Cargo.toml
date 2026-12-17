@@ -6,7 +6,7 @@ exclude = ["ffi"]
 
 # The engine's own version, which `redpen --version` says. The app's is in `project.yml`.
 [workspace.package]
-version = "0.11.9"
+version = "0.12.0"
 edition = "2024"
 # An app, not a library: nothing here goes to crates.io.
 publish = false
@@ -30,7 +30,7 @@ insta = { version = "1", features = ["filters"] }
 
 # The build number beside that version.
 [workspace.metadata.release]
-build = "51"
+build = "52"
 
 [workspace.lints.rust]
 # Unsafe code goes only where the Objective-C runtime needs it, each module saying why.

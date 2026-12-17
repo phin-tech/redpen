@@ -1261,7 +1261,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "redpen-core"
-version = "0.11.9"
+version = "0.12.0"
 dependencies = [
  "grep-regex",
  "grep-searcher",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-forges"
-version = "0.11.9"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "jiff",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "redpen-mcp"
-version = "0.11.9"
+version = "0.12.0"
 dependencies = [
  "jiff",
  "redpen-core",

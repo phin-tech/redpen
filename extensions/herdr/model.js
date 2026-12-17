@@ -142,10 +142,14 @@ printf '\\nThe notes are in Red Pen. Press Return to close this. '
 read -r _`;
 }
 
-// The pane already running `redpen review` on `name`, if there is one.
-export function reviewingPull(name, spaces, panes) {
-  const tabs = new Set(spaces.flatMap((s) => s.tabs).filter((t) => t.name === pullReviewTab(name)).map((t) => t.id));
-  return panes.find((p) => tabs.has(p.tab)) ?? null;
+// The pane already running `redpen review` on `name` and its status, if there is one.
+export function reviewingPull(name, spaces, panes, agents = []) {
+  const tab = spaces.flatMap((s) => s.tabs).find((t) => t.name === pullReviewTab(name));
+  if (!tab) return null;
+  const pane = panes.find((p) => p.tab === tab.id);
+  if (!pane) return null;
+  const status = agents.find((a) => a.pane === pane.pane)?.status ?? tab.status ?? "working";
+  return { pane: pane.pane, status };
 }
 
 export const pullLink = (address) => `redpen:pull/${encodeURIComponent(address)}`;
