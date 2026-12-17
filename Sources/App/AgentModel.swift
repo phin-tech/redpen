@@ -69,6 +69,8 @@ final class AgentThread {
     @ObservationIgnored var stamp: Int64 = 0
     /// Which named profile the running session was started with (nil = main agent from settings).
     @ObservationIgnored var activeProfileId: String?
+    /// Told once when the answer being given is over, and whether it worked (`AgentModel.answer`).
+    @ObservationIgnored var whenAnswered: ((Bool, String) -> Void)?
 
     init(topic: String?) { self.topic = topic }
 
@@ -212,6 +214,44 @@ final class AgentModel {
         Task { await deliver(outbound, in: thread, profile: profile?.override) }
     }
 
+    /// Sends `text` as `send` does and waits for the answer to be over: whether it worked, and if not, why. It goes
+    /// through the panel's own conversation, so one agent at a time talks in it and the panel shows and stops it. One
+    /// that says nothing for `silence` is given up on and ended.
+    func answer(
+        _ text: String, topic: String, profile: NativeState.AgentProfile?, silence: Duration
+    ) async -> (worked: Bool, said: String) {
+        guard canStart else { return (false, "Red Pen’s command-line helper isn’t available.") }
+        let thread = thread(topic)
+        guard !thread.busy else { return (false, "The agent is already busy on \(topic).") }
+        let watch = Task { [weak self] in
+            var heard = -1
+            while heard != thread.revision {
+                heard = thread.revision
+                try await Task.sleep(for: silence)
+            }
+            await self?.giveUp(on: thread, after: silence)
+        }
+        defer { watch.cancel() }
+        return await withCheckedContinuation { continuation in
+            thread.whenAnswered = { continuation.resume(returning: ($0, $1)) }
+            send(text, topic: topic, profile: profile)
+        }
+    }
+
+    private func giveUp(on thread: AgentThread, after silence: Duration) async {
+        guard thread.whenAnswered != nil else { return }
+        answered(thread, false, "Stopped: the agent said nothing for \(silence.formatted(.units(width: .wide))).")
+        await stop(thread.topic)
+        // Its process may be stuck, so the next message starts another.
+        if !thread.busy { end(thread) }
+    }
+
+    private func answered(_ thread: AgentThread, _ worked: Bool, _ said: String) {
+        guard let tell = thread.whenAnswered else { return }
+        thread.whenAnswered = nil
+        tell(worked, said)
+    }
+
     private func deliver(_ text: String, in thread: AgentThread, profile: AgentProfileOverride? = nil) async {
         do {
             if thread.talk == nil {
@@ -221,6 +261,7 @@ final class AgentModel {
             try await Self.say(text, to: talk)
         } catch {
             thread.said.append(.failed("\(error)"))
+            answered(thread, false, "\(error)")
             thread.busy = false
             thread.revision += 1
             activityRevision += 1
@@ -288,12 +329,17 @@ final class AgentModel {
                 thread.said[at] = .tool(id: id, name: name, label: label, progress: failed ? .failed : .done)
             }
         case .done:
+            if !thread.hushed { answered(thread, true, "") }
             finished(thread)
         case .failed(let why):
             // An answer stopped short ends as the agent says, which isn't news.
-            if !thread.hushed { thread.said.append(.failed(why)) }
+            if !thread.hushed {
+                thread.said.append(.failed(why))
+                answered(thread, false, why)
+            }
             finished(thread)
         case .ended(let why):
+            answered(thread, false, why.isEmpty ? "The agent ended." : why)
             if !thread.stopping {
                 thread.said.append(.failed(why.isEmpty ? "The agent ended." : "The agent ended: \(why)"))
             }
@@ -331,6 +377,7 @@ final class AgentModel {
         if let talk = thread.talk { stoppedShort = await Self.stop(talk) }
         // It may have finished on its own meanwhile.
         guard thread.stopping else { return }
+        answered(thread, false, "Stopped.")
         if stoppedShort {
             thread.hushed = true
         } else {
@@ -353,6 +400,7 @@ final class AgentModel {
 
     /// Ends `thread`'s agent: letting go of its session ends its process, and what it says while ending isn't heard.
     private func end(_ thread: AgentThread) {
+        answered(thread, false, "The agent was ended.")
         thread.listening?.cancel()
         thread.listening = nil
         thread.feed = nil

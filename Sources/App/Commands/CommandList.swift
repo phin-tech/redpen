@@ -329,7 +329,7 @@ enum AppCommands {
                 context.model.triggers.draftQuery = context.model.filterText
             }
             context.model.preferences.pane = .triggers
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            CommandActions.openSettings?()
         },
         AppCommand(id: "lists.delete-search", name: "Delete Saved Search", place: MenuPlace(spot: .go, section: 2),
                    keywords: ["remove", "filter"], symbol: "trash", windowBound: true,

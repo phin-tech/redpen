@@ -49,6 +49,7 @@ struct RedPenApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         Around.launching()
+        TriggerNotifications.launching()
         // A capture run takes neither the Dock nor the focus.
         guard Driver.isDriving else { return }
         NSApp.setActivationPolicy(.accessory)

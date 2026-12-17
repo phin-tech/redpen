@@ -126,7 +126,9 @@ impl Core {
 
     /// Removes an Account. Its token stays in the Keychain, as the GPUI app leaves it, in case it's added again.
     pub fn remove_account(&self, id: i64) -> Result<(), FfiError> {
-        Ok(self.database().remove_account(id)?)
+        self.database().remove_account(id)?;
+        self.forget_triggers_account(id);
+        Ok(())
     }
 
     /// Checks `token` by asking the Forge whose it is, files it in the Keychain, and adds that Account. Reaches the

@@ -32,6 +32,10 @@ extension Engine {
         core.takePendingTriggers()
     }
 
+    @concurrent func triggerDone(_ id: String) async throws {
+        try core.triggerDone(id: id)
+    }
+
     @concurrent func runTriggerScript(triggerName: String, command: String, pullKey: String) async throws -> String {
         try core.runTriggerScript(triggerName: triggerName, command: command, pullKey: pullKey)
     }
@@ -42,19 +46,6 @@ extension Engine {
         _ listener: any SpecialistsListener
     ) async throws -> SpecialistsRun {
         try core.startSpecialists(key: key, binary: binary, listener: listener)
-    }
-
-    @concurrent func startTriggerAgent(
-        _ topic: String?,
-        binary: String,
-        profile: AgentProfileOverride?,
-        _ listener: any AgentListener
-    ) async throws -> AgentSession {
-        try core.startAgentWithProfile(topic: topic, binary: binary, profile: profile, listener: listener)
-    }
-
-    @concurrent func sendTriggerPrompt(to session: AgentSession, text: String) async throws {
-        try session.send(message: text)
     }
 
     @concurrent func flagPull(_ key: String, mark: String) async throws {
@@ -76,6 +67,8 @@ struct TriggerRunLog: Identifiable, Equatable {
     let pullTopic: String
     let pullTitle: String
     let reason: String
+    /// Whether it can be stopped: an agent's work can, and a script is stopped when its time is up.
+    let stoppable: Bool
     var status: Status
     var summary: String
     let startedAt: Date
@@ -95,10 +88,18 @@ final class TriggerRunner {
     /// Recorded in drives instead of posting to macOS Notification Center.
     var lastNotification: (title: String, body: String, pullKey: String)?
 
+    /// How long a review's agent may say nothing before it's given up on, and how long specialists, who say less, may
+    /// take in all, so one that hangs doesn't hold up the triggers after it.
+    @ObservationIgnored var silence = Duration.seconds(10 * 60)
+    @ObservationIgnored var specialistsLimit = Duration.seconds(60 * 60)
+
+    var working: Bool { worker != nil }
+
     private let engine: Engine?
     private var queue: [TriggerMatch] = []
     private var worker: Task<Void, Never>?
-    private var notificationDelegate: TriggerNotificationDelegate?
+    /// Stops what's running now.
+    @ObservationIgnored private var stopping: (() -> Void)?
 
     init(engine: Engine?) {
         self.engine = engine
@@ -126,6 +127,7 @@ final class TriggerRunner {
         do {
             rules = try await engine.saveTrigger(rule)
             error = nil
+            forgetUnwanted()
             return true
         } catch {
             self.error = "\(error)"
@@ -138,9 +140,23 @@ final class TriggerRunner {
         do {
             rules = try await engine.deleteTrigger(id)
             error = nil
+            forgetUnwanted()
         } catch {
             self.error = "\(error)"
         }
+    }
+
+    /// Adds a copy of an example, with an id of its own so an earlier copy you've changed is left as it is.
+    func add(example: TriggerRule) async {
+        var copy = example
+        copy.id = UUID().uuidString
+        _ = await save(copy)
+    }
+
+    /// Runs waiting on a trigger that's since been turned off or deleted don't go ahead; one asked for by hand does.
+    private func forgetUnwanted() {
+        let on = Set(rules.filter(\.enabled).map(\.id))
+        queue.removeAll { !on.contains($0.triggerId) && $0.reason != Self.byHand }
     }
 
     func preview(_ query: String) async -> UInt32? {
@@ -159,6 +175,7 @@ final class TriggerRunner {
     /// Runs a trigger immediately against a specific pull request (e.g. from "Run Now" in Settings).
     func runNow(rule: TriggerRule, pull: PullRow, model: AppModel) {
         let match = TriggerMatch(
+            id: UUID().uuidString,
             triggerId: rule.id,
             triggerName: rule.name,
             pullKey: pull.key,
@@ -166,32 +183,67 @@ final class TriggerRunner {
             pullTitle: pull.title,
             pullUrl: pull.url,
             headSha: "",
-            reason: "manual",
+            reason: Self.byHand,
             action: rule.action,
             notify: rule.notify
         )
         enqueue([match], model: model)
     }
 
+    private static let byHand = "manual"
+
     private func enqueue(_ matches: [TriggerMatch], model: AppModel) {
-        queue.append(contentsOf: matches)
+        for match in matches {
+            // One still waiting for its turn would only do the same to the same pull request.
+            let doubled = queue.filter { $0.triggerId == match.triggerId && $0.pullKey == match.pullKey }
+            queue.removeAll { waiting in doubled.contains { $0.id == waiting.id } }
+            for each in doubled { Task { await done(each) } }
+            queue.append(match)
+        }
         guard worker == nil else { return }
         worker = Task { [weak self, weak model] in
             defer { self?.worker = nil }
             while let self, let model, !self.queue.isEmpty {
-                let next = self.queue.removeFirst()
-                await self.execute(next, model: model)
+                guard let next = self.queue.firstIndex(where: { !self.mustWait($0, model) }) else {
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                await self.execute(self.queue.remove(at: next), model: model)
             }
         }
     }
 
+    /// Whether the agent is already talking about the pull request in the Agent panel, which a review waits for; the
+    /// runs behind it go first.
+    private func mustWait(_ match: TriggerMatch, _ model: AppModel) -> Bool {
+        if case .review = match.action { model.agent.isBusy(for: match.pullTopic) } else { false }
+    }
+
+    /// Takes a run off the list of those to take up again at the next launch.
+    private func done(_ match: TriggerMatch) async {
+        do {
+            try await engine?.triggerDone(match.id)
+        } catch {
+            AppLog.shared.warning("trigger \(match.triggerName): \(error)")
+        }
+    }
+
+    /// Stops the agent's work a trigger started, if any is running.
+    func stopRunning() { stopping?() }
+
     private func execute(_ match: TriggerMatch, model: AppModel) async {
+        let isScript = if case .script = match.action { true } else { false }
+        // Cut short by quitting, a review starts again at the next launch. A script doesn't, since what it did the
+        // first time may not bear doing twice.
+        if isScript { await done(match) }
+        let isFlag = if case .flag = match.action { true } else { false }
         let logEntry = TriggerRunLog(
             triggerName: match.triggerName,
             pullKey: match.pullKey,
             pullTopic: match.pullTopic,
             pullTitle: match.pullTitle,
             reason: match.reason,
+            stoppable: !isScript && !isFlag,
             status: .running,
             summary: "Running…",
             startedAt: .now,
@@ -201,6 +253,8 @@ final class TriggerRunner {
         if runs.count > 50 { runs.removeLast(runs.count - 50) }
 
         let (worked, summary) = await runAction(match, model: model)
+        stopping = nil
+        if !isScript { await done(match) }
 
         if let index = runs.firstIndex(where: { $0.id == logEntry.id }) {
             runs[index].status = worked ? .succeeded : .failed
@@ -211,7 +265,7 @@ final class TriggerRunner {
         if match.notify {
             let title = worked ? "\(match.triggerName) — Ready" : "\(match.triggerName) — Failed"
             let body = "\(match.pullTopic): \(match.pullTitle)\n\(summary)"
-            notify(title: title, body: body, pullKey: match.pullKey, model: model)
+            notify(title: title, body: body, match)
         }
     }
 
@@ -243,10 +297,13 @@ final class TriggerRunner {
             guard let binary = model.agent.binary, !binary.isEmpty else {
                 return (false, "Red Pen’s command-line helper isn’t available.")
             }
+            let limit = specialistsLimit
             return await withCheckedContinuation { continuation in
                 let listener = TriggerSpecialistsListener { said, worked in
                     continuation.resume(returning: (worked, said))
                 }
+                stopping = { listener.finishOnce(said: "Stopped.", worked: false) }
+                listener.giveUp(after: limit)
                 Task {
                     do {
                         // Keep the SpecialistsRun alive until finished.
@@ -259,72 +316,36 @@ final class TriggerRunner {
             }
 
         case .review(let prompt, let profileId, let agent, let modelName, let effort):
-            guard let binary = model.agent.binary, !binary.isEmpty else {
-                return (false, "Red Pen’s command-line helper isn’t available.")
-            }
             // Resolve prompt command (e.g. "ask.review") to its full prompt text, or use custom text directly.
-            let basePrompt = model.agent.prompts.first(where: { $0.command == prompt })?.text ?? prompt
-            let promptText: String
-            let override: AgentProfileOverride?
-            if let profileId,
-               let profile = NativeState.shared.stored.agentProfiles.first(where: { $0.id == profileId }) {
-                promptText = profile.apply(to: basePrompt)
-                override = profile.override
-            } else if let agent {
-                promptText = basePrompt
-                override = AgentProfileOverride(agent: agent, model: modelName, effort: effort)
-            } else {
-                promptText = basePrompt
-                override = nil
+            let text = model.agent.prompts.first(where: { $0.command == prompt })?.text ?? prompt
+            var profile = profileId.flatMap { id in
+                NativeState.shared.stored.agentProfiles.first { $0.id == id }
             }
-
-            return await withCheckedContinuation { continuation in
-                let listener = TriggerAgentListener { said, worked in
-                    continuation.resume(returning: (worked, said))
-                }
-                Task {
-                    do {
-                        let session = try await engine.startTriggerAgent(
-                            match.pullTopic,
-                            binary: binary,
-                            profile: override,
-                            listener
-                        )
-                        listener.hold(session)
-                        try await engine.sendTriggerPrompt(to: session, text: promptText)
-                    } catch {
-                        listener.finishOnce(said: "\(error)", worked: false)
-                    }
-                }
+            if profile == nil, let agent {
+                profile = NativeState.AgentProfile(
+                    id: "trigger-\(match.triggerId)", name: match.triggerName, agentRaw: agent.profileRaw,
+                    model: modelName, effort: effort)
             }
+            let topic = match.pullTopic
+            stopping = { [weak model] in Task { await model?.agent.stop(topic) } }
+            let (worked, said) = await model.agent.answer(text, topic: topic, profile: profile, silence: silence)
+            return (worked, worked ? "Review finished; notes and summary are ready." : said)
         }
     }
 
-    private func notify(title: String, body: String, pullKey: String, model: AppModel) {
-        lastNotification = (title: title, body: body, pullKey: pullKey)
+    private func notify(title: String, body: String, _ match: TriggerMatch) {
+        lastNotification = (title: title, body: body, pullKey: match.pullKey)
         guard !Driver.isDriving else { return }
 
         let center = UNUserNotificationCenter.current()
-        if notificationDelegate == nil {
-            let delegate = TriggerNotificationDelegate { [weak model] key in
-                Task { @MainActor in
-                    guard let model else { return }
-                    model.destination = .place(.everything)
-                    model.selectedPull = key
-                    NSApp.activate(ignoringOtherApps: true)
-                }
-            }
-            notificationDelegate = delegate
-            center.delegate = delegate
-        }
-
+        let url = match.pullUrl
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
             content.sound = .default
-            content.userInfo = ["pullKey": pullKey]
+            content.userInfo = [TriggerNotifications.pullUrl: url]
             let request = UNNotificationRequest(
                 identifier: "redpen-trigger-\(UUID().uuidString)",
                 content: content,
@@ -332,43 +353,6 @@ final class TriggerRunner {
             )
             center.add(request)
         }
-    }
-}
-
-/// Bridges a background agent review to a single completion callback.
-private final class TriggerAgentListener: AgentListener, @unchecked Sendable {
-    private let lock = NSLock()
-    private var finished = false
-    private var session: AgentSession?
-    private let onDone: @Sendable (String, Bool) -> Void
-
-    init(onDone: @escaping @Sendable (String, Bool) -> Void) {
-        self.onDone = onDone
-    }
-
-    func hold(_ session: AgentSession) {
-        lock.withLock { self.session = session }
-    }
-
-    func heard(event: AgentEvent) {
-        switch event {
-        case .done:
-            finishOnce(said: "Review finished; notes and summary are ready.", worked: true)
-        case .failed(let why), .ended(let why):
-            finishOnce(said: why.isEmpty ? "Agent stopped." : why, worked: false)
-        case .text, .thought, .tool, .toolEnded:
-            break
-        }
-    }
-
-    func finishOnce(said: String, worked: Bool) {
-        let shouldFire: Bool = lock.withLock {
-            guard !finished else { return false }
-            finished = true
-            session = nil
-            return true
-        }
-        if shouldFire { onDone(said, worked) }
     }
 }
 
@@ -383,8 +367,17 @@ private final class TriggerSpecialistsListener: SpecialistsListener, @unchecked 
         self.onDone = onDone
     }
 
+    /// Keeps the run going until it's over. One already given up on is let go, which stops it.
     func hold(_ run: SpecialistsRun) {
-        lock.withLock { self.run = run }
+        lock.withLock { if !finished { self.run = run } }
+    }
+
+    func giveUp(after limit: Duration) {
+        Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            self?.finishOnce(
+                said: "Stopped: the specialists took longer than \(limit.formatted(.units(width: .wide))).", worked: false)
+        }
     }
 
     func doing(what: String) {}
@@ -404,12 +397,21 @@ private final class TriggerSpecialistsListener: SpecialistsListener, @unchecked 
     }
 }
 
-/// Opens the pull request in Red Pen when the user clicks a trigger notification.
-private final class TriggerNotificationDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    private let onOpen: @Sendable (String) -> Void
+/// Opens the pull request a clicked notification is about. It's put in place as the app launches, since a click on a
+/// notification from an earlier run is what may have launched it, and macOS says so only then.
+final class TriggerNotifications: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    static let pullUrl = "pullUrl"
+    private static let shared = TriggerNotifications()
 
-    init(onOpen: @escaping @Sendable (String) -> Void) {
-        self.onOpen = onOpen
+    static func launching() {
+        guard !Driver.isDriving, !Examples.running else { return }
+        UNUserNotificationCenter.current().delegate = shared
+    }
+
+    /// The link that opens the pull request at `address`, which waits for the window's model as any link does.
+    static func link(to address: String) -> URL? {
+        address.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+            .flatMap { URL(string: "redpen-native:pull/\($0)") }
     }
 
     func userNotificationCenter(
@@ -417,8 +419,9 @@ private final class TriggerNotificationDelegate: NSObject, UNUserNotificationCen
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if let key = response.notification.request.content.userInfo["pullKey"] as? String {
-            onOpen(key)
+        let address = response.notification.request.content.userInfo[Self.pullUrl] as? String
+        if let link = address.flatMap(Self.link) {
+            Task { @MainActor in Around.open([link]) }
         }
         completionHandler()
     }

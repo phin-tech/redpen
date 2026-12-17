@@ -76,10 +76,10 @@
     "Changes" : {
       "extractionState" : "manual"
     },
-    "Check for Updates…" : {
+    "Check Again" : {
       "extractionState" : "manual"
     },
-    "Check Again" : {
+    "Check for Updates…" : {
       "extractionState" : "manual"
     },
     "Clear the Choice" : {
@@ -152,6 +152,9 @@
       "extractionState" : "manual"
     },
     "Copy Path" : {
+      "extractionState" : "manual"
+    },
+    "Create Trigger from Search…" : {
       "extractionState" : "manual"
     },
     "Delete Note" : {

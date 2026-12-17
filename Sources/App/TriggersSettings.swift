@@ -9,12 +9,12 @@ struct TriggersSettingsPane: View {
 
     private var triggers: TriggerRunner { model.triggers }
 
-    private static let exampleTriggers: [TriggerRule] = [
+    static let exampleTriggers: [TriggerRule] = [
         TriggerRule(
             id: "example-auto-review",
             name: "Auto-Review Direct Requests",
             enabled: false,
-            query: "is:review -is:draft",
+            query: "is:direct -is:draft",
             onNewCommits: false,
             action: .review(prompt: "ask.review", profileId: nil, agent: nil, model: nil, effort: nil),
             notify: true
@@ -23,7 +23,7 @@ struct TriggersSettingsPane: View {
             id: "example-flag-ready",
             name: "Flag Ready PRs",
             enabled: false,
-            query: "is:review -is:draft",
+            query: "is:direct is:return is:team -is:draft",
             onNewCommits: true,
             action: .flag(mark: "review"),
             notify: true
@@ -32,7 +32,7 @@ struct TriggersSettingsPane: View {
             id: "example-specialists",
             name: "Specialists Review on Queue",
             enabled: false,
-            query: "is:review -is:draft",
+            query: "is:direct is:return is:team -is:draft",
             onNewCommits: false,
             action: .specialists,
             notify: true
@@ -82,7 +82,7 @@ struct TriggersSettingsPane: View {
                     Menu("Add Example") {
                         ForEach(Self.exampleTriggers, id: \.id) { example in
                             Button(example.name) {
-                                Task { _ = await triggers.save(example) }
+                                Task { await triggers.add(example: example) }
                             }
                         }
                     }
@@ -92,7 +92,7 @@ struct TriggersSettingsPane: View {
             } header: {
                 Text("Triggers")
             } footer: {
-                Text("Triggers run after a refresh when a matching pull request arrives. Each PR is processed once per head commit.")
+                Text("Triggers run after a refresh when a pull request arrives or starts to match: once for each, or with new commits on, once for each commit.")
             }
 
             if !triggers.runs.isEmpty {
@@ -111,6 +111,10 @@ struct TriggersSettingsPane: View {
                                     Text(run.startedAt, style: .relative)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    if run.status == .running && run.stoppable {
+                                        Button("Stop") { triggers.stopRunning() }
+                                            .controlSize(.small)
+                                    }
                                 }
                                 Text(run.summary)
                                     .font(.caption)
@@ -408,7 +412,7 @@ private struct TriggerEditorSheet: View {
             return !scriptCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         if actionKind == .flag {
-            return !flagMark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return readMark(typed: flagMark) != nil
         }
         if actionKind == .review && promptChoice == "__custom__" {
             return !customPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -504,7 +508,7 @@ private struct TriggerEditorSheet: View {
 
                     case .flag:
                         TextField("Mark label", text: $flagMark, prompt: Text("review"))
-                        Text("Adds this mark chip directly to matching pull requests in the main window (filterable with mark:\(flagMark.isEmpty ? "review" : flagMark)).")
+                        Text("Adds this mark chip directly to matching pull requests in the main window (filterable with mark:\(readMark(typed: flagMark) ?? "review")).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
 

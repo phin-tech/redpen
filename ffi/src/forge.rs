@@ -91,6 +91,8 @@ impl Core {
     ) -> Result<Refreshed, FfiError> {
         let database = self.database();
         let first = database.seen()?.is_empty();
+        // New data, rather than Accounts with nothing open so far.
+        let fresh = first && database.fetched()?.is_none();
         self.watch_from_cache(&database);
         let mut refreshed = Refreshed {
             fetched: 0,
@@ -108,11 +110,13 @@ impl Core {
                             database.unpick(account.id, repo, *number)?;
                         }
                     }
-                    let previous = self.trigger_snapshot(&database, account.id);
+                    let previous = database.cached_pulls()?;
                     self.hooks_for_refresh(&database, account.id, &pulls);
                     database.cache_pulls(account.id, &pulls)?;
                     database.note_unseen(&pulls, first)?;
-                    self.evaluate_triggers_for_refresh(&database, &previous, &pulls, first);
+                    self.evaluate_triggers_for_refresh(
+                        &database, account.id, previous, &pulls, fresh,
+                    );
                     refreshed.fetched += u32::try_from(pulls.len()).unwrap_or(u32::MAX);
                 }
                 Err(error) => refreshed

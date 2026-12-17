@@ -100,6 +100,7 @@ extension AppModel {
             fetch.problems = ["\(account.login)@\(account.host): \(said(error))"]
         }
         await reload()
+        await triggers.processPending(model: self)
     }
 
     /// Fetches again after what an Account brings changed: all of them, or in a scripted run, only reads the lists.

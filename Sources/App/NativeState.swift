@@ -211,15 +211,19 @@ final class NativeState {
 
     private init() {
         file = Self.folder.appending(path: "native-state.json")
-        var loaded = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
-        if !Driver.isDriving && !loaded.seededDefaultProfiles && loaded.agentProfiles.isEmpty {
-            loaded.agentProfiles = Self.defaultProfiles
-            loaded.seededDefaultProfiles = true
-            stored = loaded
-            save()
-        } else {
-            stored = loaded
-        }
+        let loaded = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
+        stored = Driver.isDriving ? loaded : Self.seeded(loaded)
+        if stored != loaded { save() }
+    }
+
+    /// `stored` with the starter profiles, if it's never had any of its own. Either way they aren't added again, so
+    /// deleting every profile keeps them deleted.
+    static func seeded(_ stored: Stored) -> Stored {
+        guard !stored.seededDefaultProfiles else { return stored }
+        var seeded = stored
+        if seeded.agentProfiles.isEmpty { seeded.agentProfiles = defaultProfiles }
+        seeded.seededDefaultProfiles = true
+        return seeded
     }
 
     /// Reads the file again, as a launch does.

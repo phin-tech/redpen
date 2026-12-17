@@ -55,6 +55,7 @@ import SwiftUI
 /// - Conflicts in Local Changes' clone, in `DriverConflicts.swift`: each starts `conflicts-` or `expect-conflicts`.
 /// - Single keys, the leader menu, kept tabs, text size, Welcome and Help's tours, in `DriverUI.swift`: each starts
 ///   `ui-` or `expect-ui-`.
+/// - Triggers, in `DriverTriggers.swift`: each starts `trigger-`.
 /// - On the Forge and Checks, in `DriverActions.swift`: `forge-…`, `checks-…` and their `expect-…` checks. The Changes menu follows the key window, which a hidden run hasn't, so these act on the
 ///   model as its items do.
 ///
@@ -300,6 +301,8 @@ struct Driver: NSViewRepresentable {
                 return await roundStep(word, rest, in: window)
             case let word where word.hasPrefix("live-"):
                 return await liveStep(word, rest)
+            case let word where word.hasPrefix("trigger-"):
+                return await triggerStep(word, rest)
             case let word where word.hasPrefix("ui-") || word.hasPrefix("expect-ui-"):
                 return await uiStep(word, rest, in: window)
             case "quit":
