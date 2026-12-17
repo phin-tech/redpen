@@ -6,6 +6,7 @@
     { "title": "Red Pen: Review Changes", "command": "redpen.review", "group": "Red Pen", "words": "diff local notes app agent" },
     { "title": "Red Pen: Review Changes in a Tab", "command": "redpen.tab", "group": "Red Pen", "words": "diff local notes here" },
     { "title": "Red Pen: Ask an Agent to Review", "command": "redpen.ask", "group": "Red Pen", "words": "agent kick off" },
+    { "title": "Red Pen: Review the Queue in the Background", "command": "redpen.queue", "group": "Red Pen", "words": "pull requests all agent" },
     { "title": "Red Pen: Open Changes without an Agent", "command": "redpen.app", "group": "Red Pen", "words": "mac window" },
     { "title": "Red Pen: Send a Plan for Review…", "command": "redpen.plan", "group": "Red Pen", "words": "markdown spec" },
     { "title": "Red Pen: Open What an Agent Is Waiting On", "command": "redpen.waiting", "group": "Red Pen", "words": "round feedback blocked" },

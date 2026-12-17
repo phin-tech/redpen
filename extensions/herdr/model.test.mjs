@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listener, label, url, update, age, chosen, following, localAgents, pullLink, pulls, supported, supportTab, SAME_WAIT_MS } from "./model.js";
+import { spawnSync } from "node:child_process";
+import { listener, label, url, update, age, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pulls, queueScript, supported, supportTab, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -95,4 +96,27 @@ test("pull requests are read from what redpen prints, whatever their titles hold
   assert.equal(read[0].pulls[1].reason, "from bo · 2 of 2 in a stack, on #1");
   assert.equal(read[0].pulls[1].changed, true);
   assert.equal(pullLink("https://github.com/a/b/pull/2"), "redpen:pull/https%3A%2F%2Fgithub.com%2Fa%2Fb%2Fpull%2F2");
+});
+
+test("a repository's clones are found by their remotes, however the address is written", () => {
+  const clones = clonesOf(["/s/app.copy/.git/config\t\turl = git@github.com:Acme/App.git",
+    "/s/app/.git/config\t\turl = https://github.com/acme/app", "/s/up/.git/config\t\turl = ssh://git@host:22/acme/api.git/", ""].join("\n"));
+  assert.deepEqual(clones, { "acme/app": ["/s/app", "/s/app.copy"], "acme/api": ["/s/up"] });
+});
+
+test("the agent on a pull request is found again, and told where to work", () => {
+  const spaces = [{ tabs: [{ id: "t1", name: fixTab("a/b#1") }] }];
+  const panes = [{ pane: "p1", tab: "t1", program: { key: "pi" } }];
+  assert.equal(fixing("a/b#1", spaces, panes, [{ key: "pi" }]).pane, "p1");
+  assert.equal(fixing("a/b#1", spaces, panes, []), null, "its agent has ended");
+  assert.equal(fixing("a/b#2", spaces, panes, [{ key: "pi" }]), null);
+  const pull = { name: "a/b#1", title: "T", url: "https://github.com/a/b/pull/1", reason: "checks failing" };
+  assert.match(fixTask("redpen", pull, "/s/b", true), /needs work: checks failing\. Its clone is \/s\/b\./);
+  assert.match(fixTask("redpen", pull, "/s/b", false), /clone it to \/s\/b first/);
+});
+
+test("the queue's review says how it went, and takes the filter as one argument", () => {
+  const ran = (redpen) => spawnSync("/bin/sh", ["-c", queueScript(redpen), "redpen", "org:a it's"], { input: "\n" }).stdout.toString();
+  assert.match(ran("printf '<%s>'"), /state=working:app=redpen\x1b\\[^]*<review><--queue><org:a it's>[^]*state=done/);
+  assert.match(ran("false"), /state=error/);
 });

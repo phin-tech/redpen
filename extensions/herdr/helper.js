@@ -44,6 +44,19 @@ export async function shellCommand() {
   return quote(`${APPS[0]}/Contents/Helpers/redpen`);
 }
 
+// Where clones are looked for, as Red Pen does when its settings name no folders.
+const USUAL = ["src", "Developer", "Projects", "code"];
+const PASSED_OVER = ["node_modules", "target", "build", "dist", "vendor", "Library"];
+
+// The address of every remote of every clone, for `clonesOf`.
+export async function remotes() {
+  const skip = PASSED_OVER.flatMap((n) => ["-name", n, "-o"]);
+  const { stdout } = await exec("/usr/bin/find", [...USUAL.map((f) => `${home()}/${f}`), "-maxdepth", "6",
+    "(", ...skip, "(", "-name", ".*", "!", "-name", ".git", ")", ")", "-prune", "-o", "-path", "*/.git/config", "-exec",
+    "/usr/bin/awk", '/^\\[/{r=/^\\[remote /} r&&/^[ \\t]*url *=/{print FILENAME "\\t" $0}', "{}", "+"]);
+  return stdout;
+}
+
 export function failed(error) {
   notify({ title: "Red Pen", body: String(error?.message ?? error), level: "error" });
 }

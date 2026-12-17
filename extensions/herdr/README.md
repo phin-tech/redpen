@@ -17,3 +17,9 @@ Herdr doesn't see files saved through the link: run that again to load a change.
 
 `node --test extensions/herdr/model.test.mjs` tests what needs no Herdr. Herdr writes `gpui-kit.d.ts` beside the mod,
 and a `helper.json` there (`{"bin": …, "data": …}`) tries it on a built helper and a copy of the data.
+
+The filter over the pull requests takes the words Red Pen's own does (`org:acme -is:draft retry`), and shows your drafts
+and those waiting on others too. On one that's your move, `fix` puts your agent on it in a tab behind: it works in a
+git worktree, commits, and waits for your word to push. Its clone is looked for in `~/src`, `~/Developer`, `~/Projects`
+and `~/code`, and made in `~/src` if there's none. `review all` runs `redpen review --queue` on the Review Queue as it's
+filtered, with the agent chosen in Red Pen's settings; its notes are in Red Pen, and nothing is posted.

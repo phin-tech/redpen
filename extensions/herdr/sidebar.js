@@ -1,17 +1,18 @@
 // The sidebar: what is waiting on you, the agents at work, and starting a review.
 import { div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
-import { agents, exec, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
+import { h_flex, v_flex, Input, InputState } from "gpui-base";
+import { agents, exec, home, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, folderOf, chosen, following, localAgents, pullLink, pulls, supported, supportTab, supportTask, task } from "./model.js";
-import { redpen, shellCommand, dataFolder, failed } from "./helper.js";
+import { listener, label, url, update, age, folderOf, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pulls, queueScript, QUEUE_TAB, supported, supportTab, supportTask, task } from "./model.js";
+import { redpen, remotes, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
 const WITH = "redpen.agent";
+const FILTER = "redpen.filter";
 const STARTING_MS = 20 * 1000;
 // More pull requests than this in a section are left to the app.
 const MOST_PULLS = 6;
-// Yours that need nothing from you.
+// Yours that need nothing from you, shown only when a filter asks.
 const QUIET = ["Waiting on Others", "Drafts"];
 
 // The focused terminal's folder, else the shown space's. Red Pen reads this computer's files only.
@@ -44,6 +45,16 @@ export const sidebar = {
     view.read = "";
     view.with = localStorage.getItem(WITH);
     try { view.seen = JSON.parse(localStorage.getItem(SEEN)) ?? {}; } catch { view.seen = {}; }
+    view.filter = localStorage.getItem(FILTER) ?? "";
+    view.input = InputState.new({ value: view.filter, placeholder: "Filter, as in Red Pen" });
+    view.input.on("change", (_e, cx) => {
+      const typed = view.input.value().trim();
+      if (typed === view.filter) return;
+      view.filter = typed;
+      localStorage.setItem(FILTER, typed);
+      // Once the typing stops.
+      cx.timer.after(250, (cx) => { if (view.filter === typed) this.readPulls(view, cx); });
+    });
     if (checking()) return;
     cx.spawn(async () => {
       for (;;) {
@@ -66,6 +77,7 @@ export const sidebar = {
     if (command === "review") return this.review(view, here());
     if (command === "tab") return reviewTab(await clone(here()));
     if (command === "ask") return this.ask(view, here());
+    if (command === "queue") return this.reviewQueue(view);
     if (command === "app") return redpen(["open", here()]);
     if (command === "plan") {
       const files = await pickFiles({ prompt: "Plan to review (Markdown)" });
@@ -108,6 +120,40 @@ export const sidebar = {
     }
   },
 
+  // Puts an agent on a pull request of yours, in a tab behind; the one already on it is shown instead.
+  async fix(view, pull) {
+    const at = fixing(pull.name, spaces(), panes(), view.known);
+    if (at) return void run("pane.focus", { pane: at.pane });
+    const now = Date.now();
+    if (now - (view.started[pull.url] ?? 0) < STARTING_MS) return;
+    view.started[pull.url] = now;
+    try {
+      const clones = clonesOf(await remotes())[pull.name.replace(/#\d+$/, "").toLowerCase()];
+      const parts = /^https?:\/\/([^/]+)\/([^/]+\/[^/]+)\//.exec(pull.url);
+      const folder = clones?.[0] ?? `${home()}/src/${parts[1]}/${parts[2]}`;
+      run("tab.new", {
+        name: fixTab(pull.name), folder: clones ? folder : home(), argv: await this.launcher(view),
+        task: fixTask(await shellCommand(), pull, folder, Boolean(clones)), focus: false,
+      });
+      notify({ title: `An agent is on ${pull.name}`, body: clones ? pull.title : `It clones ${parts[2]} first.` });
+    } catch (error) {
+      delete view.started[pull.url];
+      throw error;
+    }
+  },
+
+  // Red Pen's own review of the Review Queue as it's filtered, in a tab behind. One already going is shown instead.
+  async reviewQueue(view) {
+    const going = this.queueRun();
+    if (going) return void run("pane.focus", { pane: going.pane });
+    run("tab.new", {
+      name: QUEUE_TAB, folder: home(), focus: false,
+      argv: ["/bin/sh", "-c", queueScript(await shellCommand()), "redpen", ...(view.filter ? [view.filter] : [])],
+    });
+  },
+
+  queueRun: () => agents().find((a) => a.app === "redpen" && a.status === "working"),
+
   // A tab with an agent reviewing `folder`. The review pane joins it once the tab is there (`settle`).
   async ask(view, folder) {
     let base = null;
@@ -133,12 +179,23 @@ export const sidebar = {
   // The pull requests as of Red Pen's last refresh: those waiting on you, and yours that need you.
   readPulls(view, cx) {
     cx.spawn(async (cx) => {
-      let read;
+      const filter = view.filter;
+      const words = filter ? [filter] : [];
+      let queue, mine;
       // Without Red Pen the rest still works, so this says nothing.
-      try { read = `${await redpen(["queue"])}\n${await redpen(["mine"])}`; } catch { return; }
-      if (read === view.read) return;
+      try {
+        queue = await redpen(["queue", ...words]);
+        mine = await redpen(["mine", ...words]);
+      } catch { return; }
+      const read = [filter, queue, mine].join("\n");
+      // The filter may have changed while these were read.
+      if (filter !== view.filter || read === view.read) return;
       view.read = read;
-      view.pulls = pulls(read).filter((s) => !QUIET.includes(s.title));
+      view.shown = filter;
+      view.pulls = [
+        ...pulls(queue),
+        ...pulls(mine).filter((s) => filter || !QUIET.includes(s.title)),
+      ];
       cx.notify();
     });
   },
@@ -186,6 +243,11 @@ export const sidebar = {
     const dot = (color) => div().w(7).h(7).flex_none().rounded(4).bg(color);
     const action = (id, text, command) => row(id).text_color(t.foreground).child(text)
       .on_click(() => this.act(view, command).catch(failed));
+    // Inside a row that does something else when clicked.
+    const button = (id, text, act) => div().id(id).flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim)
+      .hover((s) => s.bg(t.surface).text_color(t.foreground)).child(text)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); act().catch(failed); });
     const local = localAgents(agents(), panes(), spaces(), view.known);
 
     return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
@@ -208,14 +270,22 @@ export const sidebar = {
           .child(div().flex_1().truncate().child(label(w.subject)))
           .child(div().text_color(t.dim).child(age(w.since, now)))))
         : quiet("Nothing"))
+      .child(heading("PULL REQUESTS"))
+      .child(div().px(4).py(4).child(Input.new(view.input).h(28).w_full().px(8).rounded(6).bg(t.background)
+        .border_1().border_color(t.input).text_size(12).text_color(t.foreground)))
+      .when(!view.pulls.length, (e) => e.child(quiet(view.shown ? `None match ${view.shown}` : "None need you")))
       .children(view.pulls.map((section) => v_flex().gap(2)
-        .child(heading(`${section.title.toUpperCase()} ${section.pulls.length}`))
+        .child(h_flex().items_end().child(heading(`${section.title.toUpperCase()} ${section.pulls.length}`).flex_1())
+          .when(section.title === "Review Queue", (e) => e.child(button("rp-queue", this.queueRun() ? "reviewing…" : "review all",
+            () => this.reviewQueue(view)))))
         .children(section.pulls.slice(0, MOST_PULLS).map((p) => row(`rp-pull-${p.url}`).items_start()
           .on_click(() => exec("/usr/bin/open", [pullLink(p.url)]).catch(failed))
           .child(div().mt(5).child(dot(p.changed ? t.accent : t.idle)))
           .child(v_flex().flex_1().overflow_hidden()
             .child(div().truncate().text_color(t.foreground).child(p.title))
-            .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))))
+            .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))
+          .when(section.title === "Your Move", (e) => e.child(button(`rp-fix-${p.url}`,
+            fixing(p.name, spaces(), panes(), view.known) ? "agent" : "fix", () => this.fix(view, p))))))
         .when(section.pulls.length > MOST_PULLS, (e) => e.child(quiet(`${section.pulls.length - MOST_PULLS} more in Red Pen`)))))
       .child(heading("AGENTS ON THIS COMPUTER"))
       .child(local.length
