@@ -1,9 +1,9 @@
 // The sidebar: what is waiting on you, the agents at work, and starting a review.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, InputState } from "gpui-base";
-import { agents, exec, home, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
+import { agents, exec, hc, home, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, folderOf, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pulls, queueScript, QUEUE_TAB, supported, supportTab, supportTask, task } from "./model.js";
+import { listener, label, url, update, age, agentAt, folderOf, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, planAsk, pullLink, pulls, queueScript, QUEUE_TAB, supported, supportTab, supportTask, task } from "./model.js";
 import { redpen, remotes, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
@@ -80,6 +80,14 @@ export const sidebar = {
     if (command === "queue") return this.reviewQueue(view);
     if (command === "app") return redpen(["open", here()]);
     if (command === "plan") {
+      const agent = agentAt(focused(), spaces(), panes(), view.known);
+      if (!agent) throw new Error("Focus the agent whose plan you want, on this computer.");
+      // Waits for anything half typed there to be sent, and won't answer a question it's asking.
+      const sent = await hc(["send", agent.terminal, planAsk(await shellCommand())]);
+      if (sent.code !== 0) throw new Error(sent.stderr.trim() || `${agent.name} couldn't be asked.`);
+      return notify({ title: `Asked ${agent.name} for its plan`, body: "It opens in Red Pen when it's ready." });
+    }
+    if (command === "plan-file") {
       const files = await pickFiles({ prompt: "Plan to review (Markdown)" });
       if (files) await redpen(["plan", files[0]]);
       return;
@@ -248,12 +256,13 @@ export const sidebar = {
       .hover((s) => s.bg(t.surface).text_color(t.foreground)).child(text)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); act().catch(failed); });
+    const asked = agentAt(focused(), spaces(), panes(), view.known);
     const local = localAgents(agents(), panes(), spaces(), view.known);
 
     return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
       .child(action("rp-review", "Review changes in Red Pen", "review"))
       .child(action("rp-ask", "Ask an agent to review", "ask"))
-      .child(action("rp-plan", "Send a plan…", "plan"))
+      .when(Boolean(asked), (e) => e.child(action("rp-plan", `Review ${asked?.name}'s plan`, "plan")))
       .when(Boolean(chosen(view.known, view.with)), (e) => e.child(row("rp-with").text_color(t.dim)
         .on_click((_e, cx) => {
           view.with = following(view.known, view.with).key;

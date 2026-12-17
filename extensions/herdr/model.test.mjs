@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { listener, label, url, update, age, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pulls, queueScript, supported, supportTab, SAME_WAIT_MS } from "./model.js";
+import { listener, label, url, update, age, agentAt, chosen, clonesOf, fixing, fixTab, fixTask, following, localAgents, pullLink, pulls, queueScript, supported, supportTab, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -119,4 +119,14 @@ test("the queue's review says how it went, and takes the filter as one argument"
   const ran = (redpen) => spawnSync("/bin/sh", ["-c", queueScript(redpen), "redpen", "org:a it's"], { input: "\n" }).stdout.toString();
   assert.match(ran("printf '<%s>'"), /state=working:app=redpen\x1b\\[^]*<review><--queue><org:a it's>[^]*state=done/);
   assert.match(ran("false"), /state=error/);
+});
+
+test("a plan is asked of the focused agent, on this computer only", () => {
+  const spaces = [{ id: "s1", machine: null }, { id: "s2", machine: "mini" }];
+  const panes = [{ pane: "p1", program: { key: "pi", name: "Pi" } }, { pane: "p2", program: { key: "fish", name: "fish" } }];
+  const at = (pane, space = "s1") => agentAt({ pane, space, terminal: "t1" }, spaces, panes, [{ key: "pi" }]);
+  assert.deepEqual(at("p1"), { terminal: "t1", name: "Pi" });
+  assert.equal(at("p2"), null);
+  assert.equal(at("p1", "s2"), null);
+  assert.equal(agentAt(null, spaces, panes, []), null);
 });
