@@ -1,0 +1,6 @@
+[
+ {"name": "test (macos-latest)", "state": "failing", "said": "failure", "url": "https://github.com/o/r/actions/runs/1/job/7", "output": "Process completed with exit code 101.", "job": 7},
+ {"name": "deploy-preview", "state": "pending", "said": "in_progress", "url": "https://example.com/ci/42", "output": "Building the preview…", "job": null},
+ {"name": "clippy", "state": "passing", "said": "success", "url": "https://github.com/o/r/actions/runs/1/job/8", "output": "", "job": 8},
+ {"name": "licence/cla", "state": "none", "said": "neutral", "url": null, "output": "No CLA needed for this author.", "job": null}
+]

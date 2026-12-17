@@ -18,5 +18,5 @@ done
 for act in reopen update-branch ready draft; do
   steps="$steps; forge $act; expect-forge-said never acts on a Forge; forge-dismiss"
 done
-steps="$steps; expect-forge-done none; show checks; wait 1; expect-checks-error never asks the Forge; checks-fixture build/fixtures/checks.json; wait 1; expect-checks 4; checks-read-log; expect-checks-error never asks the Forge; checks-log-fixture build/fixtures/log.txt; checks-read-log; expect-checks-log mismatched types; shot build/shots/checks-log-$a.png; checks-select 2; shot build/shots/checks-pending-$a.png; checks-select 4; shot build/shots/checks-none-$a.png"
+steps="$steps; expect-forge-done none; show checks; wait 1; expect-checks-error never asks the Forge; checks-fixture $w/ffi/fixtures/checks.json; wait 1; expect-checks 4; checks-read-log; expect-checks-error never asks the Forge; checks-log-fixture $w/ffi/fixtures/checks-log.txt; checks-read-log; expect-checks-log mismatched types; shot build/shots/checks-log-$a.png; checks-select 2; shot build/shots/checks-pending-$a.png; checks-select 4; shot build/shots/checks-none-$a.png"
 echo "$steps"

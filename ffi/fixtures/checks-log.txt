@@ -1,0 +1,9 @@
+… 312 lines left out …
+   Compiling redpen-core v0.11.7
+error[E0308]: mismatched types
+  --> crates/core/src/queue.rs:88:21
+   |
+88 |     let count: u32 = pulls.len();
+   |                ---   ^^^^^^^^^^^ expected `u32`, found `usize`
+test result: FAILED. 211 passed; 1 failed; 0 ignored
+Error: Process completed with exit code 101.
