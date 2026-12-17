@@ -141,3 +141,30 @@ test("a plan is asked of the focused agent, on this computer only", () => {
   assert.equal(at("p1", "s2"), null);
   assert.equal(agentAt(null, spaces, panes, []), null);
 });
+
+test("the sidebar block Herdr docked gets the id the palette toggles", async () => {
+  const { panelNamed, PANEL_ID } = await import("./model.js");
+  const sidebar = { id: "b06b08", type: "block", content: { mod: "redpen" }, size: { px: 270 } };
+  const review = { id: "r1", type: "block", content: { mod: "redpen", props: { view: "review" } } };
+  const tree = { id: "root", type: "row", children: [{ id: "work", type: "column", children: [review] }, sidebar] };
+  const named = panelNamed(tree);
+  assert.deepEqual(named.children[1], { ...sidebar, id: PANEL_ID });
+  assert.equal(named.children[0].children[0].id, "r1");
+  assert.equal(tree.children[1].id, "b06b08");
+});
+
+test("a layout with the panel id already, or no sidebar, is left alone", async () => {
+  const { panelNamed, PANEL_ID } = await import("./model.js");
+  const block = (id) => ({ id, type: "block", content: { mod: "redpen" } });
+  assert.equal(panelNamed({ id: "root", type: "row", children: [block(PANEL_ID)] }), null);
+  assert.equal(panelNamed({ id: "root", type: "row", children: [block("a"), { id: PANEL_ID, type: "block", content: { mod: "files" } }] }), null);
+  assert.equal(panelNamed({ id: "root", type: "row", children: [] }), null);
+  assert.equal(panelNamed(null), null);
+});
+
+test("only the first of two sidebar blocks is renamed", async () => {
+  const { panelNamed, PANEL_ID } = await import("./model.js");
+  const block = (id) => ({ id, type: "block", content: { mod: "redpen" } });
+  const named = panelNamed({ id: "root", type: "row", children: [block("a"), block("b")] });
+  assert.deepEqual(named.children.map((c) => c.id), [PANEL_ID, "b"]);
+});
