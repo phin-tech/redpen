@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listener, label, url, update, age, chosen, following, localAgents, supported, supportTab, SAME_WAIT_MS } from "./model.js";
+import { listener, label, url, update, age, chosen, following, localAgents, pullLink, pulls, supported, supportTab, SAME_WAIT_MS } from "./model.js";
 
 const file = (subject, expires) => JSON.stringify({ subject, agent: "Agent", pid: 1, started_at: 0, expires_at: expires });
 
@@ -80,4 +80,19 @@ test("reviews run with the agent chosen while it's installed, else the one start
   assert.equal(following(known, "b").key, "c");
   assert.equal(following(known, "c").key, "b");
   assert.equal(chosen([], null), null);
+});
+
+test("pull requests are read from what redpen prints, whatever their titles hold", () => {
+  const read = pulls(`## Picked (0)
+
+## Review Queue (2)
+- a/b#2 Fix — the (odd) title — from ana (https://github.com/a/b/pull/2)
+- c/d#3 Plain — from bo · 2 of 2 in a stack, on #1 (https://git.example.com/c/d/pulls/3) [needs review] — since last looked: new
+`);
+  assert.deepEqual(read.map((s) => [s.title, s.pulls.length]), [["Review Queue", 2]]);
+  assert.deepEqual(read[0].pulls[0],
+    { name: "a/b#2", title: "Fix — the (odd) title", reason: "from ana", url: "https://github.com/a/b/pull/2", changed: false });
+  assert.equal(read[0].pulls[1].reason, "from bo · 2 of 2 in a stack, on #1");
+  assert.equal(read[0].pulls[1].changed, true);
+  assert.equal(pullLink("https://github.com/a/b/pull/2"), "redpen:pull/https%3A%2F%2Fgithub.com%2Fa%2Fb%2Fpull%2F2");
 });

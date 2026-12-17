@@ -48,6 +48,29 @@ export function update(seen, listeners, now) {
   return { seen: next, waiting, fresh };
 }
 
+// What `redpen queue` and `redpen mine` print, as sections of pull requests, the empty ones left out.
+export function pulls(text) {
+  const sections = [];
+  for (const line of text.split("\n")) {
+    const heading = /^## (.+) \((\d+)\)$/.exec(line);
+    if (heading) sections.push({ title: heading[1], pulls: [] });
+    // The address ends what a title or a reason could have brackets or dashes in.
+    const pull = /^- (\S+#\d+) (.*) \((https?:\/\/[^\s()]+\/pulls?\/\d+)\)(.*)$/.exec(line);
+    if (!pull || !sections.length) continue;
+    const at = pull[2].lastIndexOf(" — ");
+    sections.at(-1).pulls.push({
+      name: pull[1],
+      title: at < 0 ? pull[2] : pull[2].slice(0, at),
+      reason: at < 0 ? "" : pull[2].slice(at + 3),
+      url: pull[3],
+      changed: pull[4].includes("since last looked"),
+    });
+  }
+  return sections.filter((s) => s.pulls.length);
+}
+
+export const pullLink = (address) => `redpen:pull/${encodeURIComponent(address)}`;
+
 export function age(since, now) {
   const minutes = Math.floor((now - since) / 60000);
   if (minutes < 1) return "now";

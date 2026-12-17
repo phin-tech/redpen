@@ -3,12 +3,16 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, exec, knownAgents, focused, spaces, panes, run, notify, nextCommand, pickFiles, theme, checking, readTextFile } from "herdr";
 import * as fs from "fs/promises";
-import { listener, label, url, update, age, folderOf, chosen, following, localAgents, supported, supportTab, supportTask, task } from "./model.js";
+import { listener, label, url, update, age, folderOf, chosen, following, localAgents, pullLink, pulls, supported, supportTab, supportTask, task } from "./model.js";
 import { redpen, shellCommand, dataFolder, failed } from "./helper.js";
 
 const SEEN = "redpen.seen";
 const WITH = "redpen.agent";
 const STARTING_MS = 20 * 1000;
+// More pull requests than this in a section are left to the app.
+const MOST_PULLS = 6;
+// Yours that need nothing from you.
+const QUIET = ["Waiting on Others", "Drafts"];
 
 // The focused terminal's folder, else the shown space's. Red Pen reads this computer's files only.
 function here() {
@@ -36,6 +40,8 @@ export const sidebar = {
     view.drawn = "";
     view.started = {};
     view.known = [];
+    view.pulls = [];
+    view.read = "";
     view.with = localStorage.getItem(WITH);
     try { view.seen = JSON.parse(localStorage.getItem(SEEN)) ?? {}; } catch { view.seen = {}; }
     if (checking()) return;
@@ -50,6 +56,8 @@ export const sidebar = {
       cx.notify();
     });
     cx.timer.every(2000, (cx) => this.poll(view, cx));
+    cx.timer.every(60 * 1000, (cx) => this.readPulls(view, cx));
+    this.readPulls(view, cx);
     cx.timer.every(400, () => this.settle(view));
     this.poll(view, cx);
   },
@@ -122,6 +130,19 @@ export const sidebar = {
     }
   },
 
+  // The pull requests as of Red Pen's last refresh: those waiting on you, and yours that need you.
+  readPulls(view, cx) {
+    cx.spawn(async (cx) => {
+      let read;
+      // Without Red Pen the rest still works, so this says nothing.
+      try { read = `${await redpen(["queue"])}\n${await redpen(["mine"])}`; } catch { return; }
+      if (read === view.read) return;
+      view.read = read;
+      view.pulls = pulls(read).filter((s) => !QUIET.includes(s.title));
+      cx.notify();
+    });
+  },
+
   poll(view, cx) {
     if (view.polling) return;
     view.polling = true;
@@ -187,6 +208,15 @@ export const sidebar = {
           .child(div().flex_1().truncate().child(label(w.subject)))
           .child(div().text_color(t.dim).child(age(w.since, now)))))
         : quiet("Nothing"))
+      .children(view.pulls.map((section) => v_flex().gap(2)
+        .child(heading(`${section.title.toUpperCase()} ${section.pulls.length}`))
+        .children(section.pulls.slice(0, MOST_PULLS).map((p) => row(`rp-pull-${p.url}`).items_start()
+          .on_click(() => exec("/usr/bin/open", [pullLink(p.url)]).catch(failed))
+          .child(div().mt(5).child(dot(p.changed ? t.accent : t.idle)))
+          .child(v_flex().flex_1().overflow_hidden()
+            .child(div().truncate().text_color(t.foreground).child(p.title))
+            .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))))
+        .when(section.pulls.length > MOST_PULLS, (e) => e.child(quiet(`${section.pulls.length - MOST_PULLS} more in Red Pen`)))))
       .child(heading("AGENTS ON THIS COMPUTER"))
       .child(local.length
         ? v_flex().gap(2).children(local.map((a) => row(`rp-agent-${a.id}`).text_color(t.foreground)
