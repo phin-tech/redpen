@@ -90,7 +90,7 @@ export const sidebar = {
     await redpen(["open", folder]);
     const now = Date.now();
     // A tab just made takes a moment to say what it runs.
-    if (now - (view.started[folder] ?? 0) < STARTING_MS || supported(folder, view.waiting, spaces(), panes())) return;
+    if (now - (view.started[folder] ?? 0) < STARTING_MS || supported(folder, view.waiting, spaces(), panes(), view.known)) return;
     view.started[folder] = now;
     try {
       run("tab.new", { name: supportTab(folder), folder, argv: await this.launcher(view), task: supportTask(await shellCommand()), focus: false });
@@ -165,7 +165,7 @@ export const sidebar = {
     const dot = (color) => div().w(7).h(7).flex_none().rounded(4).bg(color);
     const action = (id, text, command) => row(id).text_color(t.foreground).child(text)
       .on_click(() => this.act(view, command).catch(failed));
-    const local = localAgents(agents(), panes(), spaces());
+    const local = localAgents(agents(), panes(), spaces(), view.known);
 
     return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
       .child(action("rp-review", "Review changes in Red Pen", "review"))

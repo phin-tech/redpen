@@ -61,16 +61,19 @@ export function folderOf(subject) {
   return at < 0 ? rest : rest.slice(0, at);
 }
 
+// Whether a pane runs an agent. Herdr marks one as such only once it reports a status, so the program counts too.
+const runsAgent = (pane, known) => Boolean(pane.program?.agent || known.some((a) => a.key === pane.program?.key));
+
 // The agents on this computer: those that report a status, then panes running an agent that hasn't reported one, with
 // no status. Herdr's `agents()` leaves the second kind out.
-export function localAgents(agents, panes, spaces) {
+export function localAgents(agents, panes, spaces, known) {
   const home = new Map(spaces.filter((s) => !s.machine).flatMap((s) => s.tabs.map((t) => [t.id, s])));
   const here = new Set(spaces.filter((s) => !s.machine).map((s) => s.id));
   const reporting = agents.filter((a) => here.has(a.space)).map((a) => ({
     id: a.address, pane: a.pane, space: a.space, name: `${a.space_name} · ${a.program.name}`, status: a.status,
   }));
-  const known = new Set(agents.map((a) => a.pane));
-  const silent = panes.filter((p) => p.terminal && p.program?.agent && !known.has(p.pane) && home.has(p.tab)).map((p) => {
+  const told = new Set(agents.map((a) => a.pane));
+  const silent = panes.filter((p) => p.terminal && runsAgent(p, known) && !told.has(p.pane) && home.has(p.tab)).map((p) => {
     const space = home.get(p.tab);
     return { id: p.pane, pane: p.pane, space: space.id, name: `${space.name} · ${p.program.name}`, status: null };
   });
@@ -126,10 +129,10 @@ export const supportTab = (folder) => `Red Pen · ${folder.split("/").filter(Boo
 
 // Whether an agent is already there for a review of `folder`: waiting on it through Red Pen, or at work on the last
 // round in the tab made for it.
-export function supported(folder, waiting, spaces, panes) {
+export function supported(folder, waiting, spaces, panes, known) {
   if (waiting.some((w) => folderOf(w.subject) === folder)) return true;
   const tabs = new Set(spaces.flatMap((s) => s.tabs).filter((t) => t.name === supportTab(folder)).map((t) => t.id));
-  return panes.some((p) => tabs.has(p.tab) && p.cwd === folder && p.program?.agent);
+  return panes.some((p) => tabs.has(p.tab) && p.cwd === folder && runsAgent(p, known));
 }
 
 // The first message of an agent that supports a review you do in the app.

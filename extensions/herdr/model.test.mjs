@@ -40,7 +40,8 @@ test("a patch gives each row its numbers, and notes find their row", async () =>
 });
 
 test("an agent that reports no status is listed, once, and only on this computer", () => {
-  const program = (name, agent) => ({ name, agent });
+  const program = (name, agent, key = name) => ({ name, agent, key });
+  const known = [{ key: "claude" }];
   const spaces = [
     { id: "s1", name: "app", machine: null, tabs: [{ id: "t1" }] },
     { id: "mini/s1", name: "far", machine: "mini", tabs: [{ id: "mini/t1" }] },
@@ -51,19 +52,19 @@ test("an agent that reports no status is listed, once, and only on this computer
   ];
   const panes = [
     { pane: "p1", terminal: "a1", tab: "t1", program: program("Codex", true) },
-    { pane: "p2", terminal: "a2", tab: "t1", program: program("Claude Code", true) },
+    { pane: "p2", terminal: "a2", tab: "t1", program: program("Claude Code", false, "claude") },
     { pane: "p3", terminal: "a3", tab: "t1", program: program("fish", false) },
     { pane: "p4", terminal: null, mod: "redpen", tab: "t1" },
     { pane: "mini/p2", terminal: "mini/b", tab: "mini/t1", program: program("Claude Code", true) },
   ];
-  assert.deepEqual(localAgents(agents, panes, spaces).map((a) => [a.name, a.status]), [
+  assert.deepEqual(localAgents(agents, panes, spaces, known).map((a) => [a.name, a.status]), [
     ["app · Codex", "idle"], ["app · Claude Code", null]]);
 });
 
 test("a review is supported by an agent waiting on it, or at work in its tab", () => {
   const spaces = [{ tabs: [{ id: "t1", name: supportTab("/src/app") }, { id: "t2", name: "2" }] }];
-  const pane = (tab, cwd, agent) => ({ tab, cwd, program: { agent } });
-  const has = (waiting, panes) => supported("/src/app", waiting, spaces, panes);
+  const pane = (tab, cwd, agent) => ({ tab, cwd, program: { agent: false, key: agent ? "claude" : "fish" } });
+  const has = (waiting, panes) => supported("/src/app", waiting, spaces, panes, [{ key: "claude" }]);
   assert.equal(has([{ subject: "local:/src/app#main" }], []), true);
   assert.equal(has([{ subject: "local:/src/other#main" }, { subject: "plan:app" }], []), false);
   assert.equal(has([], [pane("t1", "/src/app", true)]), true);
