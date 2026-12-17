@@ -46,7 +46,10 @@ export const sidebar = {
     view.with = localStorage.getItem(WITH);
     try { view.seen = JSON.parse(localStorage.getItem(SEEN)) ?? {}; } catch { view.seen = {}; }
     view.filter = localStorage.getItem(FILTER) ?? "";
-    view.input = InputState.new({ value: view.filter, placeholder: "Filter, as in Red Pen" });
+    view.filterFocused = false;
+    view.input = InputState.new({ value: view.filter, placeholder: "Filter PRs (e.g. org:acme -is:draft)" });
+    view.input.on("focus", (_e, cx) => { view.filterFocused = true; cx.notify(); });
+    view.input.on("blur", (_e, cx) => { view.filterFocused = false; cx.notify(); });
     view.input.on("change", (_e, cx) => {
       const typed = view.input.value().trim();
       if (typed === view.filter) return;
@@ -245,67 +248,124 @@ export const sidebar = {
   render(view) {
     const t = theme();
     const now = Date.now();
-    const heading = (text) => div().px(8).pt(10).text_size(11).text_color(t.dim).child(text);
-    const quiet = (text) => div().px(8).text_color(t.muted).child(text);
-    const row = (id) => h_flex().id(id).gap(7).px(8).py(4).rounded(6).items_center().hover((s) => s.bg(t.raised));
-    const dot = (color) => div().w(7).h(7).flex_none().rounded(4).bg(color);
-    const action = (id, text, command) => row(id).text_color(t.foreground).child(text)
-      .on_click(() => this.act(view, command).catch(failed));
-    // Inside a row that does something else when clicked.
-    const button = (id, text, act) => div().id(id).flex_none().px(6).py(2).rounded(5).text_size(11).text_color(t.dim)
-      .hover((s) => s.bg(t.surface).text_color(t.foreground)).child(text)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); act().catch(failed); });
+    const activeAgent = chosen(view.known, view.with);
     const asked = agentAt(focused(), spaces(), panes(), view.known);
     const local = localAgents(agents(), panes(), spaces(), view.known);
 
-    return v_flex().id("redpen-sidebar").size_full().bg(t.chrome).p(6).gap(2).text_size(13).overflow_y_scrollbar()
-      .child(action("rp-review", "Review changes in Red Pen", "review"))
-      .child(action("rp-ask", "Ask an agent to review", "ask"))
-      .when(Boolean(asked), (e) => e.child(action("rp-plan", `Review ${asked?.name}'s plan`, "plan")))
-      .when(Boolean(chosen(view.known, view.with)), (e) => e.child(row("rp-with").text_color(t.dim)
-        .on_click((_e, cx) => {
-          view.with = following(view.known, view.with).key;
-          localStorage.setItem(WITH, view.with);
-          cx.notify();
-        })
-        .child(div().flex_1().truncate().child(`with ${chosen(view.known, view.with).name}`))
-        .child("change")))
-      .child(heading("WAITING ON YOU"))
-      .child(view.waiting.length
-        ? v_flex().gap(2).children(view.waiting.map((w) => row(`rp-wait-${w.subject}`).text_color(t.foreground)
-          .on_click(() => this.open(w.subject).catch(failed))
-          .child(dot(t.blocked))
-          .child(div().flex_1().truncate().child(label(w.subject)))
-          .child(div().text_color(t.dim).child(age(w.since, now)))))
-        : quiet("Nothing"))
-      .child(heading("PULL REQUESTS"))
-      .child(div().px(4).py(4).child(Input.new(view.input).h(28).w_full().px(8).rounded(6).bg(t.background)
-        .border_1().border_color(t.input).text_size(12).text_color(t.foreground)))
-      .when(!view.pulls.length, (e) => e.child(quiet(view.shown ? `None match ${view.shown}` : "None need you")))
-      .children(view.pulls.map((section) => v_flex().gap(2)
-        .child(h_flex().items_end().child(heading(`${section.title.toUpperCase()} ${section.pulls.length}`).flex_1())
-          .when(section.title === "Review Queue", (e) => e.child(button("rp-queue", this.queueRun() ? "reviewing…" : "review all",
-            () => this.reviewQueue(view)))))
-        .children(section.pulls.slice(0, MOST_PULLS).map((p) => row(`rp-pull-${p.url}`).items_start()
-          .on_click(() => exec("/usr/bin/open", [pullLink(p.url)]).catch(failed))
-          .child(div().mt(5).child(dot(p.changed ? t.accent : t.idle)))
-          .child(v_flex().flex_1().overflow_hidden()
-            .child(div().truncate().text_color(t.foreground).child(p.title))
-            .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))
-          .when(section.title === "Your Move", (e) => e.child(button(`rp-fix-${p.url}`,
-            fixing(p.name, spaces(), panes(), view.known) ? "agent" : "fix", () => this.fix(view, p))))))
-        .when(section.pulls.length > MOST_PULLS, (e) => e.child(quiet(`${section.pulls.length - MOST_PULLS} more in Red Pen`)))))
-      .child(heading("AGENTS ON THIS COMPUTER"))
-      .child(local.length
-        ? v_flex().gap(2).children(local.map((a) => row(`rp-agent-${a.id}`).text_color(t.foreground)
-          .on_click(() => {
-            const cwd = panes().find((p) => p.pane === a.pane)?.cwd ?? spaces().find((s) => s.id === a.space)?.folder;
-            if (cwd) this.review(view, cwd).catch(failed);
+    const badge = (text, color = t.muted, bg = t.raised) => div().flex_none().px(5).py(1).rounded(4).bg(bg)
+      .text_size(10).font_medium().text_color(color).child(String(text));
+    const dot = (color) => div().w(7).h(7).flex_none().rounded(4).bg(color);
+    const quiet = (text) => div().px(10).py(4).text_size(11.5).text_color(t.dim).child(text);
+    const sectionHeader = (title, count, right = null) => h_flex().px(10).pt(12).pb(4).gap(6).items_center()
+      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(title))
+      .when(count > 0, (e) => e.child(badge(count)))
+      .child(div().flex_1())
+      .when(Boolean(right), (e) => e.child(right));
+    const row = (id) => h_flex().id(id).gap(8).px(8).py(6).rounded(7).items_center().cursor_pointer()
+      .hover((s) => s.bg(t.raised));
+    // Inside a row that does something else when clicked.
+    const pillButton = (id, text, act, accent = false) => div().id(id).flex_none().px(7).py(2).rounded(5)
+      .border_1().border_color(accent ? t.accent : t.border).bg(t.surface)
+      .text_size(11).font_medium().text_color(accent ? t.accent : t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).child(text)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); act().catch(failed); });
+    const secondaryAction = (id, text, command) => h_flex().id(id).flex_1().h(28).px(8).rounded(7)
+      .bg(t.raised).border_1().border_color(t.border).items_center().justify_center().cursor_pointer()
+      .text_size(11.5).font_medium().text_color(t.foreground)
+      .hover((s) => s.bg(t.hover))
+      .on_click(() => this.act(view, command).catch(failed))
+      .child(text);
+
+    return v_flex().id("redpen-sidebar").size_full().min_h(0).bg(t.chrome).text_size(12.5).text_color(t.foreground)
+      // Header bar with title and active agent switcher.
+      .child(h_flex().h(38).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(div().font_semibold().text_size(12.5).text_color(t.foreground).child("Red Pen"))
+        .child(div().flex_1())
+        .when(Boolean(activeAgent), (e) => e.child(h_flex().id("rp-with").gap(4).px(7).py(2).rounded(5)
+          .bg(t.raised).border_1().border_color(t.border).items_center().cursor_pointer()
+          .text_size(11).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Click to switch review agent")
+          .on_click((_e, cx) => {
+            view.with = following(view.known, view.with).key;
+            localStorage.setItem(WITH, view.with);
+            cx.notify();
           })
-          .child(dot(t[a.status] ?? t.unknown))
-          .child(div().flex_1().truncate().child(a.name))
-          .child(div().text_color(t.dim).child("review"))))
-        : quiet("None running"));
+          .child(div().truncate().max_w(110).child(activeAgent.name))
+          .child(div().text_size(9).text_color(t.dim).child("▾")))))
+      // Primary actions pinned below header.
+      .child(v_flex().flex_none().p(10).gap(6).border_b(1).border_color(t.border)
+        .child(h_flex().id("rp-review").h(30).px(10).rounded(7).bg(t.accent).text_color(t.accent_foreground)
+          .items_center().justify_center().font_medium().text_size(12).cursor_pointer()
+          .hover((s) => s.opacity(0.9))
+          .on_click(() => this.act(view, "review").catch(failed))
+          .child("Review Changes"))
+        .child(h_flex().gap(6)
+          .child(secondaryAction("rp-ask", "Ask Agent", "ask"))
+          .child(secondaryAction("rp-tab", "In Tab", "tab")))
+        .when(Boolean(asked), (e) => e.child(h_flex().id("rp-plan").h(28).px(9).gap(6).rounded(7)
+          .bg(t.surface).border_1().border_color(t.border).items_center().cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => this.act(view, "plan").catch(failed))
+          .child(dot(t.accent))
+          .child(div().flex_1().truncate().text_size(11.5).text_color(t.foreground).child(`Review ${asked?.name}'s plan`)))))
+      // Scrollable body: Waiting, Pull Requests, Agents.
+      .child(v_flex().id("rp-body").flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(12).gap(2)
+        // Waiting on you
+        .child(sectionHeader("WAITING ON YOU", view.waiting.length))
+        .child(view.waiting.length
+          ? v_flex().px(4).gap(4).children(view.waiting.map((w) => h_flex().id(`rp-wait-${w.subject}`)
+            .gap(8).px(9).py(7).rounded(7).bg(t.surface).border_1().border_color(t.border)
+            .items_center().cursor_pointer().hover((s) => s.bg(t.raised))
+            .on_click(() => this.open(w.subject).catch(failed))
+            .child(dot(t.blocked))
+            .child(div().flex_1().truncate().font_medium().text_color(t.foreground).child(label(w.subject)))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child(age(w.since, now)))))
+          : quiet("Nothing waiting"))
+        // Pull Requests
+        .child(sectionHeader("PULL REQUESTS", view.pulls.reduce((n, s) => n + s.pulls.length, 0)))
+        .child(h_flex().mx(4).mb(4).h(28).px(8).gap(4).rounded(7).bg(t.background)
+          .border_1().border_color(view.filterFocused ? t.accent : t.input).items_center()
+          .child(Input.new(view.input).flex_1().h_full().text_size(11.5).text_color(t.foreground))
+          .when(Boolean(view.filter), (e) => e.child(div().id("rp-filter-clear").px(4).py(1).rounded(4)
+            .text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.raised).text_color(t.foreground))
+            .on_click((_e, cx) => {
+              view.input.set_value("");
+              view.filter = "";
+              localStorage.setItem(FILTER, "");
+              this.readPulls(view, cx);
+              cx.notify();
+            })
+            .child("×"))))
+        .when(!view.pulls.length, (e) => e.child(quiet(view.shown ? `None match "${view.shown}"` : "None need you")))
+        .children(view.pulls.map((section) => v_flex().gap(2)
+          .child(h_flex().px(10).pt(8).pb(2).gap(6).items_center()
+            .child(div().text_size(10.5).font_medium().text_color(t.muted).child(section.title))
+            .child(badge(section.pulls.length))
+            .child(div().flex_1())
+            .when(section.title === "Review Queue", (e) => e.child(pillButton("rp-queue",
+              this.queueRun() ? "Reviewing…" : "Review All", () => this.reviewQueue(view), Boolean(this.queueRun())))))
+          .children(section.pulls.slice(0, MOST_PULLS).map((p) => row(`rp-pull-${p.url}`).items_start()
+            .on_click(() => exec("/usr/bin/open", [pullLink(p.url)]).catch(failed))
+            .child(div().mt(5).child(dot(p.changed ? t.accent : t.idle)))
+            .child(v_flex().flex_1().min_w(0).gap(1)
+              .child(div().truncate().font_medium().text_color(t.foreground).child(p.title))
+              .child(div().truncate().text_size(11).text_color(t.dim).child([p.reason, p.name].filter(Boolean).join(" · "))))
+            .when(section.title === "Your Move", (e) => e.child(pillButton(`rp-fix-${p.url}`,
+              fixing(p.name, spaces(), panes(), view.known) ? "Agent" : "Fix", () => this.fix(view, p))))))
+          .when(section.pulls.length > MOST_PULLS, (e) => e.child(quiet(`${section.pulls.length - MOST_PULLS} more in Red Pen`)))))
+        // Agents on this computer
+        .child(sectionHeader("AGENTS ON THIS COMPUTER", local.length))
+        .child(local.length
+          ? v_flex().gap(2).children(local.map((a) => row(`rp-agent-${a.id}`)
+            .on_click(() => {
+              const cwd = panes().find((p) => p.pane === a.pane)?.cwd ?? spaces().find((s) => s.id === a.space)?.folder;
+              if (cwd) this.review(view, cwd).catch(failed);
+            })
+            .child(dot(t[a.status] ?? t.unknown))
+            .child(div().flex_1().truncate().text_color(t.foreground).child(a.name))
+            .child(div().flex_none().px(6).py(1).rounded(4).bg(t.surface).border_1().border_color(t.border)
+              .text_size(10.5).text_color(t.dim).child("Review"))))
+          : quiet("None running")));
   },
 };
